@@ -1,13 +1,13 @@
 # Live Stake market coverage
 
-Checked: 2026-11-28T15:43:21.272607+00:00
+Checked: 2026-11-28T16:05:43.544144+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
 | League | Observed titles | Activity unverified | Offered now | Complete 10/10 | Incomplete offered | Evaluated | Funding supported | Ready now | Issued today |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | NFL | 107 | 46 | 60 | 0 | 60 | 42 | 5 | 3 | 3 |
-| NHL | 81 | 16 | 64 | 0 | 64 | 45 | 2 | 1 | 8 |
+| NHL | 81 | 16 | 64 | 0 | 64 | 45 | 2 | 1 | 9 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | NBA | 156 | 29 | 97 | 0 | 97 | 43 | 1 | 0 | 15 |
 | WNBA | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -192,7 +192,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NFL | 2nd Quarter - Total | standard | quarter_2 | offered_now | 5/10 | partial 5/20 | verified 20/20 | partial 5/20 | partial 5/20 | partial 5/20 | verified 5/5 | verified 5/5 | verified 9/9 | verified 9/9 | partial 9/10 | 0 |
 | NFL | 3rd Quarter - 1x2 | standard | quarter_3 | offered_now | 1/10 | not_observed 0/30 | verified 30/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 3rd Quarter - Draw No Bet | standard | quarter_3 | offered_now | 3/10 | partial 8/20 | verified 20/20 | partial 8/20 | partial 8/20 | partial 8/20 | verified 8/8 | verified 8/8 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NFL | 3rd Quarter - Handicap | standard | quarter_3 | offered_now | 5/10 | partial 3/20 | verified 20/20 | partial 3/20 | partial 3/20 | partial 3/20 | verified 3/3 | verified 3/3 | verified 19/19 | verified 19/19 | partial 19/20 | 0 |
+| NFL | 3rd Quarter - Handicap | standard | quarter_3 | offered_now | 5/10 | partial 4/20 | verified 20/20 | partial 4/20 | partial 4/20 | partial 4/20 | verified 4/4 | verified 4/4 | verified 19/19 | verified 19/19 | partial 19/20 | 0 |
 | NFL | 3rd Quarter - Total | standard | quarter_3 | offered_now | 3/10 | partial 5/20 | verified 20/20 | partial 5/20 | partial 5/20 | partial 5/20 | verified 5/5 | verified 5/5 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 4th Quarter - 1x2 | standard | quarter_4 | offered_now | 1/10 | not_observed 0/30 | verified 30/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 4th Quarter - Draw No Bet | standard | quarter_4 | offered_now | 3/10 | partial 3/20 | verified 20/20 | partial 3/20 | partial 3/20 | partial 3/20 | verified 3/3 | verified 3/3 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
@@ -289,7 +289,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | 1st Period - Last Team to Score | standard | period_1 | offered_now | 0/10 | not_observed 0/39 | not_observed 0/39 | not_observed 0/39 | not_observed 0/39 | not_observed 0/39 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 1st Period - Odd/Even | standard | period_1 | offered_now | 1/10 | not_observed 0/26 | verified 26/26 | not_observed 0/26 | not_observed 0/26 | not_observed 0/26 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 1st Period - Total | standard | period_1 | offered_now | 9/10 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 52/52 | verified 52/52 | partial 52/53 | 0 |
-| NHL | 1x2 | standard | regulation | offered_now | 3/10 | partial 10/39 | verified 39/39 | partial 10/39 | partial 10/39 | partial 10/39 | verified 10/10 | verified 10/10 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NHL | 1x2 | standard | regulation | offered_now | 3/10 | partial 11/39 | verified 39/39 | partial 11/39 | partial 11/39 | partial 11/39 | verified 11/11 | verified 11/11 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 1x2 & Total | standard | regulation | offered_now | 1/10 | not_observed 0/78 | verified 78/78 | partial 52/78 | partial 52/78 | not_observed 0/78 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 2nd Period - 1st Goal | standard | period_2 | offered_now | 0/10 | not_observed 0/39 | not_observed 0/39 | not_observed 0/39 | not_observed 0/39 | not_observed 0/39 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 2nd Period - 1x2 | standard | period_2 | offered_now | 7/10 | verified 39/39 | verified 39/39 | verified 39/39 | verified 39/39 | verified 39/39 | verified 39/39 | verified 39/39 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
@@ -305,7 +305,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | 3rd Period - Both Teams to Score | standard | period_3 | offered_now | 1/10 | not_observed 0/26 | verified 26/26 | not_observed 0/26 | not_observed 0/26 | not_observed 0/26 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 3rd Period - Double Chance | standard | period_3 | offered_now | 7/10 | verified 39/39 | verified 39/39 | verified 39/39 | verified 39/39 | verified 39/39 | verified 39/39 | verified 39/39 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NHL | 3rd Period - Draw No Bet | standard | period_3 | offered_now | 7/10 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NHL | 3rd Period - Handicap | standard | period_3 | offered_now | 9/10 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 37/37 | verified 29/29 | partial 29/30 | 8 |
+| NHL | 3rd Period - Handicap | standard | period_3 | offered_now | 9/10 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 38/38 | verified 29/29 | partial 29/30 | 9 |
 | NHL | 3rd Period - Last Team to Score | standard | period_3 | offered_now | 0/10 | not_observed 0/39 | not_observed 0/39 | not_observed 0/39 | not_observed 0/39 | not_observed 0/39 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 3rd Period - Odd/Even | standard | period_3 | offered_now | 1/10 | not_observed 0/26 | verified 26/26 | not_observed 0/26 | not_observed 0/26 | not_observed 0/26 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 3rd Period - Total | standard | period_3 | offered_now | 5/10 | partial 13/26 | verified 26/26 | partial 13/26 | partial 13/26 | partial 13/26 | verified 13/13 | verified 13/13 | verified 26/26 | verified 26/26 | partial 26/27 | 0 |
@@ -317,7 +317,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | Correct Score | standard | regulation | offered_now | 0/10 | not_observed 0/481 | not_observed 0/481 | not_observed 0/481 | not_observed 0/481 | not_observed 0/481 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Dallas Stars Total | standard | regulation | offered_now | 3/10 | partial 4/6 | verified 6/6 | partial 4/6 | partial 4/6 | partial 4/6 | verified 4/4 | verified 4/4 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NHL | Detroit Red Wings Total | standard | regulation | offered_now | 3/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
-| NHL | Double Chance | standard | regulation | offered_now | 7/10 | partial 33/39 | verified 39/39 | verified 39/39 | verified 39/39 | partial 33/39 | verified 33/33 | verified 33/33 | verified 2/2 | verified 2/2 | partial 2/3 | 0 |
+| NHL | Double Chance | standard | regulation | offered_now | 7/10 | partial 31/39 | verified 39/39 | verified 39/39 | verified 39/39 | partial 31/39 | verified 31/31 | verified 31/31 | verified 2/2 | verified 2/2 | partial 2/3 | 0 |
 | NHL | Edmonton Oilers Total | standard | regulation | offered_now | 7/10 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Florida Panthers Total | standard | regulation | offered_now | 3/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NHL | Handicap (Incl. Overtime and Penalties) | standard | full_game | offered_now | 5/10 | partial 28/82 | verified 82/82 | partial 28/82 | partial 28/82 | partial 28/82 | verified 28/28 | verified 28/28 | verified 28/28 | verified 28/28 | partial 28/29 | 0 |
@@ -337,11 +337,11 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | Seattle Kraken Total | standard | regulation | offered_now | 3/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NHL | St. Louis Blues Total | standard | regulation | offered_now | 5/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | verified 1/1 | verified 1/1 | partial 1/2 | 0 |
 | NHL | Tampa Bay Lightning Total | standard | regulation | offered_now | 5/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
-| NHL | Toronto Maple Leafs Total | standard | regulation | offered_now | 3/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NHL | Toronto Maple Leafs Total | standard | regulation | offered_now | 3/10 | partial 4/6 | verified 6/6 | partial 4/6 | partial 4/6 | partial 4/6 | verified 4/4 | verified 4/4 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Total (Incl. Overtime and Penalties) | standard | full_game | offered_now | 5/10 | partial 98/130 | verified 130/130 | partial 98/130 | partial 98/130 | partial 98/130 | verified 98/98 | verified 98/98 | verified 37/37 | verified 37/37 | partial 37/38 | 0 |
 | NHL | Utah Mammoth Total | standard | regulation | offered_now | 5/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NHL | Vegas Golden Knights Total | standard | regulation | offered_now | 3/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
-| NHL | Washington Capitals Total | standard | regulation | offered_now | 7/10 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NHL | Washington Capitals Total | standard | regulation | offered_now | 3/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Winner (Incl. Overtime and Penalties) | standard | full_game | offered_now | 3/10 | partial 25/26 | verified 26/26 | partial 25/26 | partial 25/26 | partial 25/26 | verified 25/25 | verified 25/25 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Winnipeg Jets Total | standard | regulation | offered_now | 5/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NHL | moneyline | swishMarkets.matchMarkets | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/36 | activity_unverified 0/36 | activity_unverified 0/36 | activity_unverified 0/36 | activity_unverified 0/36 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
