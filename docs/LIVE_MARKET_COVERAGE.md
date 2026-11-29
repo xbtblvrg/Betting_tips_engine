@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-11-29T05:59:16.555589+00:00
+Checked: 2026-11-29T06:25:28.154374+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -262,7 +262,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | 3rd Period - Both Teams to Score | standard | period_3 | offered_now | 1/10 | not_observed 0/4 | verified 4/4 | not_observed 0/4 | not_observed 0/4 | not_observed 0/4 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 3rd Period - Double Chance | standard | period_3 | offered_now | 7/10 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NHL | 3rd Period - Draw No Bet | standard | period_3 | offered_now | 7/10 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NHL | 3rd Period - Handicap | standard | period_3 | offered_now | 9/10 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 41/41 | verified 39/39 | partial 38/40 | 0 |
+| NHL | 3rd Period - Handicap | standard | period_3 | offered_now | 9/10 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 41/41 | verified 39/39 | partial 39/40 | 0 |
 | NHL | 3rd Period - Last Team to Score | standard | period_3 | offered_now | 0/10 | not_observed 0/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 3rd Period - Odd/Even | standard | period_3 | offered_now | 1/10 | not_observed 0/4 | verified 4/4 | not_observed 0/4 | not_observed 0/4 | not_observed 0/4 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 3rd Period - Total | standard | period_3 | offered_now | 5/10 | partial 2/4 | verified 4/4 | partial 2/4 | partial 2/4 | partial 2/4 | verified 2/2 | verified 2/2 | verified 26/26 | verified 26/26 | partial 26/27 | 0 |
