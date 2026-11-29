@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-11-29T12:02:11.624207+00:00
+Checked: 2026-11-29T12:18:41.371685+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -170,8 +170,8 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | first scorer | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/364 | activity_unverified 0/364 | activity_unverified 0/364 | activity_unverified 0/364 | activity_unverified 0/364 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | team turnovers | swishMarkets.teamProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - 1x2 | standard | half_1 | offered_now | 0/10 | not_observed 0/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NFL | 1st Half - Asian Handicap | standard | half_1 | offered_now | 3/10 | partial 26/58 | verified 58/58 | partial 26/58 | partial 26/58 | partial 26/58 | verified 26/26 | verified 26/26 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NFL | 1st Half - Asian Total | standard | half_1 | offered_now | 3/10 | partial 14/62 | verified 62/62 | partial 14/62 | partial 14/62 | partial 14/62 | verified 14/14 | verified 14/14 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NFL | 1st Half - Asian Handicap | standard | half_1 | offered_now | 3/10 | partial 33/78 | verified 78/78 | partial 33/78 | partial 33/78 | partial 33/78 | verified 33/33 | verified 33/33 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NFL | 1st Half - Asian Total | standard | half_1 | offered_now | 3/10 | partial 15/86 | verified 86/86 | partial 15/86 | partial 15/86 | partial 15/86 | verified 15/15 | verified 15/15 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Draw No Bet | standard | half_1 | offered_now | 0/10 | not_observed 0/22 | not_observed 0/22 | not_observed 0/22 | not_observed 0/22 | not_observed 0/22 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Odd/Even | standard | half_1 | offered_now | 1/10 | not_observed 0/22 | verified 22/22 | not_observed 0/22 | not_observed 0/22 | not_observed 0/22 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Quarter - 1x2 | standard | quarter_1 | offered_now | 1/10 | not_observed 0/33 | verified 33/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
@@ -193,7 +193,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NFL | 2nd Quarter - Total | standard | quarter_2 | offered_now | 5/10 | partial 12/56 | verified 56/56 | partial 12/56 | partial 12/56 | partial 12/56 | verified 12/12 | verified 12/12 | verified 9/9 | verified 9/9 | partial 9/10 | 0 |
 | NFL | 3rd Quarter - 1x2 | standard | quarter_3 | offered_now | 1/10 | not_observed 0/30 | verified 30/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 3rd Quarter - Draw No Bet | standard | quarter_3 | offered_now | 3/10 | partial 6/20 | verified 20/20 | partial 6/20 | partial 6/20 | partial 6/20 | verified 6/6 | verified 6/6 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NFL | 3rd Quarter - Handicap | standard | quarter_3 | offered_now | 5/10 | partial 10/56 | verified 56/56 | partial 10/56 | partial 10/56 | partial 10/56 | verified 10/10 | verified 10/10 | verified 19/19 | verified 19/19 | partial 19/20 | 0 |
+| NFL | 3rd Quarter - Handicap | standard | quarter_3 | offered_now | 5/10 | partial 11/56 | verified 56/56 | partial 11/56 | partial 11/56 | partial 11/56 | verified 11/11 | verified 11/11 | verified 19/19 | verified 19/19 | partial 19/20 | 0 |
 | NFL | 3rd Quarter - Total | standard | quarter_3 | offered_now | 3/10 | partial 11/56 | verified 56/56 | partial 11/56 | partial 11/56 | partial 11/56 | verified 11/11 | verified 11/11 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 4th Quarter - 1x2 | standard | quarter_4 | offered_now | 1/10 | not_observed 0/30 | verified 30/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 4th Quarter - Draw No Bet | standard | quarter_4 | offered_now | 3/10 | partial 4/20 | verified 20/20 | partial 4/20 | partial 4/20 | partial 4/20 | verified 4/4 | verified 4/4 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
