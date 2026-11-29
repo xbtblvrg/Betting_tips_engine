@@ -9,7 +9,7 @@ class AsymmetricLaplaceSpreadModel_NCAAM_quarter_4_ot(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_ncaam_quarter_4_ot_1108_134426",
+        model_id: str = "codex_synth_ncaam_full_game_1128_235046",
         version: str = "1.0.0",
         league: str = "NCAAM",
         scope: str = "quarter_4_ot",
