@@ -93,7 +93,7 @@ class NBAHalf1HomeTotalCompoundModel(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_nba_half_1_1125_132518",
+        model_id: str = "codex_synth_nba_half_1_1129_043319",
         version: str = "1.0.0",
         league: str = "NBA",
         scope: str = "half_1",
