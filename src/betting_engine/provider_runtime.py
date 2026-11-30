@@ -71,7 +71,7 @@ def failure_observation(prefix, exception):
                 observed = observed.get('type')
             if observed in ('usageLimitExceeded', 'rateLimitExceeded'):
                 kind, code = 'quota', observed
-            elif str(error.get('message', '')).startswith(("You've hit your usage limit", 'Usage limit exceeded', 'Your weekly limit has been reached')):
+            elif str(error.get('message', '')).replace('\u2019', "'").startswith(("You've hit your usage limit", 'Usage limit exceeded', 'Your weekly limit has been reached')):
                 # Terminal CLI error envelope, never assistant/task prose.
                 kind, code = 'quota', 'usageLimitExceeded'
             elif observed in ('unauthorized', 'authenticationError'):
