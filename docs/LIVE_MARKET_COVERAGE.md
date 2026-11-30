@@ -1,13 +1,13 @@
 # Live Stake market coverage
 
-Checked: 2026-11-30T13:36:06.953365+00:00
+Checked: 2026-11-30T14:23:36.810625+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
 | League | Observed titles | Activity unverified | Offered now | Complete 10/10 | Incomplete offered | Evaluated | Funding supported | Ready now | Issued today |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | NFL | 70 | 7 | 43 | 0 | 43 | 13 | 2 | 0 | 1 |
-| NHL | 62 | 9 | 50 | 0 | 50 | 31 | 3 | 1 | 5 |
+| NHL | 62 | 9 | 50 | 0 | 50 | 31 | 3 | 2 | 5 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | NBA | 177 | 39 | 113 | 0 | 113 | 53 | 2 | 1 | 5 |
 | WNBA | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -298,7 +298,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | Chicago Blackhawks Total | standard | regulation | offered_now | 3/10 | partial 4/6 | verified 6/6 | partial 4/6 | partial 4/6 | partial 4/6 | verified 4/4 | verified 4/4 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Columbus Blue Jackets Total | standard | regulation | offered_now | 3/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Correct Score | standard | regulation | offered_now | 0/10 | not_observed 0/222 | not_observed 0/222 | not_observed 0/222 | not_observed 0/222 | not_observed 0/222 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NHL | Double Chance | standard | regulation | offered_now | 7/10 | partial 15/18 | verified 18/18 | verified 18/18 | verified 18/18 | partial 15/18 | verified 15/15 | verified 15/15 | verified 4/4 | verified 3/3 | partial 3/4 | 1 |
+| NHL | Double Chance | standard | regulation | offered_now | 7/10 | partial 14/18 | verified 18/18 | verified 18/18 | verified 18/18 | partial 14/18 | verified 14/14 | verified 14/14 | verified 4/4 | verified 3/3 | partial 3/4 | 1 |
 | NHL | Handicap (Incl. Overtime and Penalties) | standard | full_game | offered_now | 5/10 | partial 14/40 | verified 40/40 | partial 14/40 | partial 14/40 | partial 14/40 | verified 14/14 | verified 14/14 | verified 28/28 | verified 28/28 | partial 28/29 | 0 |
 | NHL | Last Goal | standard | regulation | offered_now | 0/10 | not_observed 0/18 | not_observed 0/18 | not_observed 0/18 | not_observed 0/18 | not_observed 0/18 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Minnesota Wild Total | standard | regulation | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
