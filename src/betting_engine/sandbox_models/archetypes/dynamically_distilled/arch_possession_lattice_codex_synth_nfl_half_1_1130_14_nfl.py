@@ -48,7 +48,7 @@ class codex_synth_nfl_half_1_1130_142803(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_nfl_half_1_1130_142803",
+        model_id: str = "codex_synth_nfl_half_1_1130_144608",
         version: str = "1.0.0",
         league: str = "NFL",
         scope: str = "half_1",
