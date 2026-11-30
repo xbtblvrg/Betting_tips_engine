@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-11-30T17:08:34.461903+00:00
+Checked: 2026-11-30T17:31:06.194802+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -315,6 +315,6 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | goals | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/108 | activity_unverified 0/108 | activity_unverified 0/108 | activity_unverified 0/108 | activity_unverified 0/108 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | hits | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/116 | activity_unverified 0/116 | activity_unverified 0/116 | activity_unverified 0/116 | activity_unverified 0/116 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | plus minus | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/174 | activity_unverified 0/174 | activity_unverified 0/174 | activity_unverified 0/174 | activity_unverified 0/174 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NHL | points | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/92 | activity_unverified 0/92 | activity_unverified 0/92 | activity_unverified 0/92 | activity_unverified 0/92 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NHL | points | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/94 | activity_unverified 0/94 | activity_unverified 0/94 | activity_unverified 0/94 | activity_unverified 0/94 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | powerplay points | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/58 | activity_unverified 0/58 | activity_unverified 0/58 | activity_unverified 0/58 | activity_unverified 0/58 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | shots | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/270 | activity_unverified 0/270 | activity_unverified 0/270 | activity_unverified 0/270 | activity_unverified 0/270 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
