@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-11-30T10:56:32.271285+00:00
+Checked: 2026-11-30T11:18:51.496428+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -186,7 +186,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | rebounds | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/132 | activity_unverified 0/132 | activity_unverified 0/132 | activity_unverified 0/132 | activity_unverified 0/132 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | steals | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/12 | activity_unverified 0/12 | activity_unverified 0/12 | activity_unverified 0/12 | activity_unverified 0/12 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | steals+blocks | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | three attempted | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | three attempted | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/86 | activity_unverified 0/86 | activity_unverified 0/86 | activity_unverified 0/86 | activity_unverified 0/86 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | threesmade | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | tripledouble | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/2 | activity_unverified 0/2 | activity_unverified 0/2 | activity_unverified 0/2 | activity_unverified 0/2 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | turnovers | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |

@@ -144,6 +144,20 @@ def _maintenance_path_token(path):
         return ('missing',)
 
 
+def _run_observed_quota(run):
+    """True when any provider attempt of this run hit a verified quota limit."""
+    try:
+        for path in Path(run).glob('*.providers.json'):
+            rows = json.loads(path.read_text(encoding='utf-8'))
+            for row in rows if isinstance(rows, list) else []:
+                observation = row.get('observation') if isinstance(row, dict) else None
+                if isinstance(observation, dict) and observation.get('kind') in ('quota', 'weekly_quota'):
+                    return True
+    except (OSError, ValueError, TypeError):
+        return False
+    return False
+
+
 def failure_class(error, phase=None):
     """Classify controller observations, never infer provider health from task prose."""
     error = str(error or '')
@@ -1696,7 +1710,10 @@ class DevelopmentWorker:
                 self.state['runs'] = self.state['runs'][-100:]
                 # Infrastructure failures apply a global admission backoff;
                 # existing attempts continue. Task failures don't stall peers.
-                if result.get('failure_class') == 'provider_failure':
+                if result.get('failure_class') == 'provider_failure' or (
+                        result.get('state') != 'candidate_ready' and _run_observed_quota(run)):
+                    # An exhausted provider quota must pause all admissions; otherwise
+                    # every task retry copies a fresh workspace and fails again.
                     self.state['infrastructure_retry_at'] = (utcnow() + timedelta(
                         seconds=self.config.get('cadence_seconds', 3600))).isoformat()
                 elif not self._parallel_child:
