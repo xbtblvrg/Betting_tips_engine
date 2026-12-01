@@ -26,6 +26,7 @@ import signal
 import sqlite3
 import subprocess
 import tempfile
+import textwrap
 import time
 from typing import Any, Dict, List, Optional, Tuple, Type
 
@@ -953,10 +954,13 @@ class CodexModelSynthesizer:
                     has_local_wagers = False
                     if self.db_path.exists():
                         try:
-                            with sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=2.0) as _c_wchk:
-                                has_local_wagers = bool(
-                                    _c_wchk.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='incubated_wagers'").fetchone()
-                                )
+                            if self.db_path.resolve() == (DATA / "shadow_incubator.sqlite3").resolve():
+                                has_local_wagers = True
+                            else:
+                                with sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=2.0) as _c_wchk:
+                                    has_local_wagers = bool(
+                                        _c_wchk.execute("SELECT 1 FROM incubated_wagers LIMIT 1").fetchone()
+                                    )
                         except Exception:
                             has_local_wagers = False
                     wagers_chk = self.trainer._fetch_settled_wagers(league, scope, family) if has_local_wagers else []
@@ -984,7 +988,7 @@ class CodexModelSynthesizer:
                         adapted_code = re.sub(
                             r'model_id(?:\s*:\s*str)?\s*=\s*[\'"][^\'"]+[\'"]',
                             f'model_id: str = "{model_id}"',
-                            best_arch.source_template_code
+                            textwrap.dedent(best_arch.source_template_code).strip()
                         )
                         adapted_code = re.sub(
                             r'raise\s+ValueError\([^\n]*(?:supports[^\n]*only|not both)[^\n]*\)',
@@ -2238,7 +2242,7 @@ class {cls_3}(BaseCandidateModel):
                         f_code = re.sub(
                             r'model_id(?:\s*:\s*str)?\s*=\s*[\'"][^\'"]+[\'"]',
                             f'model_id: str = "{model_id}"',
-                            d_arch.source_template_code,
+                            textwrap.dedent(d_arch.source_template_code).strip(),
                         )
                         f_code = re.sub(
                             r'raise\s+ValueError\([^\n]*(?:supports[^\n]*only|not both)[^\n]*\)',
