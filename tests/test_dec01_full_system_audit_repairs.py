@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import sqlite3
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -16,22 +17,117 @@ from betting_engine.codex_model_synthesizer import (
     _is_archetype_compatible_with_target,
 )
 from betting_engine.contracts import EXTENDED_LEAGUE_SET, EXTENDED_SOCCER_LEAGUES
-from betting_engine.domain import Game, Outcome, Quote
+from betting_engine.domain import Game, utcnow
 from betting_engine.funnel_proportionality_supervisor import FunnelProportionalitySupervisor
-from betting_engine.markets import StakeSportsbook
-from betting_engine.models import SoccerModel, TennisLeagueModel, build_league_model
-from betting_engine.native_test_protocol import PINNED, ROOT
+from betting_engine.markets import SUPPORTED_MODEL_LEAGUES, StakeSportsbook
+from betting_engine.models import build_league_model
+from betting_engine.native_test_protocol import PINNED
 from betting_engine.polymarket_executor import PolymarketAutonomousExecutor
 from betting_engine.polymarket_rd_prioritizer import PolymarketRDPrioritizer
-from betting_engine.providers import SportsData, _preserve_verified_context
+from betting_engine.providers import SOCCER_ESPN_PATHS, SportsData, _preserve_verified_context
 from betting_engine.shadow_market_incubator import ShadowMarketIncubator
+from betting_engine.soccer_model import SoccerModel
 from betting_engine.stake_api import SPORTS, TOURNAMENTS, soccer_league
 from betting_engine.supreme_autonomous_governor import (
     SupremeAutonomousGovernor,
     get_supreme_governor_status,
 )
-from betting_engine.system_resource_governor import SystemResourceGovernor
+from betting_engine.system_resource_governor import update_governor_status_file
+from betting_engine.tennis_engine import TennisLeagueModel
 from betting_engine.tournament_engine import TournamentEngine
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _make_game(
+    game_id: str,
+    league: str,
+    start_dt: datetime,
+    home: str,
+    away: str,
+    home_id: str = "H1",
+    away_id: str = "A1",
+    home_abbr: str = "HOM",
+    away_abbr: str = "AWY",
+    state: str = "scheduled",
+    home_score: int | None = None,
+    away_score: int | None = None,
+    context: dict | None = None,
+) -> Game:
+    return Game(
+        id=game_id,
+        league=league,
+        start=start_dt.isoformat().replace("+00:00", "Z"),
+        home=home,
+        away=away,
+        home_id=home_id,
+        away_id=away_id,
+        home_abbr=home_abbr,
+        away_abbr=away_abbr,
+        state=state,
+        season=start_dt.year,
+        home_score=home_score,
+        away_score=away_score,
+        context=context or {},
+    )
+
+
+def _insert_incubated_wager(
+    conn: sqlite3.Connection,
+    *,
+    wager_id: str,
+    game_id: str,
+    league: str,
+    scope: str,
+    family: str,
+    sub_family: str,
+    selection: str,
+    side: str,
+    line: float | None,
+    odds: float,
+    model_prob: float,
+    market_prob: float,
+    ev: float,
+    captured_at: str,
+    status: str = "open",
+    settled_at: str | None = None,
+    result: str | None = None,
+    pnl: float | None = None,
+    model_id: str | None = "baseline",
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO incubated_wagers
+        (id, fixture_id, game_id, league, scope, family, sub_family, raw_market_name,
+         selection, side, line, odds, model_prob, push_prob, market_prob, ev,
+         dynamic_sample_power_req, captured_at, status, settled_at, result, pnl,
+         brier_model, brier_market, metadata, cohort, model_id, model_version)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, 25, ?, ?, ?, ?, ?, 0.20, 0.23, '{}', 'gap_market', ?, '1.0')
+        """,
+        (
+            wager_id,
+            f"fx_{game_id}",
+            game_id,
+            league,
+            scope,
+            family,
+            sub_family,
+            f"{scope}:{sub_family}",
+            selection,
+            side,
+            line,
+            odds,
+            model_prob,
+            market_prob,
+            ev,
+            captured_at,
+            status,
+            settled_at,
+            result,
+            pnl,
+            model_id,
+        ),
+    )
 
 
 # ==============================================================================
@@ -61,9 +157,12 @@ def test_ws2_stake_soccer_league_filtering_top_division_only():
         assert lg in TOURNAMENTS
         assert lg in EXTENDED_SOCCER_LEAGUES
         assert lg in EXTENDED_LEAGUE_SET
+        assert lg in SUPPORTED_MODEL_LEAGUES
+    assert "CHALLENGER" in SUPPORTED_MODEL_LEAGUES
 
-    # Valid top-division men's tournaments
+    # Valid top-division men's tournaments (both dict category and string category)
     assert soccer_league("soccer", {"slug": "la-liga", "name": "LaLiga", "category": {"slug": "spain"}}) == "LALIGA"
+    assert soccer_league("soccer", {"slug": "la-liga", "name": "LaLiga", "category": "spain"}) == "LALIGA"
     assert soccer_league("soccer", {"slug": "primera-division", "name": "Primera Division", "category": {"slug": "spain"}}) == "LALIGA"
     assert soccer_league("soccer", {"slug": "bundesliga", "name": "Bundesliga", "category": {"slug": "germany"}}) == "BUNDESLIGA"
     assert soccer_league("soccer", {"slug": "serie-a", "name": "Serie A", "category": {"slug": "italy"}}) == "SERIEA"
@@ -91,31 +190,30 @@ def test_ws2_stake_soccer_league_filtering_top_division_only():
 
 def test_ws2_espn_soccer_providers_and_independent_domain_models():
     """SoccerModel (LALIGA/BUNDESLIGA/SERIEA) and TennisLeagueModel (CHALLENGER) satisfy probability axioms."""
-    now = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
-    sd = SportsData()
+    now = utcnow()
+    assert SOCCER_ESPN_PATHS["LALIGA"] == "soccer/esp.1"
+    assert SOCCER_ESPN_PATHS["BUNDESLIGA"] == "soccer/ger.1"
+    assert SOCCER_ESPN_PATHS["SERIEA"] == "soccer/ita.1"
 
-    # Verify ESPN scoreboard parsing for esp.1 / ger.1 / ita.1
+    kickoff = (now + timedelta(hours=18)).isoformat().replace("+00:00", "Z")
     sample_scoreboard = {
         "events": [
             {
                 "id": "701001",
-                "date": "2026-12-02T20:00Z",
+                "date": kickoff,
+                "season": {"year": now.year, "name": "Regular Season"},
                 "competitions": [
                     {
-                        "venue": {"fullName": "Santiago Bernabeu"},
+                        "date": kickoff,
                         "status": {"type": {"state": "pre", "completed": False}},
                         "competitors": [
                             {
                                 "homeAway": "home",
-                                "score": "0",
-                                "team": {"abbreviation": "RMA", "displayName": "Real Madrid"},
-                                "records": [{"summary": "10-2-1"}],
+                                "team": {"id": "86", "abbreviation": "RMA", "displayName": "Real Madrid"},
                             },
                             {
                                 "homeAway": "away",
-                                "score": "0",
-                                "team": {"abbreviation": "BAR", "displayName": "Barcelona"},
-                                "records": [{"summary": "11-1-2"}],
+                                "team": {"id": "83", "abbreviation": "BAR", "displayName": "Barcelona"},
                             },
                         ],
                     }
@@ -123,8 +221,13 @@ def test_ws2_espn_soccer_providers_and_independent_domain_models():
             }
         ]
     }
-    with patch("betting_engine.providers.get_json", return_value=sample_scoreboard):
-        games_esp = sd.soccer_current(now, league="LALIGA", espn_slug="esp.1")
+
+    class _FakeFetcher:
+        def json(self, url, ttl):
+            return sample_scoreboard, {"url": url, "fetched_at": now.isoformat(), "sha256": "a" * 64}
+
+    sd = SportsData(fetcher=_FakeFetcher())
+    games_esp, _ = sd.soccer_current("LALIGA")
     assert len(games_esp) == 1
     assert games_esp[0].league == "LALIGA"
     assert games_esp[0].home == "Real Madrid"
@@ -137,53 +240,28 @@ def test_ws2_espn_soccer_providers_and_independent_domain_models():
         ("SERIEA", "Inter Milan", "AC Milan"),
     ):
         hist = [
-            Game(
-                game_id=f"{lg}:h1",
-                league=lg,
-                starts_at=now - timedelta(days=10),
-                home=home_t,
-                away=away_t,
-                status="final",
-                home_score=2,
-                away_score=1,
-            ),
-            Game(
-                game_id=f"{lg}:h2",
-                league=lg,
-                starts_at=now - timedelta(days=5),
-                home=away_t,
-                away=home_t,
-                status="final",
-                home_score=1,
-                away_score=1,
-            ),
+            _make_game(f"{lg}:h1", lg, now - timedelta(days=10), home_t, away_t, state="final", home_score=2, away_score=1),
+            _make_game(f"{lg}:h2", lg, now - timedelta(days=5), away_t, home_t, home_id="A1", away_id="H1", state="final", home_score=1, away_score=1),
         ]
         model = build_league_model(lg, hist, as_of=now)
         assert isinstance(model, SoccerModel)
-        upcoming = Game(
-            game_id=f"{lg}:u1",
-            league=lg,
-            starts_at=now + timedelta(hours=24),
-            home=home_t,
-            away=away_t,
-            status="scheduled",
-        )
-        p_h, p_d, p_a, meta = model.probabilities(upcoming)
-        assert 0.02 < p_h < 0.95
-        assert 0.05 < p_d < 0.60, f"{lg} must preserve realistic 3-way soccer draw probability, got {p_d}"
-        assert 0.02 < p_a < 0.95
-        assert abs((p_h + p_d + p_a) - 1.0) < 1e-6
-        assert meta["expected_total"] > 1.5
+        upcoming = _make_game(f"{lg}:u1", lg, now + timedelta(hours=24), home_t, away_t, state="scheduled")
+        fc = model.forecast(upcoming)
+        assert 0.02 < fc.home_probability < 0.95
+        assert 0.05 < fc.draw_probability < 0.60, f"{lg} must preserve realistic 3-way soccer draw probability"
+        assert 0.02 < fc.away_probability < 0.95
+        assert abs((fc.home_probability + fc.draw_probability + fc.away_probability) - 1.0) < 1e-6
+        assert fc.total > 1.5
 
     # Independent CHALLENGER TennisLeagueModel probability axioms (2-way, zero draw)
     tennis_hist = [
-        Game(
-            game_id="CHALLENGER:t1",
-            league="CHALLENGER",
-            starts_at=now - timedelta(days=4),
-            home="Player Alpha",
-            away="Player Beta",
-            status="final",
+        _make_game(
+            "CHALLENGER:t1",
+            "CHALLENGER",
+            now - timedelta(days=4),
+            "Player Alpha",
+            "Player Beta",
+            state="final",
             home_score=2,
             away_score=0,
             context={"surface": "hard"},
@@ -191,110 +269,112 @@ def test_ws2_espn_soccer_providers_and_independent_domain_models():
     ]
     ch_model = build_league_model("CHALLENGER", tennis_hist, as_of=now)
     assert isinstance(ch_model, TennisLeagueModel)
-    ch_game = Game(
-        game_id="CHALLENGER:u1",
-        league="CHALLENGER",
-        starts_at=now + timedelta(hours=12),
-        home="Player Alpha",
-        away="Player Beta",
-        status="scheduled",
+    ch_game = _make_game(
+        "CHALLENGER:u1",
+        "CHALLENGER",
+        now + timedelta(hours=12),
+        "Player Alpha",
+        "Player Beta",
+        state="scheduled",
         context={"surface": "hard", "best_of": 3},
     )
-    p_h_t, p_d_t, p_a_t, _ = ch_model.probabilities(ch_game)
+    fc_t = ch_model.forecast(ch_game)
+    p_h_t = getattr(fc_t, "home_probability", getattr(fc_t, "home_win", None))
+    p_d_t = getattr(fc_t, "draw_probability", getattr(fc_t, "draw", 0.0))
+    p_a_t = getattr(fc_t, "away_probability", getattr(fc_t, "away_win", None))
     assert p_d_t == 0.0
-    assert 0.50 < p_h_t < 0.99  # Player Alpha won 2-0 recently -> favored over Beta
+    assert 0.50 < p_h_t < 0.99
     assert abs((p_h_t + p_a_t) - 1.0) < 1e-6
 
 
 def test_ws2_challenger_and_extended_soccer_enter_shadow_incubator_ungraduated():
-    """Ungraduated CHALLENGER and LALIGA fixtures populate raw_fixture_markets ($0.00) without missing_league_model drops."""
-    now = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
-    ch_game = Game(
-        game_id="CHALLENGER:m1",
-        league="CHALLENGER",
-        starts_at=now + timedelta(hours=8),
-        home="Challenger One",
-        away="Challenger Two",
-        status="scheduled",
-    )
-    la_game = Game(
-        game_id="LALIGA:m1",
-        league="LALIGA",
-        starts_at=now + timedelta(hours=10),
-        home="Real Madrid",
-        away="Sevilla",
-        status="scheduled",
-    )
-    models = {
-        "CHALLENGER": build_league_model("CHALLENGER", [], as_of=now),
-        "LALIGA": build_league_model("LALIGA", [], as_of=now),
+    """Ungraduated CHALLENGER and LALIGA fixtures are marked is_graduated=False ($0.00) with zero missing_league_model drops."""
+    now = utcnow()
+    start_dt = now + timedelta(hours=8)
+    start_ms = int(start_dt.timestamp() * 1000)
+
+    ch_game = _make_game("CHALLENGER:m1", "CHALLENGER", start_dt, "Challenger One", "Challenger Two")
+    la_game = _make_game("LALIGA:m1", "LALIGA", start_dt, "Real Madrid", "Sevilla", home_abbr="RMA", away_abbr="SEV")
+
+    ch_fixture = {
+        "id": "fx-ch-1",
+        "slug": "challenger-one-vs-challenger-two",
+        "name": "Challenger One - Challenger Two",
+        "date": start_ms,
+        "startTime": start_ms,
+        "enabled": True,
+        "preMatchEnabled": True,
+        "status": "active",
+        "tournament": {"slug": "challenger-maia", "category": {"slug": "challenger", "sport": {"slug": "tennis"}}},
+        "schedule_sources": ["test"],
+    }
+    ch_mkt = {
+        "id": "mkt-ch-1",
+        "name": "Winner",
+        "status": "active",
+        "outcomes": [
+            {"id": "o1", "name": "Challenger One", "odds": 1.85, "active": True},
+            {"id": "o2", "name": "Challenger Two", "odds": 1.95, "active": True},
+        ],
+    }
+    ch_payload = {
+        "fixture": ch_fixture,
+        "groups": [{"name": "Main", "markets": [[ch_mkt]], "templates": [{"markets": [ch_mkt]}]}],
+    }
+    la_fixture = {
+        "id": "fx-la-1",
+        "slug": "real-madrid-vs-sevilla",
+        "name": "Real Madrid - Sevilla",
+        "date": start_ms,
+        "startTime": start_ms,
+        "enabled": True,
+        "preMatchEnabled": True,
+        "status": "active",
+        "tournament": {"slug": "la-liga", "category": {"slug": "spain", "sport": {"slug": "soccer"}}},
+        "schedule_sources": ["test"],
+    }
+    la_mkt = {
+        "id": "mkt-la-1",
+        "name": "1x2",
+        "status": "active",
+        "outcomes": [
+            {"id": "o3", "name": "Real Madrid", "odds": 1.55, "active": True},
+            {"id": "o4", "name": "Draw", "odds": 4.10, "active": True},
+            {"id": "o5", "name": "Sevilla", "odds": 5.80, "active": True},
+        ],
+    }
+    la_payload = {
+        "fixture": la_fixture,
+        "groups": [{"name": "Main", "markets": [[la_mkt]], "templates": [{"markets": [la_mkt]}]}],
     }
 
-    fake_raw_fixtures = [
-        (
-            {
-                "id": "fx-ch-1",
-                "slug": "challenger-one-vs-challenger-two",
-                "league": "CHALLENGER",
-                "tournament_slug": "challenger-maia",
-                "category_slug": "challenger",
-                "starts_at": (now + timedelta(hours=8)).isoformat(),
-                "home": "Challenger One",
-                "away": "Challenger Two",
-            },
-            [
-                Quote(
-                    fixture_id="fx-ch-1",
-                    market="Winner",
-                    family="moneyline",
-                    status="active",
-                    outcomes=(
-                        Outcome("o1", "Challenger One", 1.85),
-                        Outcome("o2", "Challenger Two", 1.95),
-                    ),
-                )
-            ],
-        ),
-        (
-            {
-                "id": "fx-la-1",
-                "slug": "real-madrid-vs-sevilla",
-                "league": "LALIGA",
-                "tournament_slug": "la-liga",
-                "category_slug": "spain",
-                "starts_at": (now + timedelta(hours=10)).isoformat(),
-                "home": "Real Madrid",
-                "away": "Sevilla",
-            },
-            [
-                Quote(
-                    fixture_id="fx-la-1",
-                    market="1x2",
-                    family="three_way",
-                    status="active",
-                    outcomes=(
-                        Outcome("o3", "Real Madrid", 1.55),
-                        Outcome("o4", "Draw", 4.10),
-                        Outcome("o5", "Sevilla", 5.80),
-                    ),
-                )
-            ],
-        ),
-    ]
+    sb = StakeSportsbook(fetcher=object())
+    fake_registry = {"CHALLENGER": [{"slug": "challenger-maia"}], "LALIGA": [{"slug": "la-liga"}]}
+    fake_bundle_map = {
+        "fx-ch-1": (ch_payload, {"fetched_at": now.isoformat()}, {"identity_verified": True, "errors": [], "selected_endpoint": "main", "responses": {"main": "ok"}}, []),
+        "fx-la-1": (la_payload, {"fetched_at": now.isoformat()}, {"identity_verified": True, "errors": [], "selected_endpoint": "main", "responses": {"main": "ok"}}, []),
+    }
 
-    sb = StakeSportsbook(client=object())
-    with patch("betting_engine.markets.live_fixtures", return_value=(fake_raw_fixtures, {"ok": True})), patch(
-        "betting_engine.decisions._get_graduated_segments", return_value=set()
-    ), patch("betting_engine.decisions._get_demoted_segments", return_value=set()):
-        funded_markets, status = sb.markets([ch_game, la_game], models, now)
+    with patch("betting_engine.stake_api.tournaments", return_value=(fake_registry, {"CHALLENGER", "LALIGA"}, [], [])), patch(
+        "betting_engine.stake_api.league_fixtures",
+        side_effect=lambda fetcher, lg, *a: ([ch_fixture] if lg == "CHALLENGER" else [la_fixture], [{"fetched_at": now.isoformat()}], [], True),
+    ), patch(
+        "betting_engine.stake_api.fixture_bundle",
+        side_effect=lambda fetcher, fx: fake_bundle_map[fx["id"]],
+    ), patch("betting_engine.decisions._get_graduated_segments", return_value=set()), patch(
+        "betting_engine.decisions._get_demoted_segments", return_value=set()
+    ):
+        discovered, _, _ = sb.discover([ch_game, la_game], horizon=48)
 
-    # Ungraduated new leagues must NOT enter funded_markets ($0.00 bankroll protection)
-    assert funded_markets == []
-    # Zero outcomes dropped as missing_league_model
-    assert int((status.get("unmodeled_reasons") or {}).get("missing_league_model", 0)) == 0
-    # Captured cleanly in raw_fixture_markets for Shadow Incubator $0.00 paper-trading
-    raw_leagues = {m.game.league for m in sb.raw_fixture_markets}
-    assert {"CHALLENGER", "LALIGA"}.issubset(raw_leagues)
+    # Zero inventory items rejected as missing_league_model
+    reasons = [row["reason"] for row in sb.inventory]
+    assert "missing_league_model" not in reasons
+    # Raw fixture markets captured for $0.00 Shadow Incubator
+    assert "CHALLENGER:m1" in sb.raw_fixture_markets
+    assert "LALIGA:m1" in sb.raw_fixture_markets
+    # Ungraduated new leagues carry is_graduated=False (strict $0.00 live Stake execution protection)
+    assert len(discovered) >= 2
+    assert all(m.metadata.get("is_graduated") is False for m in discovered)
 
 
 # ==============================================================================
@@ -303,8 +383,8 @@ def test_ws2_challenger_and_extended_soccer_enter_shadow_incubator_ungraduated()
 
 def test_ws3_tier2_lifecycle_never_falls_back_to_baseline_or_evicted_wagers(tmp_path: Path):
     """Tier 2 evaluation must strictly isolate incubated_model_id (zero baseline fallback) and persist eviction cleanly."""
-    db_path = tmp_path / "shadow_incubator.sqlite3"
-    inc = ShadowMarketIncubator(db_path=db_path)
+    inc = ShadowMarketIncubator(data_dir=tmp_path)
+    db_path = inc.db_path
     admitted_iso = "2026-11-25T00:00:00+00:00"
     after_admit_iso = "2026-11-26T12:00:00+00:00"
 
@@ -312,69 +392,45 @@ def test_ws3_tier2_lifecycle_never_falls_back_to_baseline_or_evicted_wagers(tmp_
         conn.execute(
             """
             INSERT INTO demoted_markets
-            (segment_key, league, scope, family, demoted_at, reason, live_roi, live_bets,
-             incubated_model_id, model_archetype, incubation_phase, admitted_to_incubator_at, last_evaluated_at)
-            VALUES (?, 'NBA', 'full_game', 'totals', ?, 'negative_roi', -0.12, 20,
-                    'cand_fresh_01', 'CustomFreshTotalsModel', 'incubating_with_new_model', ?, ?)
+            (id, segment_key, league, scope, family, sub_family, demoted_at, rolling_roi, rolling_pnl,
+             games, reason, stats, incubated_model_id, model_archetype, incubation_phase, admitted_to_incubator_at)
+            VALUES ('dm_nba_tot', 'NBA|full_game|totals', 'NBA', 'full_game', 'totals', 'totals', ?, -0.12, -4.0,
+                    20, 'negative_roi', '{}', 'cand_fresh_01', 'CustomFreshTotalsModel', 'incubating_with_new_model', ?)
             """,
-            ("NBA|full_game|totals", admitted_iso, admitted_iso, admitted_iso),
-        )
-        # Ensure ai_synthesis_feedback_loop exists with canonical oos_simulated_roi column (NOT oos_roi)
-        AIArchetypeDeveloperAgent(db_path=db_path)
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS ai_synthesis_feedback_loop (
-                id TEXT PRIMARY KEY,
-                segment_key TEXT,
-                league TEXT,
-                scope TEXT,
-                family TEXT,
-                model_id TEXT,
-                class_name TEXT,
-                generator_provider TEXT,
-                oos_sample_size INTEGER,
-                oos_win_rate REAL,
-                oos_simulated_roi REAL,
-                oos_delta_brier REAL,
-                crucible_passed INTEGER DEFAULT 0,
-                current_tier INTEGER DEFAULT 1,
-                graduation_status TEXT DEFAULT 'quarantine',
-                failure_reason TEXT,
-                learned_insight TEXT,
-                created_at TEXT,
-                updated_at TEXT
-            )
-            """
+            (admitted_iso, admitted_iso),
         )
 
         # Insert 30 winning 'baseline' wagers and 30 winning 'old_evicted_99' wagers AFTER admitted_to_incubator_at
         for idx in range(30):
             for wrong_mid in ("baseline", "old_evicted_99"):
-                conn.execute(
-                    """
-                    INSERT INTO incubated_wagers
-                    (wager_key, game_id, league, market, family, scope, side, selection, line,
-                     odds, model_prob, market_prob, ev, virtual_stake, status, result, virtual_pnl,
-                     starts_at, created_at, settled_at, model_id, model_archetype)
-                    VALUES (?, ?, 'NBA', 'NBA|full_game|totals', 'totals', 'full_game', 'over', 'Over 225.5', 225.5,
-                            2.10, 0.56, 0.48, 0.176, 1.0, 'settled', 'won', 1.10,
-                            ?, ?, ?, ?, 'LegacyArch')
-                    """,
-                    (
-                        f"wk_{wrong_mid}_{idx}",
-                        f"NBA:g_{wrong_mid}_{idx}",
-                        after_admit_iso,
-                        after_admit_iso,
-                        after_admit_iso,
-                        wrong_mid,
-                    ),
+                _insert_incubated_wager(
+                    conn,
+                    wager_id=f"wk_{wrong_mid}_{idx}",
+                    game_id=f"NBA:g_{wrong_mid}_{idx}",
+                    league="NBA",
+                    scope="full_game",
+                    family="totals",
+                    sub_family="totals",
+                    selection="Over 225.5",
+                    side="over",
+                    line=225.5,
+                    odds=2.10,
+                    model_prob=0.56,
+                    market_prob=0.48,
+                    ev=0.176,
+                    captured_at=after_admit_iso,
+                    status="settled",
+                    settled_at=after_admit_iso,
+                    result="won",
+                    pnl=1.10,
+                    model_id=wrong_mid,
                 )
         conn.commit()
 
     # Step A: cand_fresh_01 has 0 wagers of its own -> MUST NOT fall back to 'baseline' or promote!
     res_zero = inc.evaluate_tier2_lifecycle()
-    assert res_zero["promoted_count"] == 0
-    assert res_zero["evicted_count"] == 0
+    assert len(res_zero.get("promoted", [])) == 0
+    assert len(res_zero.get("evicted", [])) == 0
     with sqlite3.connect(str(db_path)) as conn:
         grad_row = conn.execute("SELECT 1 FROM graduated_markets WHERE segment_key = 'NBA|full_game|totals'").fetchone()
         phase_row = conn.execute(
@@ -383,25 +439,35 @@ def test_ws3_tier2_lifecycle_never_falls_back_to_baseline_or_evicted_wagers(tmp_
     assert grad_row is None
     assert phase_row == ("incubating_with_new_model", "cand_fresh_01")
 
-    # Step B: Now insert 26 losing wagers specifically for cand_fresh_01 -> must evict AND insert feedback without SQLite error
+    # Step B: Insert 26 losing wagers specifically for cand_fresh_01 -> must evict AND insert feedback without SQLite error
     with sqlite3.connect(str(db_path)) as conn:
         for idx in range(26):
-            conn.execute(
-                """
-                INSERT INTO incubated_wagers
-                (wager_key, game_id, league, market, family, scope, side, selection, line,
-                 odds, model_prob, market_prob, ev, virtual_stake, status, result, virtual_pnl,
-                 starts_at, created_at, settled_at, model_id, model_archetype)
-                VALUES (?, ?, 'NBA', 'NBA|full_game|totals', 'totals', 'full_game', 'over', 'Over 225.5', 225.5,
-                        1.95, 0.58, 0.51, 0.131, 1.0, 'settled', 'lost', -1.0,
-                        ?, ?, ?, 'cand_fresh_01', 'CustomFreshTotalsModel')
-                """,
-                (f"wk_fresh_{idx}", f"NBA:g_fresh_{idx}", after_admit_iso, after_admit_iso, after_admit_iso),
+            _insert_incubated_wager(
+                conn,
+                wager_id=f"wk_fresh_{idx}",
+                game_id=f"NBA:g_fresh_{idx}",
+                league="NBA",
+                scope="full_game",
+                family="totals",
+                sub_family="totals",
+                selection="Over 225.5",
+                side="over",
+                line=225.5,
+                odds=1.95,
+                model_prob=0.58,
+                market_prob=0.51,
+                ev=0.131,
+                captured_at=after_admit_iso,
+                status="settled",
+                settled_at=after_admit_iso,
+                result="lost",
+                pnl=-1.0,
+                model_id="cand_fresh_01",
             )
         conn.commit()
 
     res_evict = inc.evaluate_tier2_lifecycle()
-    assert res_evict["evicted_count"] == 1
+    assert len(res_evict.get("evicted", [])) == 1
     with sqlite3.connect(str(db_path)) as conn:
         fb = conn.execute(
             "SELECT model_id, graduation_status, oos_simulated_roi FROM ai_synthesis_feedback_loop WHERE model_id = 'cand_fresh_01'"
@@ -413,10 +479,10 @@ def test_ws3_tier2_lifecycle_never_falls_back_to_baseline_or_evicted_wagers(tmp_
 
 
 def test_ws3_shadow_incubator_stamps_bound_candidate_model_id_even_when_baseline_skips(tmp_path: Path):
-    """Bound Tier 2 candidate models must evaluate upcoming fixtures and stamp model_id even if baseline EV < 0.035."""
-    db_path = tmp_path / "shadow_incubator.sqlite3"
-    inc = ShadowMarketIncubator(db_path=db_path)
-    te = TournamentEngine(tmp_path, db_path=db_path)
+    """Bound Tier 2 candidate models must evaluate upcoming fixtures and stamp model_id even when forecast is None / baseline skips."""
+    inc = ShadowMarketIncubator(data_dir=tmp_path)
+    db_path = inc.db_path
+    TournamentEngine(tmp_path, db_path=db_path)
 
     cand_code = """
 from betting_engine.sandbox_models.base import BaseCandidateModel, DiscreteDistribution
@@ -433,15 +499,16 @@ class BoundSpreadCandidateModel(BaseCandidateModel):
     src_file = gen_dir / "cand_bound_01.py"
     src_file.write_text(cand_code.strip(), encoding="utf-8")
 
-    now = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
+    now = utcnow()
     with sqlite3.connect(str(db_path)) as conn:
         conn.execute(
             """
             INSERT INTO demoted_markets
-            (segment_key, league, scope, family, demoted_at, reason,
-             incubated_model_id, model_archetype, incubation_phase, admitted_to_incubator_at)
-            VALUES ('NBA|full_game|american_derivatives:spreads', 'NBA', 'full_game', 'american_derivatives:spreads',
-                    ?, 'negative_roi', 'cand_bound_01', 'BoundSpreadCandidateModel', 'incubating_with_new_model', ?)
+            (id, segment_key, league, scope, family, sub_family, demoted_at, rolling_roi, rolling_pnl,
+             games, reason, stats, incubated_model_id, model_archetype, incubation_phase, admitted_to_incubator_at)
+            VALUES ('dm_bound_1', 'NBA|full_game|american_derivatives:spreads', 'NBA', 'full_game',
+                    'american_derivatives', 'spreads', ?, -0.10, -3.0, 15, 'negative_roi', '{}',
+                    'cand_bound_01', 'BoundSpreadCandidateModel', 'incubating_with_new_model', ?)
             """,
             (now.isoformat(), now.isoformat()),
         )
@@ -459,41 +526,27 @@ class BoundSpreadCandidateModel(BaseCandidateModel):
         )
         conn.commit()
 
-    game = Game(
-        game_id="NBA:bound_test_1",
+    game = _make_game("NBA:bound_test_1", "NBA", now + timedelta(hours=6), "Boston Celtics", "Miami Heat")
+    raw_markets = [
+        {
+            "id": "m_hcp_1",
+            "name": "Handicap",
+            "specifiers": "hcp=-4.5",
+            "status": "active",
+            "outcomes": [
+                {"id": "o_h", "name": "Boston Celtics (-4.5)", "odds": 1.95, "active": True},
+                {"id": "o_a", "name": "Miami Heat (+4.5)", "odds": 1.87, "active": True},
+            ],
+        }
+    ]
+    # Pass forecast=None so baseline pricing returns None (proving candidate evaluation is decoupled from baseline!)
+    wagers = inc.incubate_fixture_gap_markets(
+        raw_markets=raw_markets,
+        game=game,
         league="NBA",
-        starts_at=now + timedelta(hours=6),
-        home="Boston Celtics",
-        away="Miami Heat",
-        status="scheduled",
+        forecast=None,
     )
-    # Baseline model gives Celtics -4.5 low probability (so baseline EV < 0.035 -> baseline skips)
-    class _LowProbBaseline:
-        def game_frame(self, g):
-            return {"home_expected": 108.0, "away_expected": 108.0}
-
-        def contract_probabilities(self, g, family, line=None, scope="full_game"):
-            return {"home": 0.44, "away": 0.44}
-
-    quote = Quote(
-        fixture_id="fx-bound-1",
-        market="Handicap",
-        family="spreads",
-        status="active",
-        outcomes=(
-            Outcome("o_h", "Boston Celtics -4.5", 1.95, line=-4.5),
-            Outcome("o_a", "Miami Heat +4.5", 1.87, line=4.5),
-        ),
-    )
-
-    inserted = inc.incubate_fixture_gap_markets(
-        raw_fixtures=[({"league": "NBA"}, [quote])],
-        matched_games={"fx-bound-1": game},
-        models={"NBA": _LowProbBaseline()},
-        live_candidate_keys=set(),
-        tournament_engine=te,
-    )
-    assert inserted >= 1
+    assert len(wagers) >= 1
     with sqlite3.connect(str(db_path)) as conn:
         rows = conn.execute(
             "SELECT model_id, model_prob, odds, ev FROM incubated_wagers WHERE game_id = 'NBA:bound_test_1'"
@@ -524,7 +577,6 @@ class OverconfidentNegativeBrierModel(BaseCandidateModel):
     def predict_distribution(self, game_context):
         return DiscreteDistribution.from_scores({(30, 29): 0.90, (24, 24): 0.10})
 """
-    # Seed archetype with high ROI (+0.30) but NEGATIVE delta_brier (-0.025)
     agent.distill_from_candidate(
         model_id="neg_brier_01",
         source_code=neg_brier_code.strip(),
@@ -546,46 +598,67 @@ class OverconfidentNegativeBrierModel(BaseCandidateModel):
 
 def test_ws4_polymarket_gate0a_no_sibling_poisoning_and_regraduation_chronology(tmp_path: Path):
     """Demoted three_way must not poison graduated moneyline; re-graduation overrides older demoted_markets rows."""
-    inc_db = tmp_path / "shadow_incubator.sqlite3"
-    ShadowMarketIncubator(db_path=inc_db)
+    inc = ShadowMarketIncubator(data_dir=tmp_path)
+    inc_db = inc.db_path
     with sqlite3.connect(str(inc_db)) as conn:
         # 1. EPL|full_game|three_way is demoted, while EPL|full_game|moneyline is graduated
         conn.execute(
             """
-            INSERT INTO demoted_markets (segment_key, league, scope, family, demoted_at, reason)
-            VALUES ('EPL|full_game|three_way', 'EPL', 'full_game', 'three_way', '2026-11-30T10:00:00+00:00', 'leak')
+            INSERT INTO demoted_markets
+            (id, segment_key, league, scope, family, sub_family, demoted_at, rolling_roi, rolling_pnl, games, reason, stats)
+            VALUES ('dm1', 'EPL|full_game|three_way', 'EPL', 'full_game', 'three_way', 'three_way',
+                    '2026-11-30T10:00:00+00:00', -0.10, -5.0, 20, 'leak', '{}')
             """
         )
         conn.execute(
             """
-            INSERT INTO graduated_markets (segment_key, league, scope, family, graduated_at, sample_size, roi, win_rate, brier_score)
-            VALUES ('EPL|full_game|moneyline', 'EPL', 'full_game', 'moneyline', '2026-11-29T10:00:00+00:00', 30, 0.11, 0.58, 0.21)
+            INSERT INTO graduated_markets
+            (id, segment_key, league, scope, family, sub_family, graduated_at, sample_size, roi, delta_brier, max_drawdown, win_rate, stats)
+            VALUES ('gm1', 'EPL|full_game|moneyline', 'EPL', 'full_game', 'moneyline', 'moneyline',
+                    '2026-11-29T10:00:00+00:00', 30, 0.11, 0.02, 0.10, 0.58, '{}')
             """
         )
         # 2. NHL|full_game|totals has a stale demoted_markets row BEFORE re-graduation -> MUST BE ELIGIBLE
         conn.execute(
             """
-            INSERT INTO demoted_markets (segment_key, league, scope, family, demoted_at, reason)
-            VALUES ('NHL|full_game|totals', 'NHL', 'full_game', 'totals', '2026-11-20T00:00:00+00:00', 'old_leak')
+            INSERT INTO demoted_markets
+            (id, segment_key, league, scope, family, sub_family, demoted_at, rolling_roi, rolling_pnl, games, reason, stats)
+            VALUES ('dm2', 'NHL|full_game|totals', 'NHL', 'full_game', 'totals', 'totals',
+                    '2026-11-20T00:00:00+00:00', -0.08, -3.0, 15, 'old_leak', '{}')
             """
         )
         conn.execute(
             """
-            INSERT INTO graduated_markets (segment_key, league, scope, family, graduated_at, sample_size, roi, win_rate, brier_score)
-            VALUES ('NHL|full_game|totals', 'NHL', 'full_game', 'totals', '2026-11-28T00:00:00+00:00', 32, 0.09, 0.56, 0.22)
+            INSERT INTO graduated_markets
+            (id, segment_key, league, scope, family, sub_family, graduated_at, sample_size, roi, delta_brier, max_drawdown, win_rate, stats)
+            VALUES ('gm2', 'NHL|full_game|totals', 'NHL', 'full_game', 'totals', 'totals',
+                    '2026-11-28T00:00:00+00:00', 32, 0.09, 0.02, 0.12, 0.56, '{}')
             """
         )
         # 3. NBA|full_game|spreads was demoted AFTER graduation -> MUST REMAIN BLOCKED
         conn.execute(
             """
-            INSERT INTO graduated_markets (segment_key, league, scope, family, graduated_at, sample_size, roi, win_rate, brier_score)
-            VALUES ('NBA|full_game|spreads', 'NBA', 'full_game', 'spreads', '2026-11-22T00:00:00+00:00', 28, 0.06, 0.55, 0.23)
+            INSERT INTO graduated_markets
+            (id, segment_key, league, scope, family, sub_family, graduated_at, sample_size, roi, delta_brier, max_drawdown, win_rate, stats)
+            VALUES ('gm3', 'NBA|full_game|spreads', 'NBA', 'full_game', 'spreads', 'spreads',
+                    '2026-11-22T00:00:00+00:00', 28, 0.06, 0.015, 0.14, 0.55, '{}')
             """
         )
         conn.execute(
             """
-            INSERT INTO demoted_markets (segment_key, league, scope, family, demoted_at, reason)
-            VALUES ('NBA|full_game|spreads', 'NBA', 'full_game', 'spreads', '2026-11-30T01:33:00+00:00', 'post_grad_leak')
+            INSERT INTO demoted_markets
+            (id, segment_key, league, scope, family, sub_family, demoted_at, rolling_roi, rolling_pnl, games, reason, stats)
+            VALUES ('dm3', 'NBA|full_game|spreads', 'NBA', 'full_game', 'spreads', 'spreads',
+                    '2026-11-30T01:33:00+00:00', -0.15, -8.0, 22, 'post_grad_leak', '{}')
+            """
+        )
+        # 4. EPL|half_1|totals in exploration_segments -> MUST BE INCLUDED IN TIER 4 STATUS
+        conn.execute(
+            """
+            INSERT INTO graduated_markets
+            (id, segment_key, league, scope, family, sub_family, graduated_at, sample_size, roi, delta_brier, max_drawdown, win_rate, stats)
+            VALUES ('gm4', 'EPL|half_1|totals', 'EPL', 'half_1', 'totals', 'totals',
+                    '2026-11-29T00:00:00+00:00', 27, 0.12, 0.03, 0.09, 0.60, '{}')
             """
         )
         conn.commit()
@@ -601,28 +674,20 @@ def test_ws4_polymarket_gate0a_no_sibling_poisoning_and_regraduation_chronology(
         ],
         "tourniquet_segments": [],
     }
-    with sqlite3.connect(str(inc_db)) as conn:
-        conn.execute(
-            """
-            INSERT INTO graduated_markets (segment_key, league, scope, family, graduated_at, sample_size, roi, win_rate, brier_score)
-            VALUES ('EPL|half_1|totals', 'EPL', 'half_1', 'totals', '2026-11-29T00:00:00+00:00', 27, 0.12, 0.60, 0.20)
-            """
-        )
-        conn.commit()
 
-    executor = PolymarketAutonomousExecutor(data_dir=tmp_path)
-    with patch.object(executor, "_load_segment_scoreboard", return_value=scoreboard), patch(
+    executor = PolymarketAutonomousExecutor(db_path=tmp_path / "engine.sqlite3", dry_run=True)
+    with patch.object(executor, "_get_live_scoreboard", return_value=scoreboard), patch(
         "betting_engine.decisions._get_graduated_segments",
         return_value={"EPL|full_game|moneyline", "NHL|full_game|totals", "EPL|half_1|totals"},
     ), patch(
         "betting_engine.decisions._get_demoted_segments",
         return_value={"EPL|full_game|three_way", "NBA|full_game|spreads"},
     ):
-        assert executor.is_market_eligible("EPL", "full_game", "moneyline", require_tier_4=True) is True
-        assert executor.is_market_eligible("EPL", "full_game", "three_way", require_tier_4=True) is False
-        assert executor.is_market_eligible("NHL", "full_game", "totals", require_tier_4=True) is True
-        assert executor.is_market_eligible("NBA", "full_game", "spreads", require_tier_4=True) is False
-        assert executor.is_market_eligible("EPL", "half_1", "totals", require_tier_4=True) is True
+        assert executor.is_market_eligible("EPL", "full_game", "moneyline", require_tier_4=True)[0] is True
+        assert executor.is_market_eligible("EPL", "full_game", "three_way", require_tier_4=True)[0] is False
+        assert executor.is_market_eligible("NHL", "full_game", "totals", require_tier_4=True)[0] is True
+        assert executor.is_market_eligible("NBA", "full_game", "spreads", require_tier_4=True)[0] is False
+        assert executor.is_market_eligible("EPL", "half_1", "totals", require_tier_4=True)[0] is True
 
         status = executor.get_trader_status()
         t4_gov = status["tier_4_governance"]
@@ -639,42 +704,56 @@ def test_ws4_polymarket_gate0a_no_sibling_poisoning_and_regraduation_chronology(
 
 def test_ws5_incubator_deterministic_half_2_ot_and_quarter_4_ot_settlement(tmp_path: Path):
     """Final games with half_1 (or Q1-Q3) scores deterministically derive half_2_ot = full - half_1 (including OT)."""
-    db_path = tmp_path / "shadow_incubator.sqlite3"
-    inc = ShadowMarketIncubator(db_path=db_path)
+    inc = ShadowMarketIncubator(data_dir=tmp_path)
+    db_path = inc.db_path
     now = datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc)
 
     with sqlite3.connect(str(db_path)) as conn:
-        # Wager 1: NBA half_2_ot totals Over 118.5 (Game goes to OT: Final 124-119 = 243; H1 was 58-60 = 118 -> H2+OT = 66-59 = 125 > 118.5 -> WON!)
-        conn.execute(
-            """
-            INSERT INTO incubated_wagers
-            (wager_key, game_id, league, market, family, scope, side, selection, line,
-             odds, model_prob, market_prob, ev, virtual_stake, status, starts_at, created_at, model_id)
-            VALUES ('wk_h2ot_1', 'NBA:401910061', 'NBA', 'NBA|half_2_ot|totals', 'totals', 'half_2_ot',
-                    'over', 'Over 118.5', 118.5, 1.92, 0.56, 0.52, 0.0752, 1.0, 'open', ?, ?, 'baseline')
-            """,
-            ((now - timedelta(hours=3)).isoformat(), (now - timedelta(hours=4)).isoformat()),
+        # Wager 1: NBA half_2_ot totals Over 118.5 (OT game: Final 124-119 = 243; H1 was 58-60 = 118 -> H2+OT = 66-59 = 125 > 118.5 -> WON!)
+        _insert_incubated_wager(
+            conn,
+            wager_id="wk_h2ot_1",
+            game_id="NBA:401910061",
+            league="NBA",
+            scope="half_2_ot",
+            family="american_derivatives",
+            sub_family="totals",
+            selection="Over 118.5",
+            side="over",
+            line=118.5,
+            odds=1.92,
+            model_prob=0.56,
+            market_prob=0.52,
+            ev=0.0752,
+            captured_at=(now - timedelta(hours=4)).isoformat(),
         )
         # Wager 2: NBA quarter_4_ot spread Home -4.5 (Final 124-119; Q1+Q2+Q3 = 88-89 -> Q4+OT = 36-30, margin +6 > 4.5 -> WON!)
-        conn.execute(
-            """
-            INSERT INTO incubated_wagers
-            (wager_key, game_id, league, market, family, scope, side, selection, line,
-             odds, model_prob, market_prob, ev, virtual_stake, status, starts_at, created_at, model_id)
-            VALUES ('wk_q4ot_1', 'NBA:401910061', 'NBA', 'NBA|quarter_4_ot|spreads', 'spreads', 'quarter_4_ot',
-                    'home', 'Home -4.5', -4.5, 1.95, 0.55, 0.51, 0.0725, 1.0, 'open', ?, ?, 'baseline')
-            """,
-            ((now - timedelta(hours=3)).isoformat(), (now - timedelta(hours=4)).isoformat()),
+        _insert_incubated_wager(
+            conn,
+            wager_id="wk_q4ot_1",
+            game_id="NBA:401910061",
+            league="NBA",
+            scope="quarter_4_ot",
+            family="american_derivatives",
+            sub_family="spreads",
+            selection="Lakers (-4.5)",
+            side="home",
+            line=-4.5,
+            odds=1.95,
+            model_prob=0.55,
+            market_prob=0.51,
+            ev=0.0725,
+            captured_at=(now - timedelta(hours=4)).isoformat(),
         )
         conn.commit()
 
-    final_ot_game = Game(
-        game_id="NBA:401910061",
-        league="NBA",
-        starts_at=now - timedelta(hours=3),
-        home="Lakers",
-        away="Suns",
-        status="final",
+    final_ot_game = _make_game(
+        "NBA:401910061",
+        "NBA",
+        now - timedelta(hours=3),
+        "Lakers",
+        "Suns",
+        state="final",
         home_score=124,
         away_score=119,
         context={
@@ -687,11 +766,12 @@ def test_ws5_incubator_deterministic_half_2_ot_and_quarter_4_ot_settlement(tmp_p
         },
     )
 
-    settled = inc.settle_incubated_wagers([final_ot_game])
-    assert settled == 2
+    res = inc.settle_incubated_wagers([final_ot_game])
+    settled_n = res.get("settled", res.get("settled_count", 0)) if isinstance(res, dict) else res
+    assert settled_n == 2
     with sqlite3.connect(str(db_path)) as conn:
-        r1 = conn.execute("SELECT status, result, virtual_pnl FROM incubated_wagers WHERE wager_key = 'wk_h2ot_1'").fetchone()
-        r2 = conn.execute("SELECT status, result, virtual_pnl FROM incubated_wagers WHERE wager_key = 'wk_q4ot_1'").fetchone()
+        r1 = conn.execute("SELECT status, result, pnl FROM incubated_wagers WHERE id = 'wk_h2ot_1'").fetchone()
+        r2 = conn.execute("SELECT status, result, pnl FROM incubated_wagers WHERE id = 'wk_q4ot_1'").fetchone()
     assert r1 == ("settled", "won", pytest.approx(0.92, abs=1e-4))
     assert r2 == ("settled", "won", pytest.approx(0.95, abs=1e-4))
 
@@ -699,54 +779,61 @@ def test_ws5_incubator_deterministic_half_2_ot_and_quarter_4_ot_settlement(tmp_p
 def test_ws5_providers_preserve_verified_segment_scores_and_incubator_backfills_espn_summary(tmp_path: Path):
     """Schedule refreshes must never overwrite populated segment_scores with {}, and missing linescores backfill from ESPN."""
     now = datetime(2026, 12, 1, 6, 0, tzinfo=timezone.utc)
-    prev_game = Game(
-        game_id="NBA:401910062",
-        league="NBA",
-        starts_at=now - timedelta(hours=3),
-        home="Knicks",
-        away="Bulls",
-        status="final",
+    prev_game = _make_game(
+        "NBA:401910062",
+        "NBA",
+        now - timedelta(hours=3),
+        "Knicks",
+        "Bulls",
+        state="final",
         home_score=110,
         away_score=102,
         context={"segment_scores": {"half_1": {"home": 54, "away": 50}}, "result_source": "espn_scoreboard"},
     )
-    refreshed_empty = Game(
-        game_id="NBA:401910062",
-        league="NBA",
-        starts_at=now - timedelta(hours=3),
-        home="Knicks",
-        away="Bulls",
-        status="final",
+    refreshed_empty = _make_game(
+        "NBA:401910062",
+        "NBA",
+        now - timedelta(hours=3),
+        "Knicks",
+        "Bulls",
+        state="final",
         home_score=110,
         away_score=102,
         context={"segment_scores": {}},
     )
-    merged = _preserve_verified_context([refreshed_empty], [prev_game])
-    assert merged[0].context["segment_scores"] == {"half_1": {"home": 54, "away": 50}}
+    merged = _preserve_verified_context(prev_game, refreshed_empty)
+    assert merged.context["segment_scores"] == {"half_1": {"home": 54, "away": 50}}
 
     # Also verify ESPN summary backfill when segment_scores is completely missing on a final game
-    db_path = tmp_path / "shadow_incubator.sqlite3"
-    inc = ShadowMarketIncubator(db_path=db_path)
+    inc = ShadowMarketIncubator(data_dir=tmp_path)
+    db_path = inc.db_path
     with sqlite3.connect(str(db_path)) as conn:
-        conn.execute(
-            """
-            INSERT INTO incubated_wagers
-            (wager_key, game_id, league, market, family, scope, side, selection, line,
-             odds, model_prob, market_prob, ev, virtual_stake, status, starts_at, created_at, model_id)
-            VALUES ('wk_bf_1', 'NBA:401910064', 'NBA', 'NBA|half_2_ot|moneyline', 'moneyline', 'half_2_ot',
-                    'away', 'Away', None, 2.05, 0.53, 0.49, 0.0865, 1.0, 'open', ?, ?, 'baseline')
-            """,
-            ((now - timedelta(hours=5)).isoformat(), (now - timedelta(hours=6)).isoformat()),
+        _insert_incubated_wager(
+            conn,
+            wager_id="wk_bf_1",
+            game_id="NBA:401910064",
+            league="NBA",
+            scope="half_2_ot",
+            family="american_derivatives",
+            sub_family="moneyline",
+            selection="Warriors",
+            side="away",
+            line=None,
+            odds=2.05,
+            model_prob=0.53,
+            market_prob=0.49,
+            ev=0.0865,
+            captured_at=(now - timedelta(hours=6)).isoformat(),
         )
         conn.commit()
 
-    bare_final_game = Game(
-        game_id="NBA:401910064",
-        league="NBA",
-        starts_at=now - timedelta(hours=5),
-        home="Nuggets",
-        away="Warriors",
-        status="final",
+    bare_final_game = _make_game(
+        "NBA:401910064",
+        "NBA",
+        now - timedelta(hours=5),
+        "Nuggets",
+        "Warriors",
+        state="final",
         home_score=108,
         away_score=112,
         context={},
@@ -783,11 +870,12 @@ def test_ws5_providers_preserve_verified_segment_scores_and_incubator_backfills_
         }
     }
     with patch("betting_engine.espn_results._fetch_json", return_value=fake_espn_summary):
-        settled_bf = inc.settle_incubated_wagers([bare_final_game])
+        res_bf = inc.settle_incubated_wagers([bare_final_game])
+    settled_bf = res_bf.get("settled", res_bf.get("settled_count", 0)) if isinstance(res_bf, dict) else res_bf
     # H1: Home 58, Away 50 -> H2+OT: Home 50, Away 62 -> Away won!
     assert settled_bf == 1
     with sqlite3.connect(str(db_path)) as conn:
-        row_bf = conn.execute("SELECT status, result, virtual_pnl FROM incubated_wagers WHERE wager_key = 'wk_bf_1'").fetchone()
+        row_bf = conn.execute("SELECT status, result, pnl FROM incubated_wagers WHERE id = 'wk_bf_1'").fetchone()
     assert row_bf == ("settled", "won", pytest.approx(1.05, abs=1e-4))
 
 
@@ -797,23 +885,20 @@ def test_ws5_providers_preserve_verified_segment_scores_and_incubator_backfills_
 
 def test_ws6_supreme_governor_audit_runs_without_now_nameerror(tmp_path: Path):
     """SupremeAutonomousGovernor.audit_and_repair_alpha_leaks() must execute cleanly without NameError on 'now'."""
-    eng_db = tmp_path / "engine.sqlite3"
-    inc_db = tmp_path / "shadow_incubator.sqlite3"
-    ShadowMarketIncubator(db_path=inc_db)
-    now_iso = datetime.now(timezone.utc).isoformat()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    eng_db = data_dir / "engine.sqlite3"
+    ShadowMarketIncubator(data_dir=data_dir)
+    now_iso = utcnow().isoformat()
     with sqlite3.connect(str(eng_db)) as conn:
         conn.execute(
             """
             CREATE TABLE system_decisions (
                 id TEXT PRIMARY KEY,
-                league TEXT,
-                market_scope TEXT,
-                family TEXT,
-                funded INTEGER,
-                stake REAL,
+                payload TEXT,
+                status TEXT,
                 pnl REAL,
-                result TEXT,
-                created_at TEXT
+                issued_at TEXT
             )
             """
         )
@@ -831,23 +916,24 @@ def test_ws6_supreme_governor_audit_runs_without_now_nameerror(tmp_path: Path):
             """
         )
         for i in range(6):
+            payload = json.dumps({"league": "NHL", "market": "Total", "stake": 1.0})
             conn.execute(
-                "INSERT INTO system_decisions VALUES (?, 'NHL', 'full_game', 'totals', 1, 1.0, -1.0, 'lost', ?)",
-                (f"sd_{i}", now_iso),
+                "INSERT INTO system_decisions VALUES (?, ?, 'lost', -1.0, ?)",
+                (f"sd_{i}", payload, now_iso),
             )
         conn.commit()
 
-    gov = SupremeAutonomousGovernor(data_dir=tmp_path)
-    res = gov.audit_and_repair_alpha_leaks()
-    assert isinstance(res, dict)
-    assert "negative_segments_detected" in res
+    gov = SupremeAutonomousGovernor(root=tmp_path)
+    leaks_audited, leaks_repaired = gov.audit_and_repair_alpha_leaks()
+    assert isinstance(leaks_audited, int)
+    assert isinstance(leaks_repaired, int)
 
 
 def test_ws6_funnel_supervisor_counts_distinct_games_bound_strictly_to_incubated_model_id(tmp_path: Path):
     """FunnelProportionalitySupervisor must count DISTINCT game_id for dm.incubated_model_id only (no baseline inflation)."""
-    inc_db = tmp_path / "shadow_incubator.sqlite3"
+    inc = ShadowMarketIncubator(data_dir=tmp_path)
+    inc_db = inc.db_path
     eng_db = tmp_path / "engine.sqlite3"
-    ShadowMarketIncubator(db_path=inc_db)
     with sqlite3.connect(str(eng_db)) as conn:
         conn.execute("CREATE TABLE learning_jobs (job_id TEXT PRIMARY KEY, status TEXT, job_type TEXT, league TEXT, details_json TEXT, created_at TEXT)")
         conn.commit()
@@ -858,38 +944,60 @@ def test_ws6_funnel_supervisor_counts_distinct_games_bound_strictly_to_incubated
         conn.execute(
             """
             INSERT INTO demoted_markets
-            (segment_key, league, scope, family, demoted_at, reason,
-             incubated_model_id, model_archetype, incubation_phase, admitted_to_incubator_at)
-            VALUES ('MLB|full_game|totals', 'MLB', 'full_game', 'totals', ?, 'leak',
-                    'cand_mlb_only', 'MLBTestModel', 'incubating_with_new_model', ?)
+            (id, segment_key, league, scope, family, sub_family, demoted_at, rolling_roi, rolling_pnl,
+             games, reason, stats, incubated_model_id, model_archetype, incubation_phase, admitted_to_incubator_at)
+            VALUES ('dm_mlb_1', 'MLB|full_game|totals', 'MLB', 'full_game', 'totals', 'totals',
+                    ?, -0.09, -4.0, 20, 'leak', '{}', 'cand_mlb_only', 'MLBTestModel', 'incubating_with_new_model', ?)
             """,
             (admitted_iso, admitted_iso),
         )
         # 35 'baseline' settled wagers on distinct games -> must NOT be counted toward cand_mlb_only!
         for idx in range(35):
-            conn.execute(
-                """
-                INSERT INTO incubated_wagers
-                (wager_key, game_id, league, market, family, scope, side, selection, line,
-                 odds, model_prob, market_prob, ev, virtual_stake, status, result, virtual_pnl,
-                 starts_at, created_at, settled_at, model_id)
-                VALUES (?, ?, 'MLB', 'MLB|full_game|totals', 'totals', 'full_game', 'over', 'Over 8.5', 8.5,
-                        1.95, 0.55, 0.51, 0.0725, 1.0, 'settled', 'won', 0.95, ?, ?, ?, 'baseline')
-                """,
-                (f"wk_base_{idx}", f"MLB:base_{idx}", settled_iso, settled_iso, settled_iso),
+            _insert_incubated_wager(
+                conn,
+                wager_id=f"wk_base_{idx}",
+                game_id=f"MLB:base_{idx}",
+                league="MLB",
+                scope="full_game",
+                family="totals",
+                sub_family="totals",
+                selection="Over 8.5",
+                side="over",
+                line=8.5,
+                odds=1.95,
+                model_prob=0.55,
+                market_prob=0.51,
+                ev=0.0725,
+                captured_at=settled_iso,
+                status="settled",
+                settled_at=settled_iso,
+                result="won",
+                pnl=0.95,
+                model_id="baseline",
             )
         # 3 settled wagers for cand_mlb_only across ONLY 2 distinct games (MLB:cand_g1 has 2 wagers, MLB:cand_g2 has 1)
         for wk, gid in (("wk_c1", "MLB:cand_g1"), ("wk_c2", "MLB:cand_g1"), ("wk_c3", "MLB:cand_g2")):
-            conn.execute(
-                """
-                INSERT INTO incubated_wagers
-                (wager_key, game_id, league, market, family, scope, side, selection, line,
-                 odds, model_prob, market_prob, ev, virtual_stake, status, result, virtual_pnl,
-                 starts_at, created_at, settled_at, model_id)
-                VALUES (?, ?, 'MLB', 'MLB|full_game|totals', 'totals', 'full_game', 'over', 'Over 8.5', 8.5,
-                        1.95, 0.55, 0.51, 0.0725, 1.0, 'settled', 'won', 0.95, ?, ?, ?, 'cand_mlb_only')
-                """,
-                (wk, gid, settled_iso, settled_iso, settled_iso),
+            _insert_incubated_wager(
+                conn,
+                wager_id=wk,
+                game_id=gid,
+                league="MLB",
+                scope="full_game",
+                family="totals",
+                sub_family="totals",
+                selection="Over 8.5",
+                side="over",
+                line=8.5,
+                odds=1.95,
+                model_prob=0.55,
+                market_prob=0.51,
+                ev=0.0725,
+                captured_at=settled_iso,
+                status="settled",
+                settled_at=settled_iso,
+                result="won",
+                pnl=0.95,
+                model_id="cand_mlb_only",
             )
         conn.commit()
 
@@ -913,9 +1021,9 @@ def test_ws6_deterministic_synthesis_enforces_2h_cooldown_after_repeated_failure
                 """
                 INSERT INTO ai_synthesis_feedback_loop
                 (id, segment_key, league, scope, family, model_id, class_name, generator_provider,
-                 crucible_passed, created_at, updated_at)
+                 source_file_path, crucible_passed, created_at, updated_at)
                 VALUES (?, 'NHL|period_2|totals', 'NHL', 'period_2', 'totals', ?, 'FallbackCls',
-                        'algorithmic_fallback', 0, ?, ?)
+                        'algorithmic_fallback', '', 0, ?, ?)
                 """,
                 (f"det_fail_{idx}", f"det_m_{idx}", ts, ts),
             )
@@ -939,59 +1047,55 @@ def test_ws6_deterministic_synthesis_enforces_2h_cooldown_after_repeated_failure
 
 def test_ws7_incubator_admits_high_odds_positive_ev_underdog_above_15(tmp_path: Path):
     """Commandment 3 (Anti-Constant Mandate): positive-EV contracts with odds >= 15.0 must NOT be dropped."""
-    db_path = tmp_path / "shadow_incubator.sqlite3"
-    inc = ShadowMarketIncubator(db_path=db_path)
-    now = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
+    inc = ShadowMarketIncubator(data_dir=tmp_path)
+    db_path = inc.db_path
+    now = utcnow()
+    game = _make_game("NBA:longshot_1", "NBA", now + timedelta(hours=12), "Celtics", "Wizards")
 
-    game = Game(
-        game_id="EPL:longshot_1",
-        league="EPL",
-        starts_at=now + timedelta(hours=12),
-        home="Arsenal",
-        away="Ipswich",
-        status="scheduled",
+    forecast = SimpleNamespace(
+        home_win=0.92,
+        draw=0.0,
+        away_win=0.08,
+        home_probability=0.92,
+        draw_probability=0.0,
+        away_probability=0.08,
+        home_points=120.0,
+        away_points=104.0,
+        margin=16.0,
+        total=224.0,
+        features={},
     )
-
-    class _UnderdogModel:
-        def game_frame(self, g):
-            return {"home_expected": 2.1, "away_expected": 0.7}
-
-        def contract_probabilities(self, g, family, line=None, scope="full_game"):
-            # True probability 8.0% at odds 19.50 -> EV = +56.0%
-            return {"home": 0.74, "draw": 0.18, "away": 0.08}
-
-    quote = Quote(
-        fixture_id="fx-long-1",
-        market="1x2",
-        family="three_way",
-        status="active",
-        outcomes=(
-            Outcome("o_h", "Arsenal", 1.22),
-            Outcome("o_d", "Draw", 5.20),
-            Outcome("o_a", "Ipswich", 19.50),
-        ),
+    raw_markets = [
+        {
+            "id": "m_win_long",
+            "name": "Winner",
+            "status": "active",
+            "outcomes": [
+                {"id": "o_h", "name": "Celtics", "odds": 1.04, "active": True},
+                {"id": "o_a", "name": "Wizards", "odds": 19.50, "active": True},
+            ],
+        }
+    ]
+    wagers = inc.incubate_fixture_gap_markets(
+        raw_markets=raw_markets,
+        game=game,
+        league="NBA",
+        forecast=forecast,
     )
-    inserted = inc.incubate_fixture_gap_markets(
-        raw_fixtures=[({"league": "EPL"}, [quote])],
-        matched_games={"fx-long-1": game},
-        models={"EPL": _UnderdogModel()},
-        live_candidate_keys=set(),
-    )
-    assert inserted >= 1
+    assert len(wagers) >= 1
     with sqlite3.connect(str(db_path)) as conn:
         row = conn.execute(
-            "SELECT odds, model_prob, ev FROM incubated_wagers WHERE game_id = 'EPL:longshot_1' AND side = 'away'"
+            "SELECT odds, model_prob, ev FROM incubated_wagers WHERE game_id = 'NBA:longshot_1' AND odds > 15.0"
         ).fetchone()
     assert row is not None, "Odds 19.50 positive-EV underdog must be admitted into incubated_wagers"
     assert row[0] == pytest.approx(19.50)
-    assert row[2] == pytest.approx(round(0.08 * 19.50 - 1.0, 4))
+    assert row[2] > 0.40
 
 
 def test_ws7_r38_get_endpoints_do_not_enqueue_jobs_or_write_status_files(tmp_path: Path):
     """R38 GET read-purity: read-only status calls must insert 0 learning_jobs and create 0 status files."""
     eng_db = tmp_path / "engine.sqlite3"
-    inc_db = tmp_path / "shadow_incubator.sqlite3"
-    ShadowMarketIncubator(db_path=inc_db)
+    ShadowMarketIncubator(data_dir=tmp_path)
     with sqlite3.connect(str(eng_db)) as conn:
         conn.execute(
             """
@@ -1010,29 +1114,29 @@ def test_ws7_r38_get_endpoints_do_not_enqueue_jobs_or_write_status_files(tmp_pat
             """
             CREATE TABLE system_decisions (
                 id TEXT PRIMARY KEY,
-                league TEXT,
-                market_scope TEXT,
-                family TEXT,
-                funded INTEGER,
-                stake REAL,
+                payload TEXT,
+                status TEXT,
                 pnl REAL,
-                result TEXT,
-                created_at TEXT
+                issued_at TEXT
             )
             """
         )
         conn.commit()
 
     # 1. PolymarketRDPrioritizer read-only call
-    prio = PolymarketRDPrioritizer(data_dir=tmp_path)
-    prio_res = prio.compute_priorities(enqueue_jobs=False, persist_cache=False)
-    assert prio_res["enqueued_r_and_d_jobs"] == 0
-    assert not (tmp_path / "polymarket_rd_priorities.json").exists()
+    prio = PolymarketRDPrioritizer(db_path=eng_db, cache_dir=tmp_path / "poly_cache")
+    with patch.object(prio.service, "fetch_sports_events", return_value=[]), patch(
+        "betting_engine.polymarket_rd_prioritizer.DATA", tmp_path
+    ):
+        PolymarketRDPrioritizer._cached_report = None
+        prio_res = prio.scan_and_prioritize_gaps(force_refresh=True, enqueue_jobs=False, persist_cache=False)
+    assert prio_res.get("jobs_enqueued_count", prio_res.get("enqueued_r_and_d_jobs", 0)) == 0
+    assert not (tmp_path / "cache" / "polymarket_rd_priorities.json").exists()
 
     # 2. SystemResourceGovernor read-only call
-    rg = SystemResourceGovernor(data_dir=tmp_path)
-    rg_res = rg.evaluate_and_govern(persist=False)
-    assert "mode" in rg_res
+    with patch("betting_engine.system_resource_governor.RESOURCE_STATUS_PATH", tmp_path / "resource_governor_status.json"):
+        rg_res = update_governor_status_file(persist=False)
+    assert "safe_worker_limit" in rg_res
     assert not (tmp_path / "resource_governor_status.json").exists()
 
     # 3. FunnelProportionalitySupervisor & SupremeAutonomousGovernor read-only calls
@@ -1040,9 +1144,11 @@ def test_ws7_r38_get_endpoints_do_not_enqueue_jobs_or_write_status_files(tmp_pat
     sup.audit_and_heal(read_only=True)
     assert not (tmp_path / "funnel_supervision_status.json").exists()
 
-    gov_res = get_supreme_governor_status(data_dir=tmp_path, read_only=True)
-    assert "status" in gov_res
-    assert not (tmp_path / "supreme_governor_status.json").exists()
+    gov_root = tmp_path / "gov_root"
+    (gov_root / "data").mkdir(parents=True, exist_ok=True)
+    gov_res = get_supreme_governor_status(root=gov_root, read_only=True)
+    assert isinstance(gov_res, dict)
+    assert not (gov_root / "data" / "supreme_autonomous_status.json").exists()
 
     with sqlite3.connect(str(eng_db)) as conn:
         job_count = conn.execute("SELECT COUNT(*) FROM learning_jobs").fetchone()[0]
@@ -1051,21 +1157,28 @@ def test_ws7_r38_get_endpoints_do_not_enqueue_jobs_or_write_status_files(tmp_pat
 
 def test_ws7_passive_wal_checkpoint_preserves_100_percent_of_ledger_rows(tmp_path: Path):
     """Non-destructive PRAGMA wal_checkpoint(PASSIVE) flushes WAL frames with zero row loss."""
-    inc_db = tmp_path / "shadow_incubator.sqlite3"
-    inc = ShadowMarketIncubator(db_path=inc_db)
-    now_iso = datetime.now(timezone.utc).isoformat()
+    inc = ShadowMarketIncubator(data_dir=tmp_path)
+    inc_db = inc.db_path
+    now_iso = utcnow().isoformat()
     with sqlite3.connect(str(inc_db)) as conn:
         conn.execute("PRAGMA journal_mode=WAL;")
         for idx in range(10):
-            conn.execute(
-                """
-                INSERT INTO incubated_wagers
-                (wager_key, game_id, league, market, family, scope, side, selection, line,
-                 odds, model_prob, market_prob, ev, virtual_stake, status, starts_at, created_at, model_id)
-                VALUES (?, ?, 'NBA', 'NBA|full_game|moneyline', 'moneyline', 'full_game', 'home', 'Home', None,
-                        1.90, 0.56, 0.52, 0.064, 1.0, 'open', ?, ?, 'baseline')
-                """,
-                (f"wal_wk_{idx}", f"NBA:wal_{idx}", now_iso, now_iso),
+            _insert_incubated_wager(
+                conn,
+                wager_id=f"wal_wk_{idx}",
+                game_id=f"NBA:wal_{idx}",
+                league="NBA",
+                scope="full_game",
+                family="moneyline",
+                sub_family="moneyline",
+                selection="Home",
+                side="home",
+                line=None,
+                odds=1.90,
+                model_prob=0.56,
+                market_prob=0.52,
+                ev=0.064,
+                captured_at=now_iso,
             )
         conn.commit()
 

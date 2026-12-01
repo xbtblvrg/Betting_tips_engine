@@ -75,7 +75,11 @@ def soccer_league(sport, t):
         return None
     slug = str(t.get('slug') or '').strip().lower()
     name = str(t.get('name') or '').strip().lower()
-    cat = str(t.get('category') or '').strip().lower()
+    raw_cat = t.get('category')
+    if isinstance(raw_cat, dict):
+        cat = str(raw_cat.get('slug') or raw_cat.get('name') or '').strip().lower()
+    else:
+        cat = str(raw_cat or '').strip().lower()
     combined = f'{name} {slug}'
     # Strictly exclude women's, youth, reserve, cup, and lower-division competitions
     if re.search(

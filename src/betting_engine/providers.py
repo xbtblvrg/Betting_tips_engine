@@ -106,6 +106,23 @@ SOCCER_ESPN_PATHS={'EPL':'soccer/eng.1','UCL':'soccer/uefa.champions','LALIGA':'
 SOCCER_TEAM_IDS={'EPL':EPL_TEAMS,'UCL':UCL_TEAMS,'LALIGA':LALIGA_TEAMS,'BUNDESLIGA':BUNDESLIGA_TEAMS,'SERIEA':SERIEA_TEAMS}
 DEFAULT_LOAD_LEAGUES=LEAGUES+('LALIGA','BUNDESLIGA','SERIEA','CHALLENGER')
 
+def _preserve_verified_context(old, new):
+    if old is None:
+        return new
+    old_ctx = getattr(old, 'context', None) or {}
+    new_ctx = dict(getattr(new, 'context', None) or {})
+    old_seg = old_ctx.get('segment_scores')
+    if isinstance(old_seg, dict) and old_seg and not new_ctx.get('segment_scores'):
+        if old.state == 'final' and new.state == 'final' and old.home_score == new.home_score and old.away_score == new.away_score:
+            new_ctx['segment_scores'] = dict(old_seg)
+            new.context = new_ctx
+    if old_ctx.get('official_result') and not new_ctx.get('official_result'):
+        if old.state == 'final' and new.state == 'final' and old.home_score == new.home_score and old.away_score == new.away_score:
+            new_ctx['official_result'] = dict(old_ctx['official_result'])
+            new.context = new_ctx
+    return new
+
+
 class SportsData:
     def __init__(self,fetcher=None):self.fetcher=fetcher or Fetcher()
     def sd_season(self,league,season):
@@ -516,22 +533,6 @@ class SportsData:
             current_jobs['NHL/current']=(self.nhl_current,())
             current_jobs['NHL/recent']=(self.nhl_current,((utcnow().date()-timedelta(days=7)).isoformat(),))
         status=[]
-
-        def _preserve_verified_context(old, new):
-            if old is None:
-                return new
-            old_ctx = getattr(old, 'context', None) or {}
-            new_ctx = dict(getattr(new, 'context', None) or {})
-            old_seg = old_ctx.get('segment_scores')
-            if isinstance(old_seg, dict) and old_seg and not new_ctx.get('segment_scores'):
-                if old.state == 'final' and new.state == 'final' and old.home_score == new.home_score and old.away_score == new.away_score:
-                    new_ctx['segment_scores'] = dict(old_seg)
-                    new.context = new_ctx
-            if old_ctx.get('official_result') and not new_ctx.get('official_result'):
-                if old.state == 'final' and new.state == 'final' and old.home_score == new.home_score and old.away_score == new.away_score:
-                    new_ctx['official_result'] = dict(old_ctx['official_result'])
-                    new.context = new_ctx
-            return new
 
         def merge_rows(rows):
             for g in rows:
