@@ -348,12 +348,18 @@ class PolymarketAutonomousExecutor:
 
         base_mf = market_family.split(":")[-1] if ":" in market_family else market_family
         family_aliases = [market_family, base_mf]
-        if base_mf in ("moneyline", "winner", "head_to_head", "h2h", "draw_no_bet"):
+        if base_mf in ("moneyline", "winner", "head_to_head", "h2h"):
             family_aliases.extend([
-                "moneyline", "winner", "h2h", "head_to_head", "draw_no_bet",
+                "moneyline", "winner", "h2h", "head_to_head",
                 f"{scope}:moneyline",
                 f"american_derivatives:{base_mf}",
                 "american_derivatives:moneyline",
+            ])
+        elif base_mf in ("draw_no_bet", "dnb"):
+            family_aliases.extend([
+                "draw_no_bet", "dnb",
+                f"{scope}:draw_no_bet",
+                "bivariate_derivatives:draw_no_bet",
             ])
         elif base_mf in ("three_way", "1x2"):
             family_aliases.extend([
@@ -431,10 +437,34 @@ class PolymarketAutonomousExecutor:
                     if normalize_segment_key(d_k) in norm_seg_keys and all(d_k != mk for mk, _ in matched_demoted):
                         matched_demoted.append((d_k, d_info))
 
+                has_active_tier34_universe = False
+                is_in_active_demoted = False
+                if matched_demoted:
+                    try:
+                        from .decisions import _get_demoted_segments
+                        from .unified_market_universe import UnifiedMarketUniverse
+                        active_dem_segs = _get_demoted_segments() or set()
+                        is_in_active_demoted = any(
+                            k in active_dem_segs or normalize_segment_key(k) in active_dem_segs
+                            for k in seg_keys
+                        )
+                        if not is_in_active_demoted:
+                            u_roster = UnifiedMarketUniverse(data_dir=self.db_path.parent).get_roster() or {}
+                            for k in (*seg_keys, *norm_seg_keys):
+                                u_prof = u_roster.get(k)
+                                if u_prof is not None and int(getattr(u_prof, "tier", 0)) >= 3 and float(getattr(u_prof, "stake_cap", 0.0) or 0.0) > 0.0:
+                                    has_active_tier34_universe = True
+                                    break
+                    except Exception:
+                        pass
+
                 for d_k, d_info in matched_demoted:
                     dem_ts = _parse_iso_epoch((d_info or {}).get("demoted_at"))
                     if has_grad_match and latest_grad_ts > 0.0 and latest_grad_ts > dem_ts:
                         # Re-graduated AFTER this stale demoted_markets row; do NOT block!
+                        continue
+                    if not has_grad_match and has_active_tier34_universe and not is_in_active_demoted:
+                        # Active Tier 3/4 Universe segment not in _get_demoted_segments(); stale historical demoted_markets row must not block!
                         continue
                     r_roi = float((d_info or {}).get("rolling_roi", 0.0))
                     r_pnl = float((d_info or {}).get("rolling_pnl", 0.0))

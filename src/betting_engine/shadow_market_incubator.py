@@ -530,12 +530,58 @@ def evaluate_tier2_lifecycle(data_dir: Path = DATA, db_path: Optional[Path] = No
 def get_demoted_segments(data_dir: Path = DATA) -> set:
     """Returns set of all segment_keys and canonical aliases currently demoted to research / capital defense."""
     demoted = load_demoted_markets(data_dir)
-    keys = set(demoted.keys())
-    for m in demoted.values():
+    if not demoted:
+        return set()
+
+    def _iso_epoch(val: Any) -> float:
+        if not val:
+            return 0.0
+        try:
+            s_v = str(val).strip().replace("Z", "+00:00")
+            dt_v = datetime.fromisoformat(s_v)
+            if dt_v.tzinfo is None:
+                dt_v = dt_v.replace(tzinfo=timezone.utc)
+            return dt_v.timestamp()
+        except Exception:
+            return 0.0
+
+    grad_ts_map: Dict[str, float] = {}
+    grad_triple_ts: Dict[Tuple[str, str, str], float] = {}
+    try:
+        grads = load_graduated_markets(data_dir) or {}
+        for g_k, g_v in grads.items():
+            if not isinstance(g_v, dict):
+                continue
+            g_ep = _iso_epoch(g_v.get('graduated_at'))
+            if g_ep <= 0.0:
+                continue
+            grad_ts_map[g_k] = max(grad_ts_map.get(g_k, 0.0), g_ep)
+            g_lg = str(g_v.get('league') or '')
+            g_sc = str(g_v.get('scope') or 'full_game')
+            g_sf = (g_v.get('sub_family') or g_v.get('family') or '').split(':')[-1]
+            if g_lg and g_sc and g_sf:
+                tr_g = (g_lg, g_sc, g_sf)
+                grad_triple_ts[tr_g] = max(grad_triple_ts.get(tr_g, 0.0), g_ep)
+    except Exception:
+        pass
+
+    container_families = {'american_derivatives', 'asian_lines', 'bivariate_derivatives', 'tennis_sets', 'sequence_hazard'}
+    keys = set()
+    for d_key, m in demoted.items():
         lg = m.get('league')
         sc = m.get('scope', 'full_game')
         fam = m.get('family', '')
         sub_fam = m.get('sub_family', '')
+        c_sf = (sub_fam or fam or '').split(':')[-1]
+        d_ep = _iso_epoch(m.get('demoted_at'))
+        g_ep = max(
+            grad_ts_map.get(d_key, 0.0),
+            grad_triple_ts.get((str(lg or ''), str(sc or 'full_game'), c_sf), 0.0) if (lg and sc and c_sf) else 0.0,
+        )
+        if g_ep > 0.0 and g_ep > d_ep:
+            # Re-graduated AFTER this stale demoted_markets row
+            continue
+        keys.add(d_key)
         if lg and sc and sub_fam:
             keys.add(f"{lg}|{sc}|{sub_fam}")
             keys.add(f"{lg}|{sc}|{sc}:{sub_fam}")
@@ -543,7 +589,7 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
                 raw_sub = sub_fam.split(':')[-1]
                 keys.add(f"{lg}|{sc}|{raw_sub}")
                 keys.add(f"{lg}|{sc}|{sc}:{raw_sub}")
-        if lg and sc and fam:
+        if lg and sc and fam and (fam not in container_families or not sub_fam):
             keys.add(f"{lg}|{sc}|{fam}")
             if ':' in fam:
                 raw_fam = fam.split(':')[-1]
@@ -553,7 +599,7 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
                 keys.add(f"{lg}|{sub_fam}")
                 if ':' in sub_fam:
                     keys.add(f"{lg}|{sub_fam.split(':')[-1]}")
-            if lg and fam:
+            if lg and fam and (fam not in container_families or not sub_fam):
                 keys.add(f"{lg}|{fam}")
     return keys
 
@@ -1364,14 +1410,17 @@ class ShadowMarketIncubator:
                         ctx['home'] = {'attack': HybridRating(h_m, goals=h_e), 'defense': HybridRating(2.0 - a_m, goals=a_e), 'attack_multiplier': round(h_m, 4), 'defense_multiplier': round(2.0 - a_m, 4)}
                         ctx['away'] = {'attack': HybridRating(a_m, goals=a_e), 'defense': HybridRating(2.0 - h_m, goals=h_e), 'attack_multiplier': round(a_m, 4), 'defense_multiplier': round(2.0 - h_m, 4)}
                         mkt_ident = f"{contract.family}:{contract.sub_family}" if (contract.sub_family and contract.sub_family != contract.family) else (contract.sub_family or contract.family)
-                        cand_prob, cand_ev = cand.evaluate_market(
-                            mkt_ident,
-                            contract.selection or '',
-                            contract.line,
-                            odds,
-                            ctx,
-                            side=contract.side
-                        )
+                        try:
+                            cand_prob, cand_ev = cand.evaluate_market(
+                                mkt_ident,
+                                contract.selection or '',
+                                contract.line,
+                                odds,
+                                ctx,
+                                side=contract.side
+                            )
+                        except Exception:
+                            continue
                         if cand_ev > 0.0:
                             c_key = f"{key}:{cand.model_id}"
                             c_wager_id = hashlib.sha256(c_key.encode()).hexdigest()[:24]

@@ -248,7 +248,9 @@ def tournaments(fetcher):
                 league=college_league(sport,t) or tennis_league(sport,t) or TOURNAMENT_ALIASES.get((sport,t.get('slug'))) or next((l for l,s in TOURNAMENTS.items() if SPORTS[l]==sport and s==t.get('slug')),None)
             if league:
                 slug=t.get('slug','')
-                cat=t.get('category') or TOURNAMENT_CATEGORIES.get(league, 'usa')
+                raw_cat = t.get('category')
+                cat_str = (raw_cat.get('slug') or raw_cat.get('name') or '') if isinstance(raw_cat, dict) else (raw_cat or '')
+                cat = str(cat_str).strip() or TOURNAMENT_CATEGORIES.get(league, 'usa')
                 result.setdefault(league,[]).append({**t,'sport':sport,'category':cat,'league_path':f'{sport}/{cat}/{slug}'})
                 available.add(league)
         if not has_fault:
