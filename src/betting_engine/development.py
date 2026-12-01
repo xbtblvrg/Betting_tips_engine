@@ -164,6 +164,26 @@ def _run_observed_quota(run):
     return bool(rows) and all(row.get('state') == 'failed' for row in rows)
 
 
+CLAUDE_CAPACITY_DEFER_SECONDS = 1800
+
+
+def _claude_lock_busy(root):
+    """Non-blocking probe of the single Claude slot; never holds the lock."""
+    path = Path(root) / 'data/development/ai-locks/claude.lock'
+    if not path.exists():
+        return False
+    try:
+        with path.open('a') as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    except OSError:
+        return False
+    return False
+
+
 def failure_class(error, phase=None):
     """Classify controller observations, never infer provider health from task prose."""
     error = str(error or '')
@@ -1716,6 +1736,8 @@ class DevelopmentWorker:
                 self.state['runs'] = self.state['runs'][-100:]
                 # Infrastructure failures apply a global admission backoff;
                 # existing attempts continue. Task failures don't stall peers.
+                if str(result.get('error') or '').startswith('Claude capacity is in use'):
+                    self.state['claude_capacity_wait_at'] = utcnow().isoformat()
                 if result.get('failure_class') == 'provider_failure' or (
                         result.get('state') != 'candidate_ready' and _run_observed_quota(run)):
                     # An exhausted provider quota must pause all admissions; otherwise
@@ -1907,6 +1929,12 @@ PREVIOUS CANDIDATE (read-only repair evidence if present): {self.folder/'runs'/s
                                 plan = self._expand_work(plan, set(futures.values()))
                                 plan = {**plan, 'tasks': [apply_task_focus(task, self._engineering_focus.get(task['id'], {})) for task in plan['tasks']]}
                                 while admission['allow_new'] and len(futures) < admission['allowed_slots']:
+                                    # While the single Claude slot is busy after a capacity wait, a new
+                                    # attempt would only copy a workspace and wait again.
+                                    wait_at = self.state.get('claude_capacity_wait_at')
+                                    if (wait_at and (utcnow() - parse_time(wait_at)).total_seconds() < CLAUDE_CAPACITY_DEFER_SECONDS
+                                            and _claude_lock_busy(self.root)):
+                                        break
                                     occupied = set(futures.values())
                                     effective = {**plan, 'tasks': [t for t in plan['tasks'] if t['id'] not in occupied]}
                                     task = choose_task(effective, self.state)
