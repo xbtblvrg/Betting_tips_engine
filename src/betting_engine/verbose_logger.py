@@ -586,9 +586,15 @@ _VERBOSE_LOGGER: Optional[QuantVerboseLogger] = None
 
 
 def get_verbose_logger(data_dir: Optional[Path] = None) -> QuantVerboseLogger:
-    """Returns the singleton instance of QuantVerboseLogger."""
+    """Returns the singleton instance of QuantVerboseLogger (rebinding if an explicit data_dir differs)."""
     global _VERBOSE_LOGGER
     with _LOCK:
+        if data_dir is not None and _VERBOSE_LOGGER is not None:
+            try:
+                if Path(data_dir).resolve() != _VERBOSE_LOGGER.data_dir.resolve():
+                    _VERBOSE_LOGGER = QuantVerboseLogger(data_dir=data_dir)
+            except Exception:
+                pass
         if _VERBOSE_LOGGER is None:
             _VERBOSE_LOGGER = QuantVerboseLogger(data_dir=data_dir)
         return _VERBOSE_LOGGER

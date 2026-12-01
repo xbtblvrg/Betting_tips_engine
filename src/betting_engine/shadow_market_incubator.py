@@ -21,6 +21,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import random
 import re
@@ -2816,7 +2817,7 @@ class ShadowMarketIncubator:
                                 evicted_feedback_entries.append((
                                     f"feed_{hashlib.sha256(f'{mid}:{seg_key}:{now_iso}'.encode()).hexdigest()[:16]}",
                                     str(mid), seg_key, league, scope, family,
-                                    arch or 'UNKNOWN', arch or 'UNKNOWN', '', live_roi, 0.0,
+                                    arch or 'UNKNOWN', arch or 'UNKNOWN', '', live_roi, live_roi, 0.0,
                                     0.0, 0.0, 0, 'evicted_tier2', reason_msg, now_iso, now_iso
                                 ))
                                 evicted_jobs_to_enqueue.append((seg_key, league, reason_msg, live_roi, live_pnl, n_live))
@@ -2845,7 +2846,7 @@ class ShadowMarketIncubator:
                                     evicted_feedback_entries.append((
                                         f"feed_{hashlib.sha256(f'{mid}:{seg_key}:{now_iso}'.encode()).hexdigest()[:16]}",
                                         str(mid), seg_key, league, scope, family,
-                                        arch or 'UNKNOWN', arch or 'UNKNOWN', '', live_roi, delta_brier,
+                                        arch or 'UNKNOWN', arch or 'UNKNOWN', '', live_roi, live_roi, delta_brier,
                                         0.0, max_dd, 0, 'evicted_tier2', reason_msg, now_iso, now_iso
                                     ))
                                     evicted_jobs_to_enqueue.append((seg_key, league, reason_msg, live_roi, live_pnl, n_live))
@@ -2890,6 +2891,7 @@ class ShadowMarketIncubator:
                                     class_name TEXT NOT NULL DEFAULT 'UNKNOWN',
                                     source_file_path TEXT NOT NULL DEFAULT '',
                                     oos_simulated_roi REAL DEFAULT 0.0,
+                                    oos_roi REAL DEFAULT 0.0,
                                     oos_delta_brier REAL DEFAULT 0.0,
                                     oos_win_rate REAL DEFAULT 0.0,
                                     oos_max_drawdown REAL DEFAULT 0.0,
@@ -2903,6 +2905,8 @@ class ShadowMarketIncubator:
                             existing_fb_cols = {r[1] for r in cur_w.execute("PRAGMA table_info(ai_synthesis_feedback_loop)").fetchall()}
                             for opt_col in (
                                 "source_file_path TEXT DEFAULT ''",
+                                "oos_simulated_roi REAL DEFAULT 0.0",
+                                "oos_roi REAL DEFAULT 0.0",
                                 "graduation_status TEXT DEFAULT 'evicted_tier2'",
                                 "failure_reason TEXT",
                                 "updated_at TEXT DEFAULT ''",
@@ -2916,10 +2920,10 @@ class ShadowMarketIncubator:
                             cur_w.executemany("""
                                 INSERT OR REPLACE INTO ai_synthesis_feedback_loop (
                                     id, model_id, segment_key, league, scope, family,
-                                    generator_provider, class_name, source_file_path, oos_simulated_roi, oos_delta_brier,
+                                    generator_provider, class_name, source_file_path, oos_simulated_roi, oos_roi, oos_delta_brier,
                                     oos_win_rate, oos_max_drawdown, crucible_passed, graduation_status, failure_reason,
                                     created_at, updated_at
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """, evicted_feedback_entries)
                         except Exception as e_feed:
                             log.warning("Could not record evicted model feedback loop: %s", e_feed)

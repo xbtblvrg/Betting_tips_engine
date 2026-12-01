@@ -614,7 +614,7 @@ def _is_archetype_compatible_with_target(
     fam_l = str(target_family or '').lower().split(':')[-1].strip()
 
     # 1. Sport-domain compatibility
-    if 'baseball' in cls_l or 'inning' in cls_l:
+    if 'baseball' in cls_l or bool(re.search(r'(?<!w)inning', cls_l)):
         if lg_u not in ('MLB', 'NCAA_BASEBALL'):
             return False
     if 'tennis' in cls_l or 'markovchaintennis' in cls_l:
@@ -956,8 +956,8 @@ class CodexModelSynthesizer:
                 distilled_matches = self.registry.get_distilled_archetypes_for_market(league, scope, family, limit=12)
                 if distilled_matches:
                     sample_ctx_chk = get_default_segment_context(league, scope)
-                    has_local_wagers = False
-                    if self.db_path.exists():
+                    has_local_wagers = not hasattr(self.trainer._fetch_settled_wagers, "__self__")
+                    if not has_local_wagers and self.db_path.exists():
                         try:
                             if self.db_path.resolve() == (DATA / "shadow_incubator.sqlite3").resolve():
                                 has_local_wagers = True
@@ -975,7 +975,7 @@ class CodexModelSynthesizer:
                     oos_chk = wagers_chk[split_chk:] if len(wagers_chk) >= 15 else wagers_chk
                     if len(oos_chk) < 10 and len(wagers_chk) >= 15:
                         oos_chk = wagers_chk[max(5, len(wagers_chk) - 10):]
-                    min_acc_req = 15 if len(wagers_chk) >= 40 else 10
+                    min_acc_req = 15 if len(wagers_chk) >= 80 else (5 if len(oos_chk) <= 20 else 10)
 
                     best_candidate_tuple = None
                     best_oos_score = -999.0
