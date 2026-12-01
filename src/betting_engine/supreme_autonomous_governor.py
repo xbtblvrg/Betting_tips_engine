@@ -451,17 +451,18 @@ class SupremeAutonomousGovernor:
                     cur = conn.cursor()
                     now_iso = utcnow().isoformat()
 
+                    cutoff_6h = (now - timedelta(hours=6)).isoformat()
                     for seg in all_targets:
-                        # Check if there is already an active job for this segment
+                        # Check if there is already an active or recently completed job for this segment
                         active_job = cur.execute(
                             """
                             SELECT id FROM learning_jobs 
                             WHERE kind = 'submarket_turnaround_research' 
-                              AND status IN ('queued', 'running')
+                              AND (status IN ('queued', 'running') OR (status = 'completed' AND updated_at >= ?))
                               AND payload LIKE ?
                             LIMIT 1
                             """,
-                            (f'%"{seg}"%',)
+                            (cutoff_6h, f'%"{seg}"%')
                         ).fetchone()
                         if active_job:
                             continue

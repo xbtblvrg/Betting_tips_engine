@@ -936,21 +936,9 @@ class LearningWorker:
             payload = json.loads(job['payload']) if isinstance(job['payload'], str) else (job['payload'] or {})
             target_segment = payload.get('segment')
             if target_segment:
-                inc_db = self.data / 'shadow_incubator.sqlite3'
-                if inc_db.exists():
-                    try:
-                        from .tournament_engine import normalize_segment_key
-                        canon_t = normalize_segment_key(target_segment) if '|' in str(target_segment) else target_segment
-                        recent_cut = (utcnow() - timedelta(minutes=45)).isoformat()
-                        with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as chk_c:
-                            if chk_c.execute("SELECT 1 FROM graduated_markets WHERE segment_key IN (?, ?) LIMIT 1", (target_segment, canon_t)).fetchone():
-                                return {'status': 'already_graduated', 'segment': target_segment, 'skipped': True}
-                            if chk_c.execute("SELECT 1 FROM demoted_markets WHERE segment_key IN (?, ?) AND incubation_phase = 'incubating_with_new_model' AND incubated_model_id IS NOT NULL LIMIT 1", (target_segment, canon_t)).fetchone():
-                                return {'status': 'already_incubating', 'segment': target_segment, 'skipped': True}
-                            if chk_c.execute("SELECT 1 FROM ai_synthesis_feedback_loop WHERE segment_key IN (?, ?) AND created_at >= ? LIMIT 1", (target_segment, canon_t, recent_cut)).fetchone():
-                                return {'status': 'skipped_recent_synthesis_cooldown', 'segment': target_segment, 'skipped': True}
-                    except Exception:
-                        pass
+                guard_st = self._segment_synthesis_guard_status(target_segment)
+                if guard_st:
+                    return {'status': guard_st, 'segment': target_segment, 'skipped': True}
             with self.store.ro_db() as c:
                 agent = SupervisedQuantRDAgent(c)
                 summary = agent.run_autonomous_cycle(target_segment=target_segment)
@@ -1052,6 +1040,8 @@ class LearningWorker:
                 cat = anom.get('category')
                 seg = f"{anom.get('league')}|{anom.get('scope')}|{anom.get('family')}"
                 if cat in ('missing_champion', 'unmounted_distribution'):
+                    if self._segment_synthesis_guard_status(seg):
+                        continue
                     try:
                         from .codex_model_synthesizer import CodexModelSynthesizer
                         synth = CodexModelSynthesizer(self.data)
@@ -1087,6 +1077,8 @@ class LearningWorker:
                     except Exception as e_sc:
                         logging.warning("[LEARNING_REPAIR] Score gap recovery error: %s", e_sc)
                 elif cat in ('stagnant_quarantine', 'zero_volume_fixtures'):
+                    if self._segment_synthesis_guard_status(seg):
+                        continue
                     try:
                         from .codex_model_synthesizer import CodexModelSynthesizer
                         synth = CodexModelSynthesizer(self.data)
@@ -1117,22 +1109,9 @@ class LearningWorker:
             seg_key = payload.get('segment') or payload.get('segment_key') or f"{job.get('league')}|full_game|moneyline"
             vl.log_event("learning_worker", "autonomous_alpha_recovery_start", f"Starting alpha turnaround for {seg_key}", data=payload)
 
-            inc_db = self.data / 'shadow_incubator.sqlite3'
-            if inc_db.exists():
-                try:
-                    from .tournament_engine import normalize_segment_key
-                    canon_seg = normalize_segment_key(seg_key) if '|' in str(seg_key) else seg_key
-                    recent_cut = (utcnow() - timedelta(minutes=45)).isoformat()
-                    with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as chk_c:
-                        is_grad = chk_c.execute("SELECT 1 FROM graduated_markets WHERE segment_key IN (?, ?)", (seg_key, canon_seg)).fetchone()
-                        is_inc = chk_c.execute("SELECT 1 FROM demoted_markets WHERE segment_key IN (?, ?) AND incubation_phase = 'incubating_with_new_model' AND incubated_model_id IS NOT NULL", (seg_key, canon_seg)).fetchone()
-                        if is_grad or is_inc:
-                            return {'status': 'already_graduated' if is_grad else 'already_incubating', 'segment_key': seg_key, 'skipped': True}
-                        is_recent = chk_c.execute("SELECT 1 FROM ai_synthesis_feedback_loop WHERE segment_key IN (?, ?) AND created_at >= ? LIMIT 1", (seg_key, canon_seg, recent_cut)).fetchone()
-                        if is_recent:
-                            return {'status': 'skipped_recent_synthesis_cooldown', 'segment_key': seg_key, 'skipped': True}
-                except Exception:
-                    pass
+            guard_st = self._segment_synthesis_guard_status(seg_key)
+            if guard_st:
+                return {'status': guard_st, 'segment_key': seg_key, 'skipped': True}
 
             from .codex_model_synthesizer import CodexModelSynthesizer
             synth = CodexModelSynthesizer(self.data)
@@ -1190,22 +1169,9 @@ class LearningWorker:
             seg_key = f"{league}|{scope}|{market}"
             vl.log_event("learning_worker", "market_gap_model_synthesis_start", f"Synthesizing gap model for {seg_key}", data=payload)
 
-            inc_db = self.data / 'shadow_incubator.sqlite3'
-            if inc_db.exists():
-                try:
-                    from .tournament_engine import normalize_segment_key
-                    canon_seg = normalize_segment_key(seg_key) if '|' in str(seg_key) else seg_key
-                    recent_cut = (utcnow() - timedelta(minutes=45)).isoformat()
-                    with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as chk_c:
-                        is_grad = chk_c.execute("SELECT 1 FROM graduated_markets WHERE segment_key IN (?, ?)", (seg_key, canon_seg)).fetchone()
-                        is_inc = chk_c.execute("SELECT 1 FROM demoted_markets WHERE segment_key IN (?, ?) AND incubation_phase = 'incubating_with_new_model' AND incubated_model_id IS NOT NULL", (seg_key, canon_seg)).fetchone()
-                        if is_grad or is_inc:
-                            return {'status': 'already_graduated' if is_grad else 'already_incubating', 'segment_key': seg_key, 'skipped': True}
-                        is_recent = chk_c.execute("SELECT 1 FROM ai_synthesis_feedback_loop WHERE segment_key IN (?, ?) AND created_at >= ? LIMIT 1", (seg_key, canon_seg, recent_cut)).fetchone()
-                        if is_recent:
-                            return {'status': 'skipped_recent_synthesis_cooldown', 'segment_key': seg_key, 'skipped': True}
-                except Exception:
-                    pass
+            guard_st = self._segment_synthesis_guard_status(seg_key)
+            if guard_st:
+                return {'status': guard_st, 'segment_key': seg_key, 'skipped': True}
 
             from .codex_model_synthesizer import CodexModelSynthesizer
             synth = CodexModelSynthesizer(self.data)
@@ -1322,20 +1288,16 @@ class LearningWorker:
                 fam = 'moneyline'
             seg_key = f"{league}|full_game|{fam}"
 
-            # Check if market is already graduated in Tier 3 or actively incubating in Tier 2
-            inc_db = self.data / 'shadow_incubator.sqlite3'
-            if inc_db.exists():
+            # Check if market is already graduated in Tier 3, actively incubating in Tier 2, or on 6h synthesis cooldown
+            guard_st = self._segment_synthesis_guard_status(seg_key)
+            if guard_st:
                 try:
-                    with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as chk_c:
-                        is_grad = chk_c.execute("SELECT 1 FROM graduated_markets WHERE segment_key = ?", (seg_key,)).fetchone()
-                        is_inc = chk_c.execute("SELECT 1 FROM demoted_markets WHERE segment_key = ? AND incubation_phase = 'incubating_with_new_model' AND incubated_model_id IS NOT NULL", (seg_key,)).fetchone()
-                        if is_grad or is_inc:
-                            with self.store.db() as c:
-                                if gap_id:
-                                    c.execute("UPDATE operating_gaps SET status='resolved', resolved_at=? WHERE id=?", (utcnow().isoformat(), gap_id))
-                            return {'status': 'already_graduated' if is_grad else 'already_incubating', 'segment_key': seg_key, 'skipped_re_synthesis': True}
+                    with self.store.db() as c:
+                        if gap_id and guard_st in ('already_graduated', 'already_incubating'):
+                            c.execute("UPDATE operating_gaps SET status='resolved', resolved_at=? WHERE id=?", (utcnow().isoformat(), gap_id))
                 except Exception:
                     pass
+                return {'status': guard_st, 'segment_key': seg_key, 'skipped_re_synthesis': True}
 
             rec = None
             synth_err = None
@@ -1503,15 +1465,17 @@ class LearningWorker:
             except Exception:
                 pass
 
-            # Unfreeze the task in state.json so it immediately gets retried with guidance
+            # Unfreeze the task in state.json once with guidance (preventing infinite RCA reset loops)
             if dev_state_path.exists() and task_id:
                 try:
                     s_data = json.loads(dev_state_path.read_text(encoding='utf-8'))
                     tasks_dict = s_data.get('tasks', {})
                     if task_id in tasks_dict:
                         t_row = tasks_dict[task_id]
-                        t_row['next_attempt_at'] = utcnow().isoformat()
-                        t_row['attempts'] = min(t_row.get('attempts', 0), 2)
+                        if not t_row.get('rca_unfrozen_once'):
+                            t_row['next_attempt_at'] = utcnow().isoformat()
+                            t_row['attempts'] = min(t_row.get('attempts', 0), 2)
+                            t_row['rca_unfrozen_once'] = True
                         t_row['rca_guidance'] = diagnosis
                         if stderr_snippet:
                             t_row['last_error_stderr'] = stderr_snippet
@@ -1555,33 +1519,15 @@ class LearningWorker:
                     'reason': 'Barred from AI compute: Non-preferred fringe league'
                 }
 
-            # Check if market is already graduated in Tier 3, actively incubating in Tier 2, or synthesized within last 45m
-            inc_db = self.data / 'shadow_incubator.sqlite3'
-            if inc_db.exists():
-                try:
-                    from .tournament_engine import normalize_segment_key
-                    canon_seg = normalize_segment_key(seg_key) if '|' in str(seg_key) else seg_key
-                    recent_cut = (utcnow() - timedelta(minutes=45)).isoformat()
-                    with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as chk_c:
-                        is_grad = chk_c.execute("SELECT 1 FROM graduated_markets WHERE segment_key IN (?, ?)", (seg_key, canon_seg)).fetchone()
-                        is_inc = chk_c.execute("SELECT 1 FROM demoted_markets WHERE segment_key IN (?, ?) AND incubation_phase = 'incubating_with_new_model' AND incubated_model_id IS NOT NULL", (seg_key, canon_seg)).fetchone()
-                        if is_grad or is_inc:
-                            return {
-                                'executed_at': utcnow().isoformat(),
-                                'status': 'already_graduated' if is_grad else 'already_incubating',
-                                'segment_key': seg_key,
-                                'skipped_re_synthesis': True
-                            }
-                        is_recent = chk_c.execute("SELECT 1 FROM ai_synthesis_feedback_loop WHERE segment_key IN (?, ?) AND created_at >= ? LIMIT 1", (seg_key, canon_seg, recent_cut)).fetchone()
-                        if is_recent:
-                            return {
-                                'executed_at': utcnow().isoformat(),
-                                'status': 'skipped_recent_synthesis_cooldown',
-                                'segment_key': seg_key,
-                                'skipped_re_synthesis': True
-                            }
-                except Exception:
-                    pass
+            # Check if market is already graduated in Tier 3, actively incubating in Tier 2, or synthesized within last 6h
+            guard_st = self._segment_synthesis_guard_status(seg_key)
+            if guard_st:
+                return {
+                    'executed_at': utcnow().isoformat(),
+                    'status': guard_st,
+                    'segment_key': seg_key,
+                    'skipped_re_synthesis': True
+                }
 
             from .codex_model_synthesizer import CodexModelSynthesizer
             synth = CodexModelSynthesizer(self.data)
@@ -1635,7 +1581,7 @@ class LearningWorker:
             from .demoted_market_bridge import DemotedMarketIncubationBridge
             bridge = DemotedMarketIncubationBridge(data_dir=self.data)
             direct_admitted = False
-            if seg_key:
+            if seg_key and not self._segment_synthesis_guard_status(seg_key):
                 try:
                     from .codex_model_synthesizer import CodexModelSynthesizer
                     from .historical_trainer import CandidateTrainingResult
