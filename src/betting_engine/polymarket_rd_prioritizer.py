@@ -102,8 +102,10 @@ class PolymarketRDPrioritizer:
         leagues: Optional[Tuple[str, ...]] = None,
         force_refresh: bool = False,
         allow_stale: bool = True,
+        enqueue_jobs: bool = True,
+        persist_cache: bool = True,
     ) -> Dict[str, Any]:
-        """Scans reachable contracts, identifies unproven gaps, and enqueues learning jobs."""
+        """Scans reachable contracts, identifies unproven gaps, and optionally enqueues learning jobs."""
         now_ts = time.time()
         if PolymarketRDPrioritizer._cached_report is None:
             PolymarketRDPrioritizer._load_disk_cache()
@@ -114,28 +116,34 @@ class PolymarketRDPrioritizer:
             if age < PolymarketRDPrioritizer._cache_ttl_seconds:
                 return dict(PolymarketRDPrioritizer._cached_report)
             elif allow_stale and age <= max_stale_age:
-                with PolymarketRDPrioritizer._revalidate_lock:
-                    if not PolymarketRDPrioritizer._is_revalidating:
-                        PolymarketRDPrioritizer._is_revalidating = True
-                        t = threading.Thread(
-                            target=self._background_revalidate,
-                            daemon=True,
-                            name="poly-rd-revalidate",
-                        )
-                        t.start()
+                if enqueue_jobs:
+                    with PolymarketRDPrioritizer._revalidate_lock:
+                        if not PolymarketRDPrioritizer._is_revalidating:
+                            PolymarketRDPrioritizer._is_revalidating = True
+                            t = threading.Thread(
+                                target=self._background_revalidate,
+                                daemon=True,
+                                name="poly-rd-revalidate",
+                            )
+                            t.start()
                 return dict(PolymarketRDPrioritizer._cached_report)
 
-        return self._execute_gap_scan(leagues=leagues)
+        return self._execute_gap_scan(leagues=leagues, enqueue_jobs=enqueue_jobs, persist_cache=persist_cache)
 
     def _background_revalidate(self):
         try:
-            self._execute_gap_scan(leagues=None)
+            self._execute_gap_scan(leagues=None, enqueue_jobs=True, persist_cache=True)
         except Exception as exc:
             log.debug(f"Background Polymarket RD revalidation error: {exc}")
         finally:
             PolymarketRDPrioritizer._is_revalidating = False
 
-    def _execute_gap_scan(self, leagues: Optional[Tuple[str, ...]] = None) -> Dict[str, Any]:
+    def _execute_gap_scan(
+        self,
+        leagues: Optional[Tuple[str, ...]] = None,
+        enqueue_jobs: bool = True,
+        persist_cache: bool = True,
+    ) -> Dict[str, Any]:
         now_ts = time.time()
         target_leagues = leagues if leagues is not None else DEFAULT_POLYMARKET_LEAGUES
         discovered_segments: Set[str] = set()
@@ -267,7 +275,13 @@ class PolymarketRDPrioritizer:
                     if v.get("league") == league and v.get("scope") == scope:
                         f_name = v.get("family", "")
                         clean_f = f_name.split(":")[-1]
-                        if clean_m in clean_f or clean_f in clean_m or (clean_m in ("moneyline", "winner", "h2h") and clean_f in ("three_way", "winner", "h2h", "moneyline")):
+                        if (
+                            clean_m == clean_f
+                            or (clean_m in ("moneyline", "winner", "h2h", "draw_no_bet") and clean_f in ("moneyline", "winner", "h2h", "draw_no_bet"))
+                            or (clean_m in ("three_way", "1x2") and clean_f in ("three_way", "1x2"))
+                            or (clean_m in ("spreads", "handicap", "asian_handicap") and clean_f in ("spreads", "handicap", "asian_handicap"))
+                            or (clean_m in ("totals", "asian_total", "asian_totals") and clean_f in ("totals", "asian_total", "asian_totals"))
+                        ):
                             sb_match = v
                             break
 
@@ -368,7 +382,7 @@ class PolymarketRDPrioritizer:
         from .contracts import get_live_active_leagues
         live_active = get_live_active_leagues(DATA)
 
-        if self.db_path.exists() and unproven_gaps:
+        if enqueue_jobs and self.db_path.exists() and unproven_gaps:
             actionable_gaps = [
                 g for g in unproven_gaps
                 if g.get("tier_status") not in ("TIER_3_PROBATION", "APPROACHING_TIER_4", "TIER_4_PROVEN")
@@ -500,5 +514,6 @@ class PolymarketRDPrioritizer:
         if leagues is None:
             PolymarketRDPrioritizer._cached_report = result
             PolymarketRDPrioritizer._cached_at = now_ts
-            PolymarketRDPrioritizer._save_disk_cache(result)
+            if persist_cache:
+                PolymarketRDPrioritizer._save_disk_cache(result)
         return result

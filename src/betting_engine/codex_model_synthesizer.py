@@ -824,7 +824,7 @@ class CodexModelSynthesizer:
         now: Optional[datetime] = None,
     ) -> Tuple[bool, int]:
         """Enforces a 2-hour (7200s) cooldown when >= 2 deterministic R&D attempts failed in the last 2 hours."""
-        if not getattr(self, "_enforce_deterministic_cooldown", False) and self._use_isolated_pytest_circuit_memory():
+        if "PYTEST_CURRENT_TEST" in os.environ and not getattr(self, "_enforce_deterministic_cooldown", False):
             return False, 0
         db_p = self.trainer.db_path
         if not db_p.exists():
@@ -950,13 +950,23 @@ class CodexModelSynthesizer:
                 distilled_matches = self.registry.get_distilled_archetypes_for_market(league, scope, family, limit=12)
                 if distilled_matches:
                     sample_ctx_chk = get_default_segment_context(league, scope)
-                    wagers_chk = self.trainer._fetch_settled_wagers(league, scope, family)
+                    has_local_wagers = False
+                    if self.db_path.exists():
+                        try:
+                            with sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=2.0) as _c_wchk:
+                                has_local_wagers = bool(
+                                    _c_wchk.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='incubated_wagers'").fetchone()
+                                )
+                        except Exception:
+                            has_local_wagers = False
+                    wagers_chk = self.trainer._fetch_settled_wagers(league, scope, family) if has_local_wagers else []
                     if len(wagers_chk) > 500:
                         wagers_chk = wagers_chk[-500:]
                     split_chk = max(5, int(len(wagers_chk) * 0.60))
                     oos_chk = wagers_chk[split_chk:] if len(wagers_chk) >= 15 else wagers_chk
                     if len(oos_chk) < 10 and len(wagers_chk) >= 15:
                         oos_chk = wagers_chk[max(5, len(wagers_chk) - 10):]
+                    min_acc_req = 15 if len(wagers_chk) >= 40 else 10
 
                     best_candidate_tuple = None
                     best_oos_score = -999.0
@@ -996,10 +1006,11 @@ class CodexModelSynthesizer:
                                 continue
 
                             rationale = f"Smart Algorithmic Distillation: Adapted proven archetype '{best_arch.name}' (Category: {best_arch.category}, Historical ROI: +{best_arch.historical_oos_roi*100:.1f}%)"
-                            if first_valid_tuple is None:
+                            hist_db = getattr(best_arch, "historical_delta_brier", getattr(best_arch, "historical_brier_delta", 0.01))
+                            if first_valid_tuple is None and (hist_db is None or float(hist_db) > 0.0):
                                 first_valid_tuple = (adapted_code, cls_name, rationale, best_arch)
 
-                            if len(oos_chk) >= 5:
+                            if len(oos_chk) >= min_acc_req:
                                 acc_c, pnl_c, bm_c, bmk_c, run_c, pk_c, dd_u = 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
                                 for r_w in oos_chk:
                                     sel_w, ln_w, od_w, orig_mp_w, mp_w, sd_w, res_w, _, _ = r_w
@@ -1029,7 +1040,6 @@ class CodexModelSynthesizer:
                                         cur_d = pk_c - run_c
                                         if cur_d > dd_u:
                                             dd_u = cur_d
-                                min_acc_req = 15 if len(wagers_chk) >= 40 else 10
                                 if acc_c >= min_acc_req:
                                     dd_c = dd_u / max(10.0, float(acc_c) + pk_c)
                                     roi_c = pnl_c / float(acc_c)
@@ -1043,7 +1053,7 @@ class CodexModelSynthesizer:
                                             best_arch,
                                         )
 
-                    chosen_tuple = best_candidate_tuple or (first_valid_tuple if len(oos_chk) == 0 else None)
+                    chosen_tuple = best_candidate_tuple or (first_valid_tuple if len(oos_chk) < min_acc_req else None)
                     if chosen_tuple is not None:
                         adapted_code, cls_name, rationale, best_arch = chosen_tuple
                         try:

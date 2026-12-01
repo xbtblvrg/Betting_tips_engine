@@ -285,7 +285,7 @@ def funnel_supervision_status():
     from .providers import DATA
     st = get_latest_funnel_supervision_status(DATA)
     if st.get("status") == "not_initialized":
-        rep = FunnelProportionalitySupervisor(DATA).audit_and_heal()
+        rep = FunnelProportionalitySupervisor(DATA).audit_and_heal(read_only=True)
         return english_payload(rep.to_dict())
     return english_payload(st)
 
@@ -313,14 +313,14 @@ def roi_governor_status():
 def resource_governor_status():
     from .system_resource_governor import update_governor_status_file
     from .in_memory_cache import GLOBAL_IN_MEMORY_CACHE
-    status = update_governor_status_file()
+    status = update_governor_status_file(persist=False)
     status['cache_stats'] = GLOBAL_IN_MEMORY_CACHE.stats()
     return english_payload(status)
 
 @app.get('/api/supreme-governor')
 def supreme_governor_status():
     from .supreme_autonomous_governor import get_supreme_governor_status
-    return english_payload(get_supreme_governor_status())
+    return english_payload(get_supreme_governor_status(read_only=True))
 
 @app.post('/api/supreme-governor/run')
 def supreme_governor_run():
@@ -331,11 +331,16 @@ def supreme_governor_run():
 
 @app.get('/api/supreme-system-audit')
 def supreme_system_audit_status():
-    from .supreme_system_auditor import load_supreme_system_audit, SupremeSystemAuditor
+    from .supreme_system_auditor import load_supreme_system_audit
     status = load_supreme_system_audit()
     if status is None:
-        auditor = SupremeSystemAuditor()
-        status = auditor.run_periodic_audit()
+        status = {
+            'status': 'not_initialized',
+            'overall_health': 'PENDING',
+            'checked_at': utcnow().isoformat(),
+            'violations': [],
+            'repairs_applied': [],
+        }
     return english_payload(status)
 
 @app.post('/api/supreme-system-audit/run')
@@ -347,11 +352,15 @@ def supreme_system_audit_run():
 
 @app.get('/api/executive-inquiry')
 def executive_inquiry_status():
-    from .executive_inquisitor import load_executive_inquisitor_status, AutonomousExecutiveInquisitor
+    from .executive_inquisitor import load_executive_inquisitor_status
     status = load_executive_inquisitor_status()
     if status is None:
-        inquisitor = AutonomousExecutiveInquisitor()
-        status = inquisitor.run_inquisitor_cycle()
+        status = {
+            'status': 'not_initialized',
+            'checked_at': utcnow().isoformat(),
+            'inquiries': [],
+            'actions': [],
+        }
     return english_payload(status)
 
 @app.post('/api/executive-inquiry/run')
@@ -363,11 +372,14 @@ def executive_inquiry_run():
 
 @app.get('/api/profit-engine')
 def profit_engine_status():
-    from .superintelligent_profit_engine import load_superintelligent_profit_status, SuperintelligentProfitEngine
+    from .superintelligent_profit_engine import load_superintelligent_profit_status
     status = load_superintelligent_profit_status()
     if status is None:
-        engine_inst = SuperintelligentProfitEngine()
-        status = engine_inst.run_full_profit_optimization_cycle().to_dict()
+        status = {
+            'status': 'not_initialized',
+            'checked_at': utcnow().isoformat(),
+            'actions': [],
+        }
     return english_payload(status)
 
 @app.post('/api/profit-engine/optimize')
@@ -489,7 +501,7 @@ def polymarket_reset_shadow():
 def polymarket_rd_priorities():
     from .polymarket_rd_prioritizer import PolymarketRDPrioritizer
     p = PolymarketRDPrioritizer()
-    return english_payload(p.scan_and_prioritize_gaps())
+    return english_payload(p.scan_and_prioritize_gaps(enqueue_jobs=False, persist_cache=False))
 
 @app.post('/api/polymarket/trader/order')
 async def polymarket_stage_order(request: Request):
@@ -553,8 +565,13 @@ def data_integrity_status_route():
             return english_payload(json.loads(supervisor.status_file.read_text()))
         except Exception:
             pass
-    summary = supervisor.audit_and_heal(engine_instance=engine)
-    return english_payload(summary.to_dict())
+    return english_payload({
+        'status': 'not_initialized',
+        'overall_health': 'PENDING',
+        'checked_at': utcnow().isoformat(),
+        'league_reports': {},
+        'actions_taken': [],
+    })
 
 @app.post('/api/data-integrity/run')
 def data_integrity_run_route():

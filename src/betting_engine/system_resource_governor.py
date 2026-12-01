@@ -137,13 +137,14 @@ def log_acceleration_event(event_type: str, details: Dict[str, Any]) -> None:
         logger.error(f"Failed to append acceleration log: {e}")
 
 
-def update_governor_status_file() -> Dict[str, Any]:
-    """Persists current governor metrics atomically to data/resource_governor_status.json."""
+def update_governor_status_file(persist: bool = True) -> Dict[str, Any]:
+    """Computes current governor metrics and optionally persists them to data/resource_governor_status.json."""
     metrics = inspect_system_resources()
     data = metrics.to_dict()
-    try:
-        from .io_utils import atomic_json
-        atomic_json(RESOURCE_STATUS_PATH, data)
-    except Exception as e:
-        logger.error(f"Failed to write resource governor status: {e}")
+    if persist:
+        try:
+            from .io_utils import atomic_json
+            atomic_json(RESOURCE_STATUS_PATH, data)
+        except Exception as e:
+            logger.error(f"Failed to write resource governor status: {e}")
     return data

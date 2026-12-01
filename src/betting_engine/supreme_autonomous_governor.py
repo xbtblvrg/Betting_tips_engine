@@ -449,7 +449,8 @@ class SupremeAutonomousGovernor:
                 with closing(sqlite3.connect(engine_db, timeout=45.0)) as conn:
                     conn.execute("PRAGMA busy_timeout = 45000")
                     cur = conn.cursor()
-                    now_iso = utcnow().isoformat()
+                    now = utcnow()
+                    now_iso = now.isoformat()
 
                     cutoff_6h = (now - timedelta(hours=6)).isoformat()
                     for seg in all_targets:
@@ -802,13 +803,20 @@ class SupremeAutonomousGovernor:
         return summary
 
 
-def get_supreme_governor_status() -> Dict[str, Any]:
+def get_supreme_governor_status(read_only: bool = False) -> Dict[str, Any]:
     """Returns the latest supreme governor status."""
     if STATUS_PATH.exists():
         try:
             return json.loads(STATUS_PATH.read_text())
         except Exception:
             pass
+    if read_only:
+        return {
+            'status': 'not_initialized',
+            'checked_at': utcnow().isoformat(),
+            'actions_executed': [],
+            'note': 'Awaiting next scheduled SupremeAutonomousGovernor background cycle.',
+        }
     # If not present, run one cycle
     governor = SupremeAutonomousGovernor()
     return governor.run_cycle().to_dict()

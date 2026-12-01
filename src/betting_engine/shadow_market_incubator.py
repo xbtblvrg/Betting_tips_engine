@@ -1176,11 +1176,11 @@ class ShadowMarketIncubator:
     ) -> List[Dict[str, Any]]:
         """Inspects raw Stake markets, decomposes gap markets, prices them, and records shadow bets."""
         now_iso = as_of or utcnow().isoformat()
-        conn = self._get_connection()
-        try:
-            cur = conn.cursor()
-            new_wagers = []
+        new_wagers = []
+        baseline_rows_to_insert = []
+        candidate_rows_to_insert = []
 
+        try:
             if forecast is not None and game is not None:
                 if not isinstance(getattr(game, 'context', None), dict):
                     game.context = {}
@@ -1224,37 +1224,30 @@ class ShadowMarketIncubator:
                         dynamic_ev_hurdle = 0.035
                         if ev >= dynamic_ev_hurdle:
                             wager_id = hashlib.sha256(key.encode()).hexdigest()[:24]
-                            try:
-                                cur.execute("""
-                                    INSERT OR IGNORE INTO incubated_wagers (
-                                        id, fixture_id, game_id, league, scope, family, sub_family,
-                                        raw_market_name, selection, side, line, odds, model_prob, push_prob,
-                                        market_prob, ev, dynamic_sample_power_req, captured_at, status, metadata
-                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
-                                """, (
+                            baseline_rows_to_insert.append((
+                                (
                                     wager_id, contract.fixture_id, game.id, league, contract.scope,
                                     contract.family, contract.sub_family, contract.raw_market_name,
                                     contract.selection or '', contract.side or 'home', contract.line, odds, p_win, p_push,
                                     market_prob, ev, sample_req, now_iso, meta_json
-                                ))
-                                if cur.rowcount > 0:
-                                    new_wagers.append({
-                                        'id': wager_id,
-                                        'league': league,
-                                        'scope': contract.scope,
-                                        'family': contract.family,
-                                        'sub_family': contract.sub_family,
-                                        'selection': contract.selection,
-                                        'line': contract.line,
-                                        'odds': odds,
-                                        'model_prob': round(p_win, 4),
-                                        'ev': round(ev, 4),
-                                        'sample_req': sample_req
-                                    })
-                            except Exception:
-                                pass
+                                ),
+                                {
+                                    'id': wager_id,
+                                    'league': league,
+                                    'scope': contract.scope,
+                                    'family': contract.family,
+                                    'sub_family': contract.sub_family,
+                                    'selection': contract.selection,
+                                    'line': contract.line,
+                                    'odds': odds,
+                                    'model_prob': round(p_win, 4),
+                                    'ev': round(ev, 4),
+                                    'sample_req': sample_req
+                                },
+                            ))
 
-                # Multi-Model Tournament Candidate Concurrent Paper-Trading (decoupled from baseline EV/availability)
+                # Multi-Model Tournament Candidate Concurrent Paper-Trading (decoupled from baseline EV/availability
+                # and resolved OUTSIDE any open SQLite write transaction so zero self-deadlocks can occur!)
                 try:
                     candidates = self._resolve_tournament_candidates(
                         league=league,
@@ -1334,24 +1327,17 @@ class ShadowMarketIncubator:
                             ctx,
                             side=contract.side
                         )
-                        if odds >= 1.40 and cand_ev >= 0.035:
+                        if cand_ev > 0.0:
                             c_key = f"{key}:{cand.model_id}"
                             c_wager_id = hashlib.sha256(c_key.encode()).hexdigest()[:24]
-                            cur.execute("""
-                                INSERT OR IGNORE INTO incubated_wagers (
-                                    id, fixture_id, game_id, league, scope, family, sub_family,
-                                    raw_market_name, selection, side, line, odds, model_prob, push_prob,
-                                    market_prob, ev, dynamic_sample_power_req, captured_at, status, metadata,
-                                    cohort, model_id, model_version
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 'tournament_challenger', ?, ?)
-                            """, (
-                                c_wager_id, contract.fixture_id, game.id, league, contract.scope,
-                                contract.family, contract.sub_family, contract.raw_market_name,
-                                contract.selection or '', contract.side or 'home', contract.line, odds, cand_prob, 0.0,
-                                market_prob, cand_ev, sample_req, now_iso, meta_json, cand.model_id, cand.version
-                            ))
-                            if cur.rowcount > 0:
-                                new_wagers.append({
+                            candidate_rows_to_insert.append((
+                                (
+                                    c_wager_id, contract.fixture_id, game.id, league, contract.scope,
+                                    contract.family, contract.sub_family, contract.raw_market_name,
+                                    contract.selection or '', contract.side or 'home', contract.line, odds, cand_prob, 0.0,
+                                    market_prob, cand_ev, sample_req, now_iso, meta_json, cand.model_id, cand.version
+                                ),
+                                {
                                     'id': c_wager_id,
                                     'league': league,
                                     'scope': contract.scope,
@@ -1364,18 +1350,48 @@ class ShadowMarketIncubator:
                                     'ev': round(cand_ev, 4),
                                     'sample_req': sample_req,
                                     'model_id': cand.model_id,
-                                })
+                                },
+                            ))
                 except Exception:
                     pass
 
-            try:
-                conn.commit()
-            except Exception:
-                pass
+            if baseline_rows_to_insert or candidate_rows_to_insert:
+                conn = self._get_connection()
+                try:
+                    cur = conn.cursor()
+                    for b_params, b_meta in baseline_rows_to_insert:
+                        try:
+                            cur.execute("""
+                                INSERT OR IGNORE INTO incubated_wagers (
+                                    id, fixture_id, game_id, league, scope, family, sub_family,
+                                    raw_market_name, selection, side, line, odds, model_prob, push_prob,
+                                    market_prob, ev, dynamic_sample_power_req, captured_at, status, metadata
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
+                            """, b_params)
+                            if cur.rowcount > 0:
+                                new_wagers.append(b_meta)
+                        except Exception:
+                            pass
+                    for c_params, c_meta in candidate_rows_to_insert:
+                        try:
+                            cur.execute("""
+                                INSERT OR IGNORE INTO incubated_wagers (
+                                    id, fixture_id, game_id, league, scope, family, sub_family,
+                                    raw_market_name, selection, side, line, odds, model_prob, push_prob,
+                                    market_prob, ev, dynamic_sample_power_req, captured_at, status, metadata,
+                                    cohort, model_id, model_version
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, 'tournament_challenger', ?, ?)
+                            """, c_params)
+                            if cur.rowcount > 0 and all(w.get('id') != c_meta['id'] for w in new_wagers):
+                                new_wagers.append(c_meta)
+                        except Exception:
+                            pass
+                    conn.commit()
+                finally:
+                    conn.close()
         finally:
-            conn.close()
-        if game is not None and isinstance(getattr(game, 'context', None), dict):
-            game.context.pop('full_forecast', None)
+            if game is not None and isinstance(getattr(game, 'context', None), dict):
+                game.context.pop('full_forecast', None)
         return new_wagers
 
     def incubate_high_probability_candidates(
@@ -1504,6 +1520,7 @@ class ShadowMarketIncubator:
                             'ev': round(ev, 4),
                             'cohort': cand_cohort
                         })
+                    conn.commit()
                 except Exception:
                     pass
 

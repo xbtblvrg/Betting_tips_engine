@@ -92,8 +92,8 @@ class FunnelProportionalitySupervisor:
         self.engine_db = self.data_dir / "engine.sqlite3"
         self.status_file = self.data_dir / SUPERVISOR_STATUS_FILE
 
-    def audit_and_heal(self, force: bool = False) -> FunnelSupervisionReport:
-        """Executes a full multi-stage funnel audit and triggers autonomous self-healing."""
+    def audit_and_heal(self, force: bool = False, read_only: bool = False) -> FunnelSupervisionReport:
+        """Executes a full multi-stage funnel audit and (when read_only=False) triggers autonomous self-healing."""
         is_prod = (self.data_dir.resolve() == DATA.resolve())
         if is_prod and not force:
             cache = getattr(FunnelProportionalitySupervisor, '_prod_funnel_cache', None)
@@ -142,9 +142,12 @@ class FunnelProportionalitySupervisor:
                         FROM demoted_markets dm
                         JOIN ai_synthesis_feedback_loop fb ON dm.segment_key = fb.segment_key
                         WHERE dm.incubation_phase = 'research_training'
+                          AND fb.oos_delta_brier > 0.0
+                          AND fb.oos_simulated_roi >= 0.035
+                          AND COALESCE(fb.oos_max_drawdown, 0.0) < 0.25
                           AND (
                               fb.crucible_passed = 1
-                              OR (fb.oos_sample_size >= 5 AND fb.oos_simulated_roi >= 0.035 AND fb.oos_delta_brier >= -0.005)
+                              OR fb.oos_sample_size >= 10
                           )
                         ORDER BY 
                           CASE 
@@ -213,17 +216,18 @@ class FunnelProportionalitySupervisor:
                 "action": "Triggering high-velocity batch admission into Tier 2."
             })
             # AUTONOMOUS HEALING ACTION 1: Batch admit verified candidates into Tier 2
-            try:
-                from .demoted_market_bridge import DemotedMarketIncubationBridge
-                bridge = DemotedMarketIncubationBridge(self.data_dir)
-                batch_res = bridge.batch_admit_champions(unadmitted_candidates)
-                admitted_n = batch_res.get('admitted_count', 0)
-                if admitted_n > 0:
-                    actions_executed.append(f"Batch admitted {admitted_n} candidate models into Tier 2 Shadow Incubator.")
-                    t2_incubating += admitted_n
-                    t1_research = max(0, t1_research - admitted_n)
-            except Exception as e_adm:
-                log.error("[SUPERVISOR_HEAL] Failed batch admission: %s", e_adm)
+            if not read_only:
+                try:
+                    from .demoted_market_bridge import DemotedMarketIncubationBridge
+                    bridge = DemotedMarketIncubationBridge(self.data_dir)
+                    batch_res = bridge.batch_admit_champions(unadmitted_candidates)
+                    admitted_n = batch_res.get('admitted_count', 0)
+                    if admitted_n > 0:
+                        actions_executed.append(f"Batch admitted {admitted_n} candidate models into Tier 2 Shadow Incubator.")
+                        t2_incubating += admitted_n
+                        t1_research = max(0, t1_research - admitted_n)
+                except Exception as e_adm:
+                    log.error("[SUPERVISOR_HEAL] Failed batch admission: %s", e_adm)
 
         # =========================================================================
         # 2. AUDIT STAGE 3: Tier 2 Shadow Wager Generation Velocity
@@ -290,23 +294,29 @@ class FunnelProportionalitySupervisor:
                     cur = conn.cursor()
                     cur.execute("""
                         SELECT dm.segment_key, dm.incubated_model_id, dm.demoted_at,
-                               count(w.id) as n_settled,
+                               COUNT(DISTINCT COALESCE(NULLIF(w.game_id, ''), NULLIF(w.fixture_id, ''), w.id)) as n_settled,
                                sum(case when w.result = 'won' then 1 else 0 end) as n_won,
                                avg(w.pnl) as avg_roi,
                                sum(w.pnl) as total_pnl,
                                avg(w.brier_market - w.brier_model) as brier_skill
                         FROM demoted_markets dm
-                        JOIN incubated_wagers w ON w.model_id = dm.incubated_model_id AND w.status = 'settled'
-                          AND dm.league = w.league AND dm.scope = w.scope
-                          AND (dm.sub_family IS NULL OR dm.sub_family = '' OR dm.sub_family = dm.family OR dm.sub_family = w.sub_family)
+                        JOIN incubated_wagers w
+                          ON w.model_id = dm.incubated_model_id
+                         AND w.status = 'settled'
+                         AND w.result IN ('won', 'lost')
+                         AND dm.league = w.league AND dm.scope = w.scope
+                         AND (dm.sub_family IS NULL OR dm.sub_family = '' OR dm.sub_family = dm.family OR dm.sub_family = w.sub_family)
+                         AND (dm.admitted_to_incubator_at IS NULL OR w.settled_at >= dm.admitted_to_incubator_at)
                         WHERE dm.incubation_phase = 'incubating_with_new_model'
                           AND dm.incubated_model_id IS NOT NULL
+                          AND dm.incubated_model_id != ''
+                          AND dm.incubated_model_id != 'baseline'
                         GROUP BY dm.segment_key, dm.incubated_model_id
-                        HAVING count(w.id) >= 25
+                        HAVING COUNT(DISTINCT COALESCE(NULLIF(w.game_id, ''), NULLIF(w.fixture_id, ''), w.id)) >= 25
                     """)
                     for row in cur.fetchall():
                         seg_k, m_id, d_at, n_set, n_w, a_roi, tot_pnl, br_skill = row
-                        if a_roi >= 0.035 and (br_skill is None or br_skill >= -0.005) and tot_pnl > 0.0:
+                        if a_roi >= 0.035 and (br_skill is not None and br_skill > 0.0) and tot_pnl > 0.0:
                             mature_candidates.append({
                                 'segment_key': seg_k,
                                 'model_id': m_id,
@@ -334,17 +344,18 @@ class FunnelProportionalitySupervisor:
                 "action": "Triggering autonomous Crucible re-graduation into Tier 3 live execution."
             })
             # AUTONOMOUS HEALING ACTION 2: Auto-graduate mature models
-            try:
-                from .shadow_market_incubator import ShadowMarketIncubator
-                smi = ShadowMarketIncubator(self.data_dir)
-                newly_grads = smi.evaluate_graduation()
-                if newly_grads:
-                    actions_executed.append(f"Auto-graduated {len(newly_grads)} mature markets into Tier 3 live execution.")
-                    t3_graduated += len(newly_grads)
-            except Exception as e_grad:
-                log.error("[SUPERVISOR_HEAL] Failed auto-graduation: %s", e_grad)
+            if not read_only:
+                try:
+                    from .shadow_market_incubator import ShadowMarketIncubator
+                    smi = ShadowMarketIncubator(self.data_dir)
+                    newly_grads = smi.evaluate_graduation()
+                    if newly_grads:
+                        actions_executed.append(f"Auto-graduated {len(newly_grads)} mature markets into Tier 3 live execution.")
+                        t3_graduated += len(newly_grads)
+                except Exception as e_grad:
+                    log.error("[SUPERVISOR_HEAL] Failed auto-graduation: %s", e_grad)
 
-        if failing_probation:
+        if failing_probation and not read_only:
             # AUTONOMOUS HEALING ACTION 3: Evict failing probation models back to Tier 1 R&D
             try:
                 from .shadow_market_incubator import ShadowMarketIncubator
@@ -400,11 +411,12 @@ class FunnelProportionalitySupervisor:
                 "action": "Unclogging Tier 3 market universe and verifying 72-hour liquidity horizon."
             })
             # AUTONOMOUS HEALING ACTION 4: Proportional R&D Enqueueing for Priority Leagues
-            try:
-                self._enqueue_priority_league_synthesis()
-                actions_executed.append("Enqueued priority AI synthesis jobs for under-represented liquid league markets.")
-            except Exception as e_enq:
-                log.debug("[SUPERVISOR_HEAL] Could not enqueue priority synthesis: %s", e_enq)
+            if not read_only:
+                try:
+                    self._enqueue_priority_league_synthesis()
+                    actions_executed.append("Enqueued priority AI synthesis jobs for under-represented liquid league markets.")
+                except Exception as e_enq:
+                    log.debug("[SUPERVISOR_HEAL] Could not enqueue priority synthesis: %s", e_enq)
 
         # =========================================================================
         # 5. AUDIT STAGE 6: Tier 3 -> Tier 4 Elite Polymarket CLOB Promotion
@@ -419,11 +431,17 @@ class FunnelProportionalitySupervisor:
                 with closing(sqlite3.connect(f"file:{self.engine_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
                     sb = compute_segment_scoreboard(conn)
                     alpha_segs = sb.get("alpha_segments", [])
+                    expl_segs = sb.get("exploration_segments", [])
                     stake_alpha_segments_count = len(alpha_segs)
                     poly_exec = PolymarketAutonomousExecutor(db_path=self.engine_db, dry_run=True)
                     tier4_eligible_segs = []
                     dual_active = []
-                    for s in alpha_segs:
+                    seen_s_keys: Set[str] = set()
+                    for s in (alpha_segs + expl_segs):
+                        s_id = s.get('segment') if isinstance(s, dict) else str(s)
+                        if not s_id or s_id in seen_s_keys:
+                            continue
+                        seen_s_keys.add(s_id)
                         lg_s = s.get('league', '') if isinstance(s, dict) else s.split('|')[0]
                         sc_s = s.get('scope', 'full_game') if isinstance(s, dict) else (s.split('|')[1] if len(s.split('|')) > 1 else 'full_game')
                         fam_s = s.get('family', 'totals') if isinstance(s, dict) else (s.split('|')[2] if len(s.split('|')) > 2 else 'totals')
@@ -502,18 +520,19 @@ class FunnelProportionalitySupervisor:
             system_status=overall_status,
         )
 
-        try:
-            atomic_json(self.status_file, report.to_dict())
-            from .verbose_logger import get_verbose_logger
-            get_verbose_logger(self.data_dir).log_event(
-                "funnel_proportionality_supervisor",
-                "funnel_audit_completed",
-                f"4-Tier Funnel Audit: status={overall_status}, bottlenecks={len(bottlenecks)}, actions={len(actions_executed)}",
-                data=report.to_dict(),
-                level=logging.DEBUG,
-            )
-        except Exception as e_save:
-            log.warning("Could not persist funnel supervision status: %s", e_save)
+        if not read_only:
+            try:
+                atomic_json(self.status_file, report.to_dict())
+                from .verbose_logger import get_verbose_logger
+                get_verbose_logger(self.data_dir).log_event(
+                    "funnel_proportionality_supervisor",
+                    "funnel_audit_completed",
+                    f"4-Tier Funnel Audit: status={overall_status}, bottlenecks={len(bottlenecks)}, actions={len(actions_executed)}",
+                    data=report.to_dict(),
+                    level=logging.DEBUG,
+                )
+            except Exception as e_save:
+                log.warning("Could not persist funnel supervision status: %s", e_save)
 
         if is_prod:
             FunnelProportionalitySupervisor._prod_funnel_cache = (time.monotonic(), report)

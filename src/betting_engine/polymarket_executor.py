@@ -346,75 +346,99 @@ class PolymarketAutonomousExecutor:
         elif league in ("CWBB", "NCAAW"):
             league_aliases = ["CWBB", "NCAAW"]
 
-        family_aliases = [market_family]
-        if market_family in ("moneyline", "winner", "head_to_head", "h2h", "three_way", "1x2"):
+        base_mf = market_family.split(":")[-1] if ":" in market_family else market_family
+        family_aliases = [market_family, base_mf]
+        if base_mf in ("moneyline", "winner", "head_to_head", "h2h", "draw_no_bet"):
             family_aliases.extend([
-                "moneyline", "winner", "h2h", "three_way", "1x2",
-                f"{scope}:moneyline", f"{scope}:three_way",
-                f"american_derivatives:{market_family}",
-                "american_derivatives:three_way",
-                "american_derivatives:moneyline"
+                "moneyline", "winner", "h2h", "head_to_head", "draw_no_bet",
+                f"{scope}:moneyline",
+                f"american_derivatives:{base_mf}",
+                "american_derivatives:moneyline",
             ])
-        elif market_family in ("spreads", "handicap", "run_line", "puck_line"):
+        elif base_mf in ("three_way", "1x2"):
+            family_aliases.extend([
+                "three_way", "1x2",
+                f"{scope}:three_way",
+                "american_derivatives:three_way",
+                "bivariate_derivatives:three_way",
+            ])
+        elif base_mf in ("spreads", "handicap", "asian_handicap", "run_line", "puck_line"):
             family_aliases.extend([
                 "spreads", "handicap", "asian_handicap",
                 f"{scope}:spreads", f"{scope}:asian_handicap",
-                f"american_derivatives:{market_family}",
-                "american_derivatives:spreads"
+                f"american_derivatives:{base_mf}",
+                "american_derivatives:spreads",
             ])
-        elif market_family in ("totals", "over_under"):
+        elif base_mf in ("totals", "over_under", "asian_total", "asian_totals"):
             family_aliases.extend([
                 "totals", "asian_total", "asian_totals",
                 f"{scope}:totals", f"{scope}:asian_total", f"{scope}:asian_totals",
-                f"american_derivatives:{market_family}",
-                "american_derivatives:totals"
+                f"american_derivatives:{base_mf}",
+                "american_derivatives:totals",
             ])
+        elif base_mf == "home_total":
+            family_aliases.extend(["home_total", f"{scope}:home_total"])
+        elif base_mf == "away_total":
+            family_aliases.extend(["away_total", f"{scope}:away_total"])
 
         seg_keys = []
         for lg_al in league_aliases:
             for alias in family_aliases:
                 seg_keys.append(f"{lg_al}|{scope}|{alias}")
-                seg_keys.append(f"{lg_al}|{scope}|asian_lines:{alias}")
-                seg_keys.append(f"{lg_al}|{scope}|american_derivatives:{alias}")
+                if base_mf in ("spreads", "handicap", "asian_handicap", "totals", "over_under", "asian_total", "asian_totals"):
+                    seg_keys.append(f"{lg_al}|{scope}|asian_lines:{alias}")
+                if base_mf not in ("home_total", "away_total"):
+                    seg_keys.append(f"{lg_al}|{scope}|american_derivatives:{alias}")
         # Deduplicate while preserving order
         seg_keys = list(dict.fromkeys(seg_keys))
 
         now_ts = time.time()
 
-        # Gate 0a: Check demoted_markets in shadow_incubator.sqlite3
-        # If a market is currently demoted, it is strictly quarantined in Tier 1 R&D ($0.00).
-        # Polymarket order generation is strictly suspended to $0.00 virtual stakes!
+        # Gate 0a: Check demoted_markets vs graduated_markets in shadow_incubator.sqlite3
+        # Exact canonical sibling isolation + chronological timestamp precedence (graduated_at > demoted_at).
         try:
             from .shadow_market_incubator import load_demoted_markets, load_graduated_markets
             from .tournament_engine import normalize_segment_key
-            demoted = load_demoted_markets(self.db_path.parent)
-            graduated = load_graduated_markets(self.db_path.parent)
+            demoted = load_demoted_markets(self.db_path.parent) or {}
+            graduated = load_graduated_markets(self.db_path.parent) or {}
             norm_seg_keys = {normalize_segment_key(k) for k in seg_keys}
 
-            if demoted:
-                for k in seg_keys:
-                    if k in demoted and k not in graduated:
-                        d_info = demoted[k]
-                        r_roi = float(d_info.get("rolling_roi", 0.0))
-                        r_pnl = float(d_info.get("rolling_pnl", 0.0))
-                        return (
-                            False,
-                            f"DEMOTED_IN_SHADOW_INCUBATOR: Segment {k} is quarantined in Tier 1 R&D (demoted_markets table: {r_roi*100:.1f}% ROI, ${r_pnl:.2f}). Real-money Polymarket trading strictly suspended ($0.00).",
-                            0.0,
-                        )
+            def _parse_iso_epoch(ts_val: Any) -> float:
+                if not ts_val:
+                    return 0.0
+                try:
+                    return parse_time(str(ts_val)).timestamp()
+                except Exception:
+                    return 0.0
 
+            latest_grad_ts = 0.0
+            has_grad_match = False
+            for g_k, g_info in graduated.items():
+                if g_k in seg_keys or normalize_segment_key(g_k) in norm_seg_keys:
+                    has_grad_match = True
+                    latest_grad_ts = max(latest_grad_ts, _parse_iso_epoch((g_info or {}).get("graduated_at")))
+
+            if demoted:
+                matched_demoted: List[Tuple[str, Dict[str, Any]]] = []
+                for k in seg_keys:
+                    if k in demoted:
+                        matched_demoted.append((k, demoted[k]))
                 for d_k, d_info in demoted.items():
-                    norm_dk = normalize_segment_key(d_k)
-                    if norm_dk in norm_seg_keys:
-                        if any(gk in graduated for gk in seg_keys):
-                            continue
-                        r_roi = float(d_info.get("rolling_roi", 0.0))
-                        r_pnl = float(d_info.get("rolling_pnl", 0.0))
-                        return (
-                            False,
-                            f"DEMOTED_IN_SHADOW_INCUBATOR: Segment {d_k} is quarantined in Tier 1 R&D (demoted_markets table: {r_roi*100:.1f}% ROI, ${r_pnl:.2f}). Real-money Polymarket trading strictly suspended ($0.00).",
-                            0.0,
-                        )
+                    if normalize_segment_key(d_k) in norm_seg_keys and all(d_k != mk for mk, _ in matched_demoted):
+                        matched_demoted.append((d_k, d_info))
+
+                for d_k, d_info in matched_demoted:
+                    dem_ts = _parse_iso_epoch((d_info or {}).get("demoted_at"))
+                    if has_grad_match and latest_grad_ts > 0.0 and latest_grad_ts > dem_ts:
+                        # Re-graduated AFTER this stale demoted_markets row; do NOT block!
+                        continue
+                    r_roi = float((d_info or {}).get("rolling_roi", 0.0))
+                    r_pnl = float((d_info or {}).get("rolling_pnl", 0.0))
+                    return (
+                        False,
+                        f"DEMOTED_IN_SHADOW_INCUBATOR: Segment {d_k} is quarantined in Tier 1 R&D (demoted_markets table: {r_roi*100:.1f}% ROI, ${r_pnl:.2f}). Real-money Polymarket trading strictly suspended ($0.00).",
+                        0.0,
+                    )
         except Exception as e_dem:
             log.debug(f"Could not check demoted_markets: {e_dem}")
 
@@ -2177,18 +2201,21 @@ class PolymarketAutonomousExecutor:
 
         sb = self._get_or_refresh_scoreboard()
         t4_segments_count = 0
-        for seg in sb.get("alpha_segments", []):
+        eligible_alpha_segments: List[str] = []
+        seen_t4_keys: Set[str] = set()
+        combined_sb_segs = (sb.get("alpha_segments", []) if sb else []) + (sb.get("exploration_segments", []) if sb else [])
+        for seg in combined_sb_segs:
+            s_key = seg.get("segment") or f"{seg.get('league', '')}|{seg.get('scope', 'full_game')}|{seg.get('family', '')}"
+            if not s_key or s_key in seen_t4_keys:
+                continue
+            seen_t4_keys.add(s_key)
             l = seg.get("league", "")
             sc = seg.get("scope", "full_game")
             fam = seg.get("family", "")
-            clean_fam = fam.split(":")[-1] if ":" in fam else fam
-            if clean_fam not in ("moneyline", "spreads", "totals", "winner", "h2h"):
-                continue
-            if l in ("ATP", "WTA") and sc != "full_game":
-                continue
             is_elig, _, _ = self.is_market_eligible(l, sc, fam, require_tier_4=True)
             if is_elig:
                 t4_segments_count += 1
+                eligible_alpha_segments.append(s_key)
 
         return {
             "channel": "polymarket_autonomous_parallel_executor",
@@ -2242,7 +2269,9 @@ class PolymarketAutonomousExecutor:
                 "policy": "Only markets with confirmed positive live settled profit on Stake execute funded trades on Polymarket.",
                 "cached_scoreboard_loaded": bool(sb),
                 "tier_4_segments_count": t4_segments_count,
-                "stake_alpha_segments_count": len(sb.get("alpha_segments", [])),
+                "proven_markets_count": t4_segments_count,
+                "eligible_alpha_segments": eligible_alpha_segments,
+                "stake_alpha_segments_count": len(sb.get("alpha_segments", [])) if sb else 0,
             },
             "identification_and_taxonomy_observability": {
                 "unmatched_events_count": runner_state.get("unmatched_events_count", 0),
