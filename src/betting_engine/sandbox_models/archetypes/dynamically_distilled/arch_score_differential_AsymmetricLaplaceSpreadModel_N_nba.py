@@ -4,16 +4,16 @@ from typing import Any, Dict, Optional, Tuple
 from scipy.stats import norm
 from betting_engine.sandbox_models.base import BaseCandidateModel, DiscreteDistribution, build_universal_score_lattice
 
-class AsymmetricLaplaceSpreadModel_NBA_quarter_3(BaseCandidateModel):
+class AsymmetricLaplaceSpreadModel_NCAAM_quarter_4_ot(BaseCandidateModel):
     """Asymmetric Laplace difference model capturing sharp modal peaks and heavy score differential tails."""
 
     def __init__(
         self,
-        model_id: str = "codex_synth_nba_quarter_4_1128_060121",
+        model_id: str = "codex_synth_nba_full_game_1130_013955",
         version: str = "1.0.0",
-        league: str = "NBA",
-        scope: str = "quarter_3",
-        family: str = "moneyline",
+        league: str = "NCAAM",
+        scope: str = "quarter_4_ot",
+        family: str = "spreads",
         asymmetry_kappa: float = 1.0,
         metadata: Optional[Dict[str, Any]] = None,
     ):
@@ -29,8 +29,8 @@ class AsymmetricLaplaceSpreadModel_NBA_quarter_3(BaseCandidateModel):
         self.asymmetry_kappa = asymmetry_kappa
 
     def predict_distribution(self, game_context: Dict[str, Any]) -> DiscreteDistribution:
-        def_h = 28.0
-        def_a = 27.0
+        def_h = 20.0
+        def_a = 18.75
         h_mu = float(game_context.get('home_expected') or game_context.get('home_points') or def_h) * self.asymmetry_kappa
         a_mu = float(game_context.get('away_expected') or game_context.get('away_points') or def_a)
 
