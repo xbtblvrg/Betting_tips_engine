@@ -958,10 +958,14 @@ class BottleneckWatchdog:
             return anomalies, healed_count
 
         active_segs = set()
+        cutoff_6h = (now_dt - timedelta(hours=6)).isoformat()
         try:
             with closing(sqlite3.connect(f"file:{engine_db}?mode=ro", uri=True, timeout=10.0)) as conn_eng:
                 cur_eng = conn_eng.cursor()
-                cur_eng.execute("SELECT payload FROM learning_jobs WHERE status IN ('queued', 'running', 'retry')")
+                cur_eng.execute(
+                    "SELECT payload FROM learning_jobs WHERE status IN ('queued', 'running', 'retry') OR (status = 'completed' AND kind = 'autonomous_alpha_recovery' AND updated_at >= ?)",
+                    (cutoff_6h,),
+                )
                 for r in cur_eng.fetchall():
                     try:
                         p = json.loads(r[0])

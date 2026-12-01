@@ -262,7 +262,43 @@ class DemotedMarketIncubationBridge:
                 fresh_preferred = [r for r in preferred_unresolved if not probe_synth._is_segment_llm_on_cooldown(r[1])]
                 pool_for_ai = fresh_preferred if fresh_preferred else preferred_unresolved
                 max_ai_syntheses = min(2, max(1, max_train_per_run - len(newly_admitted)), len(pool_for_ai))
-                ai_candidates = pool_for_ai[:max_ai_syntheses]
+
+                has_any_settled = False
+                try:
+                    if self.db_path.exists():
+                        with closing(sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=3.0)) as _c_any:
+                            has_any_settled = bool(
+                                _c_any.execute("SELECT 1 FROM incubated_wagers WHERE status='settled' LIMIT 1").fetchone()
+                            )
+                except Exception:
+                    has_any_settled = False
+
+                ai_candidates = []
+                skipped_ids = [r[0] for r in preferred_unresolved if r[0] is not None and probe_synth._is_segment_llm_on_cooldown(r[1])]
+                for r in pool_for_ai:
+                    if len(ai_candidates) >= max_ai_syntheses:
+                        break
+                    if has_any_settled:
+                        try:
+                            if len(probe_synth.trainer._fetch_settled_wagers(r[2], r[3], r[4])) < 5:
+                                if r[0] is not None:
+                                    skipped_ids.append(r[0])
+                                continue
+                        except Exception:
+                            pass
+                    ai_candidates.append(r)
+
+                if skipped_ids:
+                    try:
+                        with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as sk_conn:
+                            sk_conn.execute("PRAGMA busy_timeout = 15000")
+                            sk_conn.execute(
+                                f"UPDATE demoted_markets SET last_screened_at = ? WHERE id IN ({','.join('?' for _ in skipped_ids)})",
+                                [datetime.now(timezone.utc).isoformat(), *skipped_ids],
+                            )
+                            sk_conn.commit()
+                    except Exception:
+                        pass
 
                 def _bridge_synthesize_target(target_row):
                     t_did, t_seg_key = target_row[0], target_row[1]

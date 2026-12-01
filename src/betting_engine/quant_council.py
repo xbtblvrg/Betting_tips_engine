@@ -176,18 +176,33 @@ def _query_council_member(
     policy: Dict[str, Any],
     timeout: int = 45
 ) -> Optional[CouncilAdvice]:
-    """Queries a single council member with bounded execution and error isolation."""
+    """Queries a single council member with bounded execution, lock coordination, and shared circuit breaker."""
     config = policy.get("providers", {}).get(provider, {})
     if not config.get("enabled"):
+        return None
+
+    from .ai_delegation import file_lock, invoke as _orig_invoke
+    from .codex_model_synthesizer import is_provider_circuit_open, record_provider_cli_outcome
+
+    if is_provider_circuit_open(provider, data_dir=DATA):
         return None
 
     prompt = council_prompt(brief, kind)
     root = Path(".").resolve()
 
     try:
-        res = invoke(provider, {**config, "_protected_root": str(root)}, prompt, timeout=timeout)
+        if invoke is _orig_invoke:
+            locks_dir = DATA / "development" / "ai-locks"
+            locks_dir.mkdir(parents=True, exist_ok=True)
+            with file_lock(locks_dir / f"{provider}.lock", timeout=15.0) as acquired:
+                if not acquired:
+                    return None
+                res = invoke(provider, {**config, "_protected_root": str(root)}, prompt, timeout=timeout)
+        else:
+            res = invoke(provider, {**config, "_protected_root": str(root)}, prompt, timeout=timeout)
         state, answer = decode(provider, res, config.get("reported_model", config.get("model")))
         if state == "received_unreviewed" and answer:
+            record_provider_cli_outcome(provider, "received_unreviewed", res.get("returncode"), data_dir=DATA)
             return CouncilAdvice(
                 provider=provider,
                 role=ROLES.get(provider, "advisory"),
@@ -195,6 +210,7 @@ def _query_council_member(
                 text=answer.strip(),
                 sha256=digest(answer.strip())
             )
+        record_provider_cli_outcome(provider, str(state or "cli_error"), res.get("returncode"), data_dir=DATA)
     except Exception:
         return None
     return None
@@ -208,7 +224,7 @@ def convene_quant_council(
     """Convenes the Multi-AI Quant Council to diagnose and formulate a leak-free repair.
     
     Zero-Waste Guarantee:
-    - Reuses 24-hour cached sessions if available.
+    - Reuses 24-hour cached sessions if available (6-hour minimum floor on bleeding segments).
     - Limits queries to bounded tokens (500 words) and parallel 45s execution.
     - Enforces the Mandatory Prime Directive on all prompts.
     """
@@ -217,8 +233,7 @@ def convene_quant_council(
     now_iso = datetime.now(timezone.utc).isoformat()
     session_id = f"council_{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')}_{league}_{segment.replace('|', '_')}"
 
-    # 1. Zero-Waste Cache Gate with Active-Bleed Override
-    # Actively bleeding segments (ROI < -3.0% or risk units loss <= -4.0) use a shorter 1-hour cache window instead of 24h.
+    # 1. Zero-Waste Cache Gate with Active-Bleed 6h Floor (aligned with 6h per-segment LLM cooldown)
     tot_bets = getattr(dossier, "total_bets", getattr(dossier, "games_analyzed", 0))
     tot_pnl = getattr(dossier, "total_pnl", getattr(dossier, "pnl", 0.0))
     tot_staked = getattr(dossier, "total_staked", 0.0)
@@ -226,7 +241,7 @@ def convene_quant_council(
     u_pnl = getattr(dossier, "units_pnl", tot_pnl / max(0.5, avg_s))
     is_actively_bleeding = dossier.roi_pct < -3.0 or u_pnl <= -4.0
     if not force_refresh:
-        cache_window = 3600 if is_actively_bleeding else CACHE_EXPIRY_SECONDS
+        cache_window = 21600 if is_actively_bleeding else CACHE_EXPIRY_SECONDS
         cached = _get_cached_session(segment, max_age_seconds=cache_window)
         if cached:
             return cached

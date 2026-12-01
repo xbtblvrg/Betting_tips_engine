@@ -213,9 +213,9 @@ class AutonomousModelDiscoveryEngine:
             ]
             actionable_rows.sort(key=lambda r: (
                 0 if str(r.get('league', '')).upper().strip() in live_active else 1,
-                0 if is_dual_reachable_contract(r.get('league', ''), r.get('scope', 'full_game'), r.get('family', ''), r.get('sub_family', '')) else 1,
                 0 if not r.get('last_screened_at') else 1,
                 str(r.get('last_screened_at') or '')[:13],
+                0 if is_dual_reachable_contract(r.get('league', ''), r.get('scope', 'full_game'), r.get('family', ''), r.get('sub_family', '')) else 1,
                 0 if int(r.get('attempts') or 0) == 0 else 1,
                 0 if float(r.get('rolling_pnl') or 0.0) < 0.0 else 1,
                 get_sport_priority(r.get('league', '')),
@@ -352,35 +352,23 @@ class AutonomousModelDiscoveryEngine:
 
             probe_synth = CodexModelSynthesizer(self.data_dir, db_path=self.db_path)
 
-            cooldown_ids: List[Any] = []
+            deferred_stamp_ids: List[Any] = []
             fresh_candidates: List[Dict[str, Any]] = []
             cooldown_candidates: List[Dict[str, Any]] = []
             for m in unresolved_markets:
                 if probe_synth._is_segment_llm_on_cooldown(m['segment_key']):
                     cooldown_candidates.append(m)
                     if m.get('id') is not None:
-                        cooldown_ids.append(m['id'])
+                        deferred_stamp_ids.append(m['id'])
                 else:
                     fresh_candidates.append(m)
-
-            # Rotate already-cooled-down markets past the NULL/stale front so fresh markets never starve
-            if cooldown_ids:
-                try:
-                    with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as cd_conn:
-                        cd_conn.execute("PRAGMA busy_timeout = 15000")
-                        cd_conn.execute(
-                            f"UPDATE demoted_markets SET last_screened_at = ? WHERE id IN ({','.join('?' for _ in cooldown_ids)})",
-                            [datetime.now(timezone.utc).isoformat(), *cooldown_ids],
-                        )
-                        cd_conn.commit()
-                except Exception:
-                    pass
 
             def _dual_synth_key(m):
                 is_dual = 0 if is_dual_reachable_contract(m.get('league'), m.get('scope'), m.get('family'), m.get('sub_family', '')) else 1
                 return (
-                    is_dual,
                     0 if not m.get('last_screened_at') else 1,
+                    str(m.get('last_screened_at') or '')[:13],
+                    is_dual,
                     int(m.get('attempts') or 0),
                     str(m.get('last_screened_at') or ''),
                 )
@@ -388,7 +376,46 @@ class AutonomousModelDiscoveryEngine:
             fresh_candidates.sort(key=_dual_synth_key)
             cooldown_candidates.sort(key=_dual_synth_key)
             ordered_pool = fresh_candidates if fresh_candidates else cooldown_candidates
-            ai_unresolved = ordered_pool[:2]
+
+            has_any_db_wagers = False
+            try:
+                if self.db_path.exists():
+                    with closing(sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=3.0)) as _c_any:
+                        has_any_db_wagers = bool(
+                            _c_any.execute("SELECT 1 FROM incubated_wagers WHERE status='settled' LIMIT 1").fetchone()
+                        )
+            except Exception:
+                has_any_db_wagers = False
+
+            ai_unresolved: List[Dict[str, Any]] = []
+            for m in ordered_pool:
+                if len(ai_unresolved) >= 2:
+                    break
+                if has_any_db_wagers:
+                    try:
+                        settled_w = self.historical_trainer._fetch_settled_wagers(
+                            m.get('league', ''), m.get('scope', 'full_game'), m.get('family', '')
+                        )
+                        if len(settled_w) < 5:
+                            if m.get('id') is not None:
+                                deferred_stamp_ids.append(m['id'])
+                            continue
+                    except Exception:
+                        pass
+                ai_unresolved.append(m)
+
+            # Rotate already-cooled-down or <5-wager markets past the NULL/stale front so fresh markets never starve
+            if deferred_stamp_ids:
+                try:
+                    with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as cd_conn:
+                        cd_conn.execute("PRAGMA busy_timeout = 15000")
+                        cd_conn.execute(
+                            f"UPDATE demoted_markets SET last_screened_at = ? WHERE id IN ({','.join('?' for _ in deferred_stamp_ids)})",
+                            [datetime.now(timezone.utc).isoformat(), *deferred_stamp_ids],
+                        )
+                        cd_conn.commit()
+                except Exception:
+                    pass
 
             def _synthesize_market(m):
                 seg = m['segment_key']

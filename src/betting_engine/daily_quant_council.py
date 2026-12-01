@@ -101,6 +101,10 @@ def _query_member_for_daily(
         f"Provide at most 300 words of actionable, concrete quantitative advice."
     )
 
+    from .codex_model_synthesizer import is_provider_circuit_open, record_provider_cli_outcome
+    if is_provider_circuit_open(provider, data_dir=DATA):
+        return None
+
     root = Path(".").resolve()
     try:
         with file_lock(DATA / "development" / "ai-locks" / f"{provider}.lock", timeout=60.0) as acquired:
@@ -109,7 +113,9 @@ def _query_member_for_daily(
             res = invoke(provider, {**config, "_protected_root": str(root)}, prompt, timeout=timeout)
             state, answer = decode(provider, res, config.get("reported_model", config.get("model")))
             if state == "received_unreviewed" and answer:
+                record_provider_cli_outcome(provider, "received_unreviewed", res.get("returncode"), data_dir=DATA)
                 return answer.strip()
+            record_provider_cli_outcome(provider, str(state or "cli_error"), res.get("returncode"), data_dir=DATA)
     except Exception:
         pass
     return None

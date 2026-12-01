@@ -562,3 +562,178 @@ def test_development_runner_single_worker_config_and_learning_guard(tmp_path: Pa
         })
         assert res["status"] == "skipped_recent_synthesis_cooldown"
         assert not m_synth.called
+
+
+def test_problem_resolver_preserves_exponential_retry_backoff_above_10m(tmp_path: Path):
+    """Regression: AutonomousProblemResolver must NOT smash >10m retry backoffs down to 60s."""
+    from betting_engine.autonomous_problem_resolver import AutonomousProblemResolver
+
+    dev_dir = tmp_path / "data" / "development"
+    (tmp_path / "data" / "logs").mkdir(parents=True)
+    dev_dir.mkdir(parents=True)
+
+    future_12h = (datetime.now(timezone.utc) + timedelta(hours=12)).isoformat()
+    state_path = dev_dir / "state.json"
+    state_path.write_text(json.dumps({
+        "tasks": {
+            "D35": {
+                "id": "D35",
+                "state": "retry",
+                "attempts": 4,
+                "last_error": "Google Antigravity (agy) must review every received advisory output",
+                "next_attempt_at": future_12h,
+            }
+        }
+    }), encoding="utf-8")
+
+    apr = AutonomousProblemResolver(root=tmp_path)
+    apr.resolve_task_queue_blockers()
+
+    st = json.loads(state_path.read_text(encoding="utf-8"))
+    assert st["tasks"]["D35"]["next_attempt_at"] == future_12h
+    assert st["tasks"]["D35"]["attempts"] == 4
+
+
+def test_cached_hypothesis_neither_triggers_false_cooldown_nor_immortalizes_7d_ttl(tmp_path: Path):
+    """Regression: 0-token cached hypothesis reuse must not trigger paid-LLM cooldown or reset 7d expiry."""
+    db_path = tmp_path / "shadow_incubator.sqlite3"
+    _seed_incubator_db(db_path, "NBA|quarter_1|spreads", win_ratio=0.15)
+    mgr = AIFeedbackLoopManager(db_path=db_path)
+    synth = CodexModelSynthesizer(data_dir=tmp_path)
+
+    t0 = datetime.now(timezone.utc)
+    hyp_day0 = "Early-quarter starter mismatch creates nonlinear point-differential skew before first substitution."
+    mgr.record_synthesis_attempt(AIFeedbackRecord(
+        id="fb_day0",
+        segment_key="NBA|quarter_1|spreads",
+        league="NBA",
+        scope="quarter_1",
+        family="spreads",
+        model_id="m_day0",
+        class_name="Day0FailedModel",
+        generator_provider="claude",
+        source_file_path="",
+        claude_hypothesis=hyp_day0,
+        crucible_passed=False,
+        created_at=(t0 - timedelta(days=3)).isoformat(),
+    ))
+
+    # Trip all external LLM circuit breakers so 0 paid tokens can be spent on Day 3
+    synth._record_provider_cli_outcome("codex", "cli_error", returncode=1)
+    synth._record_provider_cli_outcome("claude", "cli_error", returncode=1)
+    synth._record_provider_cli_outcome("grok", "cli_error", returncode=1)
+    synth._record_provider_cli_outcome("agy", "cli_error", returncode=1)
+
+    rec_zero_tok = synth.synthesize_and_screen_candidate("NBA|quarter_1|spreads", domain_problem="Q1 spread leak")
+    assert rec_zero_tok.generator_provider in ("algorithmic_codex_engine", "evolutionary_crossover_engine")
+
+    # 1. Because 0 paid LLM tokens were spent, segment MUST NOT be falsely placed on paid-LLM cooldown!
+    assert synth._is_segment_llm_on_cooldown("NBA|quarter_1|spreads") is False
+
+    # 2. Cached hypothesis from t0 - 3d is still valid today, and MUST expire cleanly at t0 + 5d (8 days after Day 0)!
+    hyp_now, _, _ = synth._get_cached_domain_notes("NBA|quarter_1|spreads", now=t0)
+    assert hyp_now == hyp_day0
+    hyp_day8, _, _ = synth._get_cached_domain_notes("NBA|quarter_1|spreads", now=t0 + timedelta(days=5))
+    assert hyp_day8 is None
+
+
+def test_zero_wager_dual_markets_do_not_starve_data_backed_single_or_dual_markets(tmp_path: Path, monkeypatch):
+    """Regression: <5-wager dual markets must have last_screened_at stamped and yield [:2] slots to >=5-wager markets."""
+    db_path = tmp_path / "shadow_incubator.sqlite3"
+    # Seed >=5 settled wagers ONLY for data-backed markets (0 wagers for NCAAF half_1/quarter_4 three_way!)
+    _seed_incubator_db(db_path, "NBA|full_game|home_total", win_ratio=0.15)  # Single-platform, 20 wagers
+    _seed_incubator_db(db_path, "NFL|full_game|spreads", win_ratio=0.15)     # Dual-platform, 20 wagers
+
+    with sqlite3.connect(str(db_path)) as conn:
+        zero_wager_duals = [
+            ("dm_zw_1", "NCAAF|half_1|three_way", "NCAAF", "half_1", "three_way"),
+            ("dm_zw_2", "NCAAF|quarter_4|three_way", "NCAAF", "quarter_4", "three_way"),
+            ("dm_zw_3", "NCAAM|full_game|three_way", "NCAAM", "full_game", "three_way"),
+        ]
+        for did, seg, lg, sc, fm in zero_wager_duals:
+            conn.execute(
+                """
+                INSERT INTO demoted_markets (
+                    id, segment_key, league, scope, family, sub_family, demoted_at,
+                    rolling_roi, rolling_pnl, games, reason, stats, incubation_phase, last_screened_at
+                ) VALUES (?, ?, ?, ?, ?, ?, '2026-11-20T00:00:00Z', -0.12, -6.0, 10, 'leaky', '{}', 'research_training', NULL)
+                """,
+                (did, seg, lg, sc, fm, fm),
+            )
+        conn.execute(
+            """
+            INSERT INTO demoted_markets (
+                id, segment_key, league, scope, family, sub_family, demoted_at,
+                rolling_roi, rolling_pnl, games, reason, stats, incubation_phase, last_screened_at
+            ) VALUES ('dm_ok_dual', 'NFL|full_game|spreads', 'NFL', 'full_game', 'spreads', 'spreads', '2026-11-20T00:00:00Z', -0.09, -4.0, 12, 'leaky', '{}', 'research_training', NULL)
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO demoted_markets (
+                id, segment_key, league, scope, family, sub_family, demoted_at,
+                rolling_roi, rolling_pnl, games, reason, stats, incubation_phase, last_screened_at
+            ) VALUES ('dm_ok_single', 'NBA|full_game|home_total', 'NBA', 'full_game', 'home_total', 'home_total', '2026-11-20T00:00:00Z', -0.09, -4.0, 12, 'leaky', '{}', 'research_training', NULL)
+            """
+        )
+        conn.commit()
+
+    monkeypatch.setattr(
+        "betting_engine.contracts.get_live_active_leagues",
+        lambda data_dir=None: {"NBA", "NFL", "NCAAF", "NCAAM"},
+    )
+    engine = AutonomousModelDiscoveryEngine(data_dir=tmp_path, db_path=db_path)
+    monkeypatch.setattr(engine.historical_trainer, "train_and_screen_demoted_market", lambda seg: None)
+
+    synthesized = []
+
+    def fake_synth(self_synth, segment_key, domain_problem="", **kwargs):
+        synthesized.append(segment_key)
+        from betting_engine.codex_model_synthesizer import SynthesizedModelRecord
+        return SynthesizedModelRecord(
+            model_id="m_fail",
+            segment_key=segment_key,
+            class_name="FailedCandidate",
+            source_code="",
+            generator_provider="claude",
+            rationale="Failed",
+            syntax_valid=True,
+            safety_valid=True,
+            validation_passed=True,
+            validation_errors=["Failed"],
+            crucible_passed=False,
+            is_admitted_to_incubator=False,
+        )
+
+    with patch.object(CodexModelSynthesizer, "synthesize_and_screen_candidate", fake_synth):
+        engine.run_discovery_cycle(max_markets=10)
+
+    # Both data-backed markets (dual NFL first, then single-platform NBA) were synthesized in 1 cycle; 0 slots wasted on 0-wager NCAA!
+    assert synthesized == ["NFL|full_game|spreads", "NBA|full_game|home_total"]
+    with sqlite3.connect(str(db_path)) as conn:
+        null_cnt = conn.execute("SELECT COUNT(*) FROM demoted_markets WHERE last_screened_at IS NULL").fetchone()[0]
+    assert null_cnt == 0
+
+
+def test_shared_circuit_breaker_blocks_quant_council_and_daily_council_when_open(tmp_path: Path, monkeypatch):
+    """Regression: Tripping provider circuit breaker in synthesizer blocks council invoke() calls too."""
+    from betting_engine import quant_council, daily_quant_council
+    from betting_engine.codex_model_synthesizer import record_provider_cli_outcome, is_provider_circuit_open
+
+    monkeypatch.setattr(quant_council, "DATA", tmp_path)
+    monkeypatch.setattr(daily_quant_council, "DATA", tmp_path)
+
+    record_provider_cli_outcome("codex", "quota_exhausted", returncode=1, data_dir=tmp_path, enforce_in_pytest=True)
+    assert is_provider_circuit_open("codex", data_dir=tmp_path, enforce_in_pytest=True) is True
+
+    policy = {"providers": {"codex": {"enabled": True, "model": "gpt-6-astra"}}}
+    monkeypatch.setattr("betting_engine.codex_model_synthesizer.is_provider_circuit_open",
+                        lambda prov, data_dir=tmp_path, **kw: is_provider_circuit_open(prov, data_dir=tmp_path, enforce_in_pytest=True))
+
+    with patch.object(quant_council, "invoke") as m_qc_inv, \
+         patch.object(daily_quant_council, "invoke") as m_dqc_inv:
+        assert quant_council._query_council_member("codex", "quant_remedy", {"id": "b1"}, policy) is None
+        assert daily_quant_council._query_daily_member("codex", "quant_remedy", {"id": "b2"}, policy) is None
+        assert not m_qc_inv.called
+        assert not m_dqc_inv.called
+

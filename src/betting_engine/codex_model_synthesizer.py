@@ -33,6 +33,7 @@ from . import ai_delegation as _ai_delegation_mod
 from .ai_delegation import invoke, decode, read, file_lock
 
 _REAL_INVOKE = _ai_delegation_mod.invoke
+_REAL_FILE_LOCK = _ai_delegation_mod.file_lock
 _REAL_POPEN = subprocess.Popen
 _CIRCUIT_BREAKER_MEM_CACHE: Dict[str, Tuple[int, Dict[str, Any]]] = {}
 
@@ -476,6 +477,129 @@ def instantiate_synthesized_class(
     return cls(**kwargs)
 
 
+def _read_circuit_breaker_file(cb_path: Path) -> Dict[str, Any]:
+    cache_key = str(cb_path.resolve())
+    try:
+        if not cb_path.exists():
+            _CIRCUIT_BREAKER_MEM_CACHE.pop(cache_key, None)
+            return {}
+        st = cb_path.stat()
+        cached = _CIRCUIT_BREAKER_MEM_CACHE.get(cache_key)
+        if cached is not None and cached[0] == st.st_mtime_ns:
+            return dict(cached[1])
+        data = json.loads(cb_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            _CIRCUIT_BREAKER_MEM_CACHE[cache_key] = (st.st_mtime_ns, dict(data))
+            return dict(data)
+    except Exception as e_cb:
+        log.debug("[QUOTA-GUARD] Could not read provider circuit breaker %s: %s", cb_path, e_cb)
+    return {}
+
+
+def _write_circuit_breaker_file(cb_path: Path, state_dict: Dict[str, Any]) -> None:
+    cache_key = str(cb_path.resolve())
+    try:
+        cb_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = cb_path.with_name(f".{cb_path.name}.{os.getpid()}.tmp")
+        tmp_file.write_text(json.dumps(state_dict, indent=2, sort_keys=True), encoding="utf-8")
+        os.replace(tmp_file, cb_path)
+        st = cb_path.stat()
+        _CIRCUIT_BREAKER_MEM_CACHE[cache_key] = (st.st_mtime_ns, dict(state_dict))
+    except Exception as e_cb:
+        log.debug("[QUOTA-GUARD] Could not persist provider circuit breaker %s: %s", cb_path, e_cb)
+        _CIRCUIT_BREAKER_MEM_CACHE[cache_key] = (-1, dict(state_dict))
+
+
+def is_provider_circuit_open(
+    provider: str,
+    data_dir: Path = DATA,
+    now_epoch: Optional[float] = None,
+    enforce_in_pytest: bool = False,
+) -> bool:
+    """Shared cross-process provider circuit-breaker check (safe for council, auditor & synthesizer)."""
+    d_path = Path(data_dir)
+    if "PYTEST_CURRENT_TEST" in os.environ and not enforce_in_pytest:
+        try:
+            if d_path.resolve() == DATA.resolve():
+                return False
+        except Exception:
+            return False
+    state_dict = _read_circuit_breaker_file(d_path / "ai_provider_circuit_breaker.json")
+    entry = state_dict.get(provider)
+    if not isinstance(entry, dict):
+        return False
+    now_val = float(now_epoch if now_epoch is not None else time.time())
+    until_epoch = float(entry.get("cooldown_until_epoch") or 0.0)
+    if until_epoch > now_val:
+        log.debug(
+            "[QUOTA-GUARD] Provider '%s' circuit open (consecutive_failures=%d, remaining=%.0fs)",
+            provider,
+            int(entry.get("consecutive_failures") or 0),
+            until_epoch - now_val,
+        )
+        return True
+    return False
+
+
+def record_provider_cli_outcome(
+    provider: str,
+    decode_state: str,
+    returncode: Optional[int] = None,
+    data_dir: Path = DATA,
+    now_epoch: Optional[float] = None,
+    enforce_in_pytest: bool = False,
+) -> None:
+    """Shared lock-serialized update to data/ai_provider_circuit_breaker.json."""
+    d_path = Path(data_dir)
+    if "PYTEST_CURRENT_TEST" in os.environ and not enforce_in_pytest:
+        try:
+            if d_path.resolve() == DATA.resolve():
+                return
+        except Exception:
+            return
+    cb_path = d_path / "ai_provider_circuit_breaker.json"
+    locks_dir = d_path / "development" / "ai-locks"
+    locks_dir.mkdir(parents=True, exist_ok=True)
+    now_val = float(now_epoch if now_epoch is not None else time.time())
+    now_iso = datetime.fromtimestamp(now_val, timezone.utc).isoformat()
+    with _REAL_FILE_LOCK(locks_dir / "circuit_breaker.lock", timeout=5.0):
+        state_dict = _read_circuit_breaker_file(cb_path)
+        prev = state_dict.get(provider) if isinstance(state_dict.get(provider), dict) else {}
+        if decode_state == "received_unreviewed":
+            if prev.get("consecutive_failures", 0) or prev.get("cooldown_until_epoch", 0.0):
+                state_dict[provider] = {
+                    "consecutive_failures": 0,
+                    "cooldown_until_epoch": 0.0,
+                    "cooldown_until": None,
+                    "last_failure_state": None,
+                    "last_returncode": returncode,
+                    "updated_at": now_iso,
+                }
+                _write_circuit_breaker_file(cb_path, state_dict)
+            return
+        consec = int(prev.get("consecutive_failures") or 0) + 1
+        cooldown_sec = 2700.0 if consec <= 2 else 7200.0
+        until_epoch = now_val + cooldown_sec
+        until_iso = datetime.fromtimestamp(until_epoch, timezone.utc).isoformat()
+        state_dict[provider] = {
+            "consecutive_failures": consec,
+            "cooldown_until_epoch": until_epoch,
+            "cooldown_until": until_iso,
+            "last_failure_state": str(decode_state or "cli_error"),
+            "last_returncode": returncode,
+            "updated_at": now_iso,
+        }
+        _write_circuit_breaker_file(cb_path, state_dict)
+        log.info(
+            "[QUOTA-GUARD] Tripped '%s' circuit breaker for %.0fm (consecutive_failures=%d, state=%s, rc=%s)",
+            provider,
+            cooldown_sec / 60.0,
+            consec,
+            decode_state,
+            returncode,
+        )
+
+
 class CodexModelSynthesizer:
     """Autonomous generator that prompts Codex (or algorithmic synthesis) to write quantitative models."""
 
@@ -513,59 +637,29 @@ class CodexModelSynthesizer:
     def _load_provider_circuit_state(self) -> Dict[str, Any]:
         if self._use_isolated_pytest_circuit_memory():
             return dict(self._local_circuit_state)
-        cb_path = self.circuit_breaker_file
-        cache_key = str(cb_path.resolve())
-        try:
-            if not cb_path.exists():
-                _CIRCUIT_BREAKER_MEM_CACHE.pop(cache_key, None)
-                return {}
-            st = cb_path.stat()
-            cached = _CIRCUIT_BREAKER_MEM_CACHE.get(cache_key)
-            if cached is not None and cached[0] == st.st_mtime_ns:
-                return dict(cached[1])
-            data = json.loads(cb_path.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                _CIRCUIT_BREAKER_MEM_CACHE[cache_key] = (st.st_mtime_ns, dict(data))
-                return dict(data)
-        except Exception as e_cb:
-            log.debug("[QUOTA-GUARD] Could not read provider circuit breaker %s: %s", cb_path, e_cb)
-        return {}
+        return _read_circuit_breaker_file(self.circuit_breaker_file)
 
     def _save_provider_circuit_state(self, state_dict: Dict[str, Any]) -> None:
         if self._use_isolated_pytest_circuit_memory():
             self._local_circuit_state = dict(state_dict)
             return
-        cb_path = self.circuit_breaker_file
-        cache_key = str(cb_path.resolve())
-        try:
-            cb_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp_file = cb_path.with_name(f".{cb_path.name}.{os.getpid()}.tmp")
-            tmp_file.write_text(json.dumps(state_dict, indent=2, sort_keys=True), encoding="utf-8")
-            os.replace(tmp_file, cb_path)
-            st = cb_path.stat()
-            _CIRCUIT_BREAKER_MEM_CACHE[cache_key] = (st.st_mtime_ns, dict(state_dict))
-        except Exception as e_cb:
-            log.debug("[QUOTA-GUARD] Could not persist provider circuit breaker %s: %s", cb_path, e_cb)
-            _CIRCUIT_BREAKER_MEM_CACHE[cache_key] = (-1, dict(state_dict))
+        with _REAL_FILE_LOCK(self._locks_dir() / "circuit_breaker.lock", timeout=5.0):
+            _write_circuit_breaker_file(self.circuit_breaker_file, state_dict)
 
     def _is_provider_circuit_open(self, provider: str, now_epoch: Optional[float] = None) -> bool:
         """Returns True if provider is currently in CLI/quota failure cooldown."""
-        state_dict = self._load_provider_circuit_state()
-        entry = state_dict.get(provider)
-        if not isinstance(entry, dict):
-            return False
-        now_val = float(now_epoch if now_epoch is not None else time.time())
-        until_epoch = float(entry.get("cooldown_until_epoch") or 0.0)
-        if until_epoch > now_val:
-            rem = until_epoch - now_val
-            log.debug(
-                "[QUOTA-GUARD] Provider '%s' circuit open (consecutive_failures=%d, remaining=%.0fs)",
-                provider,
-                int(entry.get("consecutive_failures") or 0),
-                rem,
-            )
-            return True
-        return False
+        if self._use_isolated_pytest_circuit_memory():
+            entry = self._local_circuit_state.get(provider)
+            if not isinstance(entry, dict):
+                return False
+            now_val = float(now_epoch if now_epoch is not None else time.time())
+            return float(entry.get("cooldown_until_epoch") or 0.0) > now_val
+        return is_provider_circuit_open(
+            provider,
+            data_dir=self.data_dir,
+            now_epoch=now_epoch,
+            enforce_in_pytest=True,
+        )
 
     def _record_provider_cli_outcome(
         self,
@@ -575,44 +669,40 @@ class CodexModelSynthesizer:
         now_epoch: Optional[float] = None,
     ) -> None:
         """Updates cross-process provider circuit breaker on CLI/quota failure or success."""
-        now_val = float(now_epoch if now_epoch is not None else time.time())
-        now_iso = datetime.fromtimestamp(now_val, timezone.utc).isoformat()
-        state_dict = self._load_provider_circuit_state()
-        prev = state_dict.get(provider) if isinstance(state_dict.get(provider), dict) else {}
-
-        if decode_state == "received_unreviewed":
-            if prev.get("consecutive_failures", 0) or prev.get("cooldown_until_epoch", 0.0):
-                state_dict[provider] = {
-                    "consecutive_failures": 0,
-                    "cooldown_until_epoch": 0.0,
-                    "cooldown_until": None,
-                    "last_failure_state": None,
-                    "last_returncode": returncode,
-                    "updated_at": now_iso,
-                }
-                self._save_provider_circuit_state(state_dict)
+        if self._use_isolated_pytest_circuit_memory():
+            now_val = float(now_epoch if now_epoch is not None else time.time())
+            now_iso = datetime.fromtimestamp(now_val, timezone.utc).isoformat()
+            prev = self._local_circuit_state.get(provider) if isinstance(self._local_circuit_state.get(provider), dict) else {}
+            if decode_state == "received_unreviewed":
+                if prev.get("consecutive_failures", 0) or prev.get("cooldown_until_epoch", 0.0):
+                    self._local_circuit_state[provider] = {
+                        "consecutive_failures": 0,
+                        "cooldown_until_epoch": 0.0,
+                        "cooldown_until": None,
+                        "last_failure_state": None,
+                        "last_returncode": returncode,
+                        "updated_at": now_iso,
+                    }
+                return
+            consec = int(prev.get("consecutive_failures") or 0) + 1
+            cooldown_sec = 2700.0 if consec <= 2 else 7200.0
+            until_epoch = now_val + cooldown_sec
+            self._local_circuit_state[provider] = {
+                "consecutive_failures": consec,
+                "cooldown_until_epoch": until_epoch,
+                "cooldown_until": datetime.fromtimestamp(until_epoch, timezone.utc).isoformat(),
+                "last_failure_state": str(decode_state or "cli_error"),
+                "last_returncode": returncode,
+                "updated_at": now_iso,
+            }
             return
-
-        consec = int(prev.get("consecutive_failures") or 0) + 1
-        cooldown_sec = 2700.0 if consec <= 2 else 7200.0
-        until_epoch = now_val + cooldown_sec
-        until_iso = datetime.fromtimestamp(until_epoch, timezone.utc).isoformat()
-        state_dict[provider] = {
-            "consecutive_failures": consec,
-            "cooldown_until_epoch": until_epoch,
-            "cooldown_until": until_iso,
-            "last_failure_state": str(decode_state or "cli_error"),
-            "last_returncode": returncode,
-            "updated_at": now_iso,
-        }
-        self._save_provider_circuit_state(state_dict)
-        log.info(
-            "[QUOTA-GUARD] Tripped '%s' circuit breaker for %.0fm (consecutive_failures=%d, state=%s, rc=%s)",
+        record_provider_cli_outcome(
             provider,
-            cooldown_sec / 60.0,
-            consec,
             decode_state,
-            returncode,
+            returncode=returncode,
+            data_dir=self.data_dir,
+            now_epoch=now_epoch,
+            enforce_in_pytest=True,
         )
 
     def _check_segment_llm_cooldown(
@@ -2111,11 +2201,13 @@ class {cls_3}(BaseCandidateModel):
                 )
             else:
                 cached_hyp, cached_grok, prior_llm_7d = self._get_cached_domain_notes(canonical_seg)
-                if not claude_hypothesis and cached_hyp:
-                    claude_hypothesis = cached_hyp
+                prompt_claude_hypothesis = claude_hypothesis
+                prompt_grok_critique = grok_critique
+                if not prompt_claude_hypothesis and cached_hyp:
+                    prompt_claude_hypothesis = cached_hyp
                     log.debug("[QUOTA-GUARD] Reusing 7-day cached claude_hypothesis for %s (0 tokens)", canonical_seg)
-                if not grok_critique and cached_grok:
-                    grok_critique = cached_grok
+                if not prompt_grok_critique and cached_grok:
+                    prompt_grok_critique = cached_grok
                     log.debug("[QUOTA-GUARD] Reusing 7-day cached grok_critique for %s (0 tokens)", canonical_seg)
 
                 codex_mocked = (
@@ -2132,20 +2224,26 @@ class {cls_3}(BaseCandidateModel):
                 codex_will_run = (codex_enabled or codex_mocked) and not self._is_provider_circuit_open("codex")
 
                 # 0. Only query separate Claude hypothesis when Codex will actually run (avoiding double Claude calls!)
-                if not claude_hypothesis and codex_will_run:
+                if not prompt_claude_hypothesis and codex_will_run:
                     try:
-                        claude_hypothesis = self._query_claude_for_domain_hypothesis(canonical_seg, targeted_problem)
+                        fresh_hyp = self._query_claude_for_domain_hypothesis(canonical_seg, targeted_problem)
+                        if fresh_hyp:
+                            claude_hypothesis = fresh_hyp
+                            prompt_claude_hypothesis = fresh_hyp
                     except Exception as e_hypo:
                         log.debug("[SYNTH-HYPOTHESIS] Claude hypothesis generation skipped or failed for %s: %s", canonical_seg, e_hypo)
 
                 # Only call live Grok red-team critique on Polymarket dual-reachable markets with 0 prior LLM attempts in 7d
-                if not grok_critique:
+                if not prompt_grok_critique:
                     try:
                         from .contracts import is_dual_reachable_contract
                         if is_dual_reachable_contract(league, scope, family) and prior_llm_7d == 0:
-                            grok_critique = self._query_grok_for_red_team_critique(
-                                canonical_seg, targeted_problem, claude_hypothesis
+                            fresh_grok = self._query_grok_for_red_team_critique(
+                                canonical_seg, targeted_problem, prompt_claude_hypothesis
                             )
+                            if fresh_grok:
+                                grok_critique = fresh_grok
+                                prompt_grok_critique = fresh_grok
                     except Exception as e_grok:
                         log.debug("[SYNTH-GROK] Grok red-team critique skipped or failed for %s: %s", canonical_seg, e_grok)
 
@@ -2153,7 +2251,7 @@ class {cls_3}(BaseCandidateModel):
                 provider = "codex"
                 codex_res = self._query_codex_for_model_code(
                     canonical_seg, targeted_problem, ctx, model_id,
-                    claude_hypothesis=claude_hypothesis, grok_critique=grok_critique
+                    claude_hypothesis=prompt_claude_hypothesis, grok_critique=prompt_grok_critique
                 ) if codex_will_run else None
 
                 if codex_res:
@@ -2161,7 +2259,7 @@ class {cls_3}(BaseCandidateModel):
                 else:
                     claude_res = self._query_claude_for_model_code(
                         canonical_seg, targeted_problem, ctx, model_id,
-                        claude_hypothesis=claude_hypothesis, grok_critique=grok_critique
+                        claude_hypothesis=prompt_claude_hypothesis, grok_critique=prompt_grok_critique
                     )
                     if claude_res:
                         provider = "agy" if str(claude_res[2]).startswith("Antigravity") else "claude"

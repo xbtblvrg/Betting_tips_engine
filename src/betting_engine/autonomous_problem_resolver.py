@@ -421,24 +421,19 @@ class AutonomousProblemResolver:
                     unblocked.append(tid)
                     modified = True
 
-            # Check excessive retry cooldown (cap cooldown to 10 minutes)
-            next_at = tinfo.get('next_attempt_at')
-            if state == 'retry' and next_at:
-                try:
-                    delta_sec = (parse_time(next_at) - utcnow()).total_seconds()
-                    if delta_sec > 600:  # Excessive backoff (> 10m)
-                        tinfo['next_attempt_at'] = (utcnow() + timedelta(seconds=60)).isoformat()
-                        tinfo['attempts'] = min(attempts, 2)
-                        modified = True
-                except Exception:
-                    pass
-
-            # Check ARG_MAX errors or script staging blockers to reset immediately
+            # Preserve development.py's 1h-24h exponential retry backoff (NEVER reset >10m retry cooldowns to 60s!).
+            # Only unblock ARG_MAX / staging-blocker retries once per run_id so recurrent failures back off cleanly.
             last_err = str(tinfo.get('last_error') or '')
-            if state in ('retry', 'waiting') and any(kw in last_err for kw in ('Argument list too long', 'Root controller must update protected staging COPY_FILES')):
+            cur_run_id = str(tinfo.get('run_id') or last_err[:80])
+            if (
+                state in ('retry', 'waiting')
+                and any(kw in last_err for kw in ('Argument list too long', 'Root controller must update protected staging COPY_FILES'))
+                and tinfo.get('apr_unblocked_run_id') != cur_run_id
+            ):
                 tinfo['state'] = 'runnable'
                 tinfo['next_attempt_at'] = now_iso
                 tinfo['attempts'] = 1
+                tinfo['apr_unblocked_run_id'] = cur_run_id
                 unblocked.append(tid)
                 modified = True
 
@@ -709,8 +704,12 @@ class AutonomousProblemResolver:
                             conn.execute("PRAGMA busy_timeout = 60000")
                             cur = conn.cursor()
                             pending_tasks = set()
+                            cutoff_6h = (utcnow() - timedelta(hours=6)).isoformat()
                             try:
-                                rows = cur.execute("SELECT payload FROM learning_jobs WHERE status IN ('queued', 'pending', 'running', 'retry')").fetchall()
+                                rows = cur.execute(
+                                    "SELECT payload FROM learning_jobs WHERE status IN ('queued', 'pending', 'running', 'retry') OR (status = 'completed' AND updated_at >= ?)",
+                                    (cutoff_6h,),
+                                ).fetchall()
                                 for r in rows:
                                     try:
                                         p_load = json.loads(r[0])
@@ -726,13 +725,22 @@ class AutonomousProblemResolver:
                             except Exception:
                                 pass
 
-                            # Enqueue autonomous repair for dragging segments
+                            probe_synth = None
+                            try:
+                                from .codex_model_synthesizer import CodexModelSynthesizer
+                                probe_synth = CodexModelSynthesizer(self.data_dir)
+                            except Exception:
+                                probe_synth = None
+
+                            # Enqueue autonomous repair for dragging segments (skipping segments on 6h LLM cooldown)
                             for seg in (quarantined + clamped)[:3]:
                                 base_seg = seg
                                 if ':' in seg:
                                     parts = seg.split('|')
                                     if len(parts) == 3 and ':' in parts[2]:
                                         base_seg = f"{parts[0]}|{parts[1]}|{parts[2].split(':')[-1]}"
+                                if probe_synth is not None and probe_synth._is_segment_llm_on_cooldown(base_seg):
+                                    continue
                                 if seg not in pending_tasks and base_seg not in pending_tasks:
                                     pending_tasks.add(seg)
                                     pending_tasks.add(base_seg)

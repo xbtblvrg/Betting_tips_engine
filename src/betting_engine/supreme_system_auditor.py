@@ -847,6 +847,8 @@ class SupremeSystemAuditor:
             f'   {{"root_cause": "...", "target_code": "exact contiguous lines from the source window to replace", "replacement_code": "exact replacement lines"}}\n'
         )
 
+        from .codex_model_synthesizer import is_provider_circuit_open, record_provider_cli_outcome
+
         lock_dir = self.data_dir / 'development' / 'ai-locks'
         lock_dir.mkdir(parents=True, exist_ok=True)
 
@@ -854,14 +856,18 @@ class SupremeSystemAuditor:
             p_cfg = providers_cfg.get(provider, {})
             if not p_cfg.get('enabled'):
                 continue
+            if is_provider_circuit_open(provider, data_dir=self.data_dir):
+                continue
             try:
-                with file_lock(lock_dir / f"self_heal_{provider}.lock", timeout=25.0) as acquired:
+                with file_lock(lock_dir / f"{provider}.lock", timeout=25.0) as acquired:
                     if not acquired:
                         continue
                     res = invoke(provider, p_cfg, prompt, timeout=120)
                     state, answer = decode(provider, res, p_cfg.get('model'))
                     if state != 'received_unreviewed' or not answer:
+                        record_provider_cli_outcome(provider, str(state or 'cli_error'), res.get('returncode'), data_dir=self.data_dir)
                         continue
+                    record_provider_cli_outcome(provider, 'received_unreviewed', res.get('returncode'), data_dir=self.data_dir)
 
                     # Parse JSON payload from AI response
                     m_json = re.search(r'\{.*\}', answer, flags=re.DOTALL)

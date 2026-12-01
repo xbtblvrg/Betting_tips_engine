@@ -5,7 +5,7 @@
   "allow_temporary_agy": true,
   "consume_earned_reset_on_weekly_limit": true,
   "poll_seconds": 60,
-  "preferred_probe_seconds": 300,
+  "preferred_probe_seconds": 1800,
   "capability_ttl_seconds": 3600,
   "control_timeout_seconds": 15,
   "probe_timeout_seconds": 60,

@@ -172,19 +172,20 @@ class AutonomousRetryResolver:
 
                 # Diagnosis 2: Task Diagnostics Manifest Confusion (e.g. dynamic task with no declaration)
                 if 'Controller must supply data/task_diagnostics/manifest.json' in last_error or 'missing diagnostic' in last_error.lower():
-                    tinfo['task_diagnostics_required'] = False
-                    tinfo['next_attempt_at'] = now_iso
-                    tinfo['attempts'] = min(attempts, 2)
-                    modified = True
-                    action = ResolutionAction(
-                        task_id=tid,
-                        action_type='task_diagnostics_clarified',
-                        root_cause='Agent mistook absent declaration for omitted controller export',
-                        remedy_applied='Set task_diagnostics_required=False, scheduled immediate retry'
-                    )
-                    actions.append(action)
-                    self.log_action(action)
-                    continue
+                    if tinfo.get('task_diagnostics_required') is not False:
+                        tinfo['task_diagnostics_required'] = False
+                        tinfo['next_attempt_at'] = now_iso
+                        tinfo['attempts'] = min(attempts, 2)
+                        modified = True
+                        action = ResolutionAction(
+                            task_id=tid,
+                            action_type='task_diagnostics_clarified',
+                            root_cause='Agent mistook absent declaration for omitted controller export',
+                            remedy_applied='Set task_diagnostics_required=False, scheduled immediate retry'
+                        )
+                        actions.append(action)
+                        self.log_action(action)
+                        continue
 
                 # Diagnosis 3: Upstream Missing Live Sports / Weather / Starters Observation
                 if any(kw in last_error.lower() for kw in ('starter', 'lineup', 'weather', 'espn observation', 'external source missing')):
@@ -196,7 +197,9 @@ class AutonomousRetryResolver:
                             league=str(tinfo.get('league') or 'SYSTEM'),
                             payload_dict={'last_error': last_error, 'attempts': attempts}
                         )
-                        tinfo['upstream_research_job'] = job_id
+                        tinfo['upstream_research_job'] = job_id or 'dispatched'
+                        tinfo['next_attempt_at'] = (now + timedelta(hours=6)).isoformat()
+                        modified = True
                         action = ResolutionAction(
                             task_id=tid,
                             action_type='upstream_prerequisite_dispatched',
@@ -205,13 +208,11 @@ class AutonomousRetryResolver:
                         )
                         actions.append(action)
                         self.log_action(action)
-                    # Maintain durable 6-hour backoff to prevent continuous loop thrashing while research executes
-                    tinfo['next_attempt_at'] = (now + timedelta(hours=6)).isoformat()
-                    modified = True
                     continue
 
-                # Diagnosis 3.4: OS Argument List Too Long (Bounded Buffer Resolution)
-                if 'argument list too long' in last_error.lower():
+                # Diagnosis 3.4: OS Argument List Too Long (Bounded Buffer Resolution, once)
+                if 'argument list too long' in last_error.lower() and not tinfo.get('arg_max_unblocked_once'):
+                    tinfo['arg_max_unblocked_once'] = True
                     tinfo['attempts'] = min(attempts, 2)
                     tinfo['next_attempt_at'] = (now + timedelta(seconds=15)).isoformat()
                     modified = True
