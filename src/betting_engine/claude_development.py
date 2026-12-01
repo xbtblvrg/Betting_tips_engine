@@ -273,6 +273,27 @@ def _validate_schema(value, schema):
             raise ValueError('Structured output pattern mismatch')
 
 
+def _prompt_bundle(bundle, max_omitted_bytes=262144):
+    """Transport view of a source bundle: full selected sources, omitted paths only.
+
+    Hash inventory and per-file omission metadata stay in the local context for
+    edit validation; sending them made large workspaces exceed the transport limit.
+    """
+    omitted = [row['path'] for row in bundle['omitted']]
+    view = {'files': bundle['files'], 'selected_bytes': bundle['selected_bytes'],
+            'omitted_count': len(omitted), 'scope': bundle['scope']}
+    listed, used = [], 0
+    for name in omitted:
+        used += len(name) + 4
+        if used > max_omitted_bytes:
+            break
+        listed.append(name)
+    view['omitted_paths'] = listed
+    if len(listed) < len(omitted):
+        view['omitted_paths_truncated'] = len(omitted) - len(listed)
+    return view
+
+
 def prepare_step(root, workspace, directory, task, prompt, result_schema, *, readonly=False,
                  binary=None, protected_paths=(), preferred_paths=(), max_files=MAX_FILES,
                  max_source_bytes=MAX_SOURCE_BYTES):
@@ -319,7 +340,7 @@ def prepare_step(root, workspace, directory, task, prompt, result_schema, *, rea
         + ('This is an independent read-only review: edits MUST be empty. ' if readonly else '')
         + '\nCONTROLLER TASK AND INSTRUCTIONS:\n' + prompt + '\nTASK:\n' + _json(task)
         + telemetry_section
-        + '\nPROTECTED PATHS:\n' + _json(protected) + '\nBOUNDED SOURCE BUNDLE:\n' + _json(bundle))
+        + '\nPROTECTED PATHS:\n' + _json(protected) + '\nBOUNDED SOURCE BUNDLE:\n' + _json(_prompt_bundle(bundle)))
     if len(instruction.encode()) > 1536 * 1024:
         raise ValueError('Bounded prompt exceeds transport limit')
     command, env, stdin = ai_delegation.command('claude', {

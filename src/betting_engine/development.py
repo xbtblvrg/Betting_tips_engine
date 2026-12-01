@@ -145,17 +145,23 @@ def _maintenance_path_token(path):
 
 
 def _run_observed_quota(run):
-    """True when any provider attempt of this run hit a verified quota limit."""
+    """True when a provider quota was hit, or no provider produced any output.
+
+    Either way every further attempt would copy a fresh workspace and fail the
+    same way, so admissions must pause globally instead of per-task retries.
+    """
     try:
+        rows = []
         for path in Path(run).glob('*.providers.json'):
-            rows = json.loads(path.read_text(encoding='utf-8'))
-            for row in rows if isinstance(rows, list) else []:
-                observation = row.get('observation') if isinstance(row, dict) else None
-                if isinstance(observation, dict) and observation.get('kind') in ('quota', 'weekly_quota'):
-                    return True
+            loaded = json.loads(path.read_text(encoding='utf-8'))
+            rows.extend(row for row in (loaded if isinstance(loaded, list) else []) if isinstance(row, dict))
     except (OSError, ValueError, TypeError):
         return False
-    return False
+    for row in rows:
+        observation = row.get('observation')
+        if isinstance(observation, dict) and observation.get('kind') in ('quota', 'weekly_quota'):
+            return True
+    return bool(rows) and all(row.get('state') == 'failed' for row in rows)
 
 
 def failure_class(error, phase=None):
