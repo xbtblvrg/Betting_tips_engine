@@ -14,6 +14,33 @@ SCORE_MARKETS=BASE_MARKETS+DERIVED_SCORE_MARKETS
 SUPPORTED=SCORE_MARKETS+tuple(f'{scope}:{kind}' for scope in SCORE_SCOPES for kind in SCORE_MARKETS)
 PRICING_VERSION='scoped-contracts-v5'
 NO_FULL_GAME_DRAW=('NBA','WNBA','MLB','NHL','NCAAF','NCAAM','NCAAW','ATP','WTA','CHALLENGER')
+EXTENDED_SOCCER_LEAGUES=('LALIGA','BUNDESLIGA','SERIEA')
+EXTENDED_LEAGUE_SET=frozenset((*EXTENDED_SOCCER_LEAGUES,'CHALLENGER'))
+
+
+def _enable_extended_game_leagues() -> None:
+    from .domain import Game, parse_time
+    if getattr(Game.__post_init__, '_supports_extended_leagues', False):
+        return
+    _orig_post_init = Game.__post_init__
+
+    def _extended_post_init(self):
+        if self.league in EXTENDED_LEAGUE_SET:
+            parse_time(self.start)
+            if self.home_id == self.away_id:
+                raise ValueError('Same opponent')
+            if self.state == 'final' and (self.home_score is None or self.away_score is None):
+                raise ValueError('Final game must have scores')
+            if any(s is not None and (not math.isfinite(s) or s < 0 or s != int(s)) for s in (self.home_score, self.away_score)):
+                raise ValueError('Scores must be finite nonnegative integers')
+            return
+        _orig_post_init(self)
+
+    _extended_post_init._supports_extended_leagues = True
+    Game.__post_init__ = _extended_post_init
+
+
+_enable_extended_game_leagues()
 
 def split_market(kind):
     if ':' not in kind:return 'full_game',kind

@@ -13,11 +13,13 @@ COLLEGE=('NCAAF','NCAAM','NCAAW')
 # Strategic Liquidity Hierarchy: US Majors -> Premier Soccer -> Elite Tennis -> Fringe
 SPORTS={'NBA':'basketball','NFL':'american-football','MLB':'baseball','NHL':'ice-hockey','WNBA':'basketball',
         'NCAAF':'american-football','NCAAM':'basketball','EPL':'soccer','UCL':'soccer','MLS':'soccer',
+        'LALIGA':'soccer','BUNDESLIGA':'soccer','SERIEA':'soccer',
         'ATP':'tennis','WTA':'tennis','NCAAW':'basketball','CHALLENGER':'tennis'}
 TOURNAMENTS={'NBA':'nba','NFL':'nfl','MLB':'mlb','NHL':'nhl','WNBA':'wnba','NCAAF':'ncaa','NCAAM':'ncaa',
-             'EPL':'premier-league','UCL':'uefa-champions-league','MLS':'major-league-soccer'}
-TOURNAMENT_CATEGORIES={'EPL':'england','UCL':'international-clubs'}
-# Exact observed official tournament aliases; never substring-match NBA esports.
+             'EPL':'premier-league','UCL':'uefa-champions-league','MLS':'major-league-soccer',
+             'LALIGA':'la-liga','BUNDESLIGA':'bundesliga','SERIEA':'serie-a'}
+TOURNAMENT_CATEGORIES={'EPL':'england','UCL':'international-clubs','LALIGA':'spain','BUNDESLIGA':'germany','SERIEA':'italy'}
+# Exact observed official tournament aliases; never substring-match NBA esports or 2nd divisions.
 TOURNAMENT_ALIASES={
     ('basketball','nba-preseason'):'NBA',
     ('basketball','ncaa'):'NCAAM',
@@ -27,6 +29,12 @@ TOURNAMENT_ALIASES={
     ('american-football','ncaa-regular'):'NCAAF',
     ('soccer','premier-league'):'EPL',
     ('soccer','uefa-champions-league'):'UCL',
+    ('soccer','la-liga'):'LALIGA',
+    ('soccer','laliga'):'LALIGA',
+    ('soccer','primera-division'):'LALIGA',
+    ('soccer','bundesliga'):'BUNDESLIGA',
+    ('soccer','1-bundesliga'):'BUNDESLIGA',
+    ('soccer','serie-a'):'SERIEA',
 }
 ALL_LEAGUES=tuple(SPORTS)
 
@@ -61,6 +69,36 @@ def tennis_league(sport, t):
     if 'challenger' in text or str(t.get('category', '')) == 'challenger': return 'CHALLENGER'
     if 'itf' in text: return None  # Fully quarantined: no fixtures or bets generated
     return 'ATP'
+
+def soccer_league(sport, t):
+    if sport != 'soccer':
+        return None
+    slug = str(t.get('slug') or '').strip().lower()
+    name = str(t.get('name') or '').strip().lower()
+    cat = str(t.get('category') or '').strip().lower()
+    combined = f'{name} {slug}'
+    # Strictly exclude women's, youth, reserve, cup, and lower-division competitions
+    if re.search(
+        r'\b(?:women|womens|femenina|femenil|frauen|femminile|wsl|primavera|youth|reserve|reserves|'
+        r'u17|u18|u19|u20|u21|u23|2nd|3rd|liga\s*2|la-liga-2|segunda|2-bundesliga|2nd-bundesliga|'
+        r'3-liga|serie-b|serie-c|serie-d|championship|league-one|league-two|'
+        r'cup|copa|coppa|pokal|supercup|supercopa|supercoppa|shield|trophy)\b',
+        combined,
+    ):
+        return None
+    if slug in ('premier-league',) and cat in ('', 'england'):
+        return 'EPL'
+    if slug in ('uefa-champions-league',) and cat in ('', 'international-clubs', 'europe'):
+        return 'UCL'
+    if slug in ('major-league-soccer', 'mls') and cat in ('', 'usa'):
+        return 'MLS'
+    if slug in ('la-liga', 'laliga', 'primera-division') and cat in ('', 'spain'):
+        return 'LALIGA'
+    if slug in ('bundesliga', '1-bundesliga') and cat in ('', 'germany'):
+        return 'BUNDESLIGA'
+    if slug in ('serie-a',) and cat in ('', 'italy'):
+        return 'SERIEA'
+    return None
 
 def tournaments(fetcher):
     result={l:[] for l in ALL_LEAGUES};issues=[];sources=[];available=set()
@@ -106,7 +144,7 @@ def tournaments(fetcher):
             return sport,t_rows,refs,[],False
         if is_live and sport=='soccer':
             t_rows=[]
-            for cat in ('usa','england','international-clubs'):
+            for cat in ('usa','england','spain','germany','italy','international-clubs'):
                 url=f'{BASE}/sports/soccer/{cat}/tournaments'
                 try:
                     j,m=archived_json(fetcher,url,900)
@@ -200,7 +238,10 @@ def tournaments(fetcher):
             t_text = (str(t.get('name', '')) + ' ' + str(t.get('slug', '')) + ' ' + str(t.get('category', ''))).lower()
             if any(term in t_text for term in ('esport', 'cyber', 'simulated', 'srl', 'virtual', 'interactive', '2k', 'ea-sports', 'fifa')):
                 continue
-            league=college_league(sport,t) or tennis_league(sport,t) or TOURNAMENT_ALIASES.get((sport,t.get('slug'))) or next((l for l,s in TOURNAMENTS.items() if SPORTS[l]==sport and s==t.get('slug')),None)
+            if sport == 'soccer':
+                league = soccer_league(sport, t)
+            else:
+                league=college_league(sport,t) or tennis_league(sport,t) or TOURNAMENT_ALIASES.get((sport,t.get('slug'))) or next((l for l,s in TOURNAMENTS.items() if SPORTS[l]==sport and s==t.get('slug')),None)
             if league:
                 slug=t.get('slug','')
                 cat=t.get('category') or TOURNAMENT_CATEGORIES.get(league, 'usa')
