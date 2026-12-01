@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-01T05:40:07.783290+00:00
+Checked: 2026-12-01T05:56:44.923968+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -55,7 +55,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | 2nd Quarter - Total | standard | quarter_2 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 8/8 | verified 8/8 | awaiting_measurement 8/9 | 0 |
 | NBA | 2nd Quarter - Winning Margin | standard | quarter_2 | offered_now | 0/10 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 3rd Quarter - 1x2 | standard | quarter_3 | offered_now | 1/10 | not_observed 0/24 | verified 24/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | 3rd Quarter - Handicap | standard | quarter_3 | offered_now | 9/10 | verified 16/16 | verified 16/16 | verified 16/16 | verified 16/16 | verified 16/16 | verified 16/16 | verified 16/16 | verified 13/13 | verified 11/11 | partial 10/12 | 2 |
+| NBA | 3rd Quarter - Handicap | standard | quarter_3 | offered_now | 9/10 | verified 16/16 | verified 16/16 | verified 16/16 | verified 16/16 | verified 16/16 | verified 16/16 | verified 16/16 | verified 13/13 | verified 11/11 | partial 11/12 | 2 |
 | NBA | 3rd Quarter - Odd/Even | standard | quarter_3 | offered_now | 1/10 | not_observed 0/16 | verified 16/16 | not_observed 0/16 | not_observed 0/16 | not_observed 0/16 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 3rd Quarter - Total | standard | quarter_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 11/11 | verified 11/11 | awaiting_measurement 11/12 | 0 |
 | NBA | 3rd Quarter - Winning Margin | standard | quarter_3 | offered_now | 0/10 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
