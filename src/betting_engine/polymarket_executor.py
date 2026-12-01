@@ -2213,9 +2213,10 @@ class PolymarketAutonomousExecutor:
             if not s_key or s_key in seen_t4_keys:
                 continue
             seen_t4_keys.add(s_key)
-            l = seg.get("league", "")
-            sc = seg.get("scope", "full_game")
-            fam = seg.get("family", "")
+            s_parts = s_key.split("|")
+            l = seg.get("league") or (s_parts[0] if len(s_parts) >= 2 else "")
+            sc = seg.get("scope") or (s_parts[1] if len(s_parts) >= 3 else "full_game")
+            fam = seg.get("family") or (s_parts[-1] if len(s_parts) >= 2 else "")
             is_elig, _, _ = self.is_market_eligible(l, sc, fam, require_tier_4=True)
             if is_elig:
                 t4_segments_count += 1

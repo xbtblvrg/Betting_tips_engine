@@ -315,33 +315,70 @@ def load_graduated_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
                 conn_raw = sqlite3.connect(str(db_path), timeout=30.0)
             with closing(conn_raw) as conn:
                 conn.execute("PRAGMA busy_timeout = 30000")
-                # Demoted markets filter: ensure no demoted/probationary market lingers in memory or JSON
-                demoted_keys = set()
-                demoted_triples = set()
+                # Demoted markets filter with chronological precedence:
+                # A demoted_markets row ONLY overrides/purges a graduated market when demoted_at >= graduated_at
+                # (or graduated_at is missing). Re-graduations (graduated_at > demoted_at) MUST be preserved!
+                def _iso_epoch_or_zero(val: Any) -> float:
+                    if not val:
+                        return 0.0
+                    try:
+                        s_v = str(val).strip().replace("Z", "+00:00")
+                        dt_v = datetime.fromisoformat(s_v)
+                        if dt_v.tzinfo is None:
+                            dt_v = dt_v.replace(tzinfo=timezone.utc)
+                        return dt_v.timestamp()
+                    except Exception:
+                        return 0.0
+
+                demoted_ts_map: Dict[str, float] = {}
+                demoted_triple_ts: Dict[Tuple[str, str, str], float] = {}
                 try:
-                    d_rows = conn.execute("SELECT segment_key, league, scope, family, sub_family FROM demoted_markets").fetchall()
-                    for d_sk, d_lg, d_sc, d_fam, d_sf in d_rows:
-                        demoted_keys.add(d_sk)
+                    d_cols = {c[1] for c in conn.execute("PRAGMA table_info(demoted_markets)").fetchall()}
+                    dem_at_expr = "demoted_at" if "demoted_at" in d_cols else "''"
+                    d_rows = conn.execute(
+                        f"SELECT segment_key, league, scope, family, sub_family, {dem_at_expr} FROM demoted_markets"
+                    ).fetchall()
+                    for d_sk, d_lg, d_sc, d_fam, d_sf, d_at in d_rows:
+                        d_ep = _iso_epoch_or_zero(d_at) or 1.0
+                        if d_sk:
+                            demoted_ts_map[d_sk] = max(demoted_ts_map.get(d_sk, 0.0), d_ep)
                         c_sf = (d_sf or d_fam or '').split(':')[-1]
                         if d_lg and d_sc and c_sf:
-                            demoted_triples.add((d_lg, d_sc, c_sf))
-                            demoted_keys.add(f"{d_lg}|{d_sc}|{c_sf}")
+                            tr = (d_lg, d_sc, c_sf)
+                            demoted_triple_ts[tr] = max(demoted_triple_ts.get(tr, 0.0), d_ep)
+                            k1 = f"{d_lg}|{d_sc}|{c_sf}"
+                            demoted_ts_map[k1] = max(demoted_ts_map.get(k1, 0.0), d_ep)
                             if d_fam:
-                                demoted_keys.add(f"{d_lg}|{d_sc}|{d_fam}:{c_sf}")
+                                k2 = f"{d_lg}|{d_sc}|{d_fam}:{c_sf}"
+                                demoted_ts_map[k2] = max(demoted_ts_map.get(k2, 0.0), d_ep)
                 except Exception:
                     pass
 
-                for k_chk, v_chk in list(data.items()):
-                    if isinstance(v_chk, dict):
-                        c_sf_v = (v_chk.get('sub_family') or v_chk.get('family') or '').split(':')[-1]
-                        if (v_chk.get('league'), v_chk.get('scope', 'full_game'), c_sf_v) in demoted_triples:
-                            demoted_keys.add(k_chk)
+                def _is_demoted_after_grad(seg_k: str, lg_v: Any, sc_v: Any, fam_v: Any, sf_v: Any, grad_at_v: Any) -> bool:
+                    c_sf_v = (sf_v or fam_v or '').split(':')[-1]
+                    dem_ep = demoted_ts_map.get(seg_k, 0.0)
+                    if lg_v and sc_v and c_sf_v:
+                        dem_ep = max(dem_ep, demoted_triple_ts.get((str(lg_v), str(sc_v), c_sf_v), 0.0))
+                    if dem_ep <= 0.0:
+                        return False
+                    grad_ep = _iso_epoch_or_zero(grad_at_v)
+                    if grad_ep > 0.0 and grad_ep > dem_ep:
+                        return False
+                    return True
 
                 had_demoted_in_data = False
-                for dk in list(demoted_keys):
-                    if dk in data:
-                        del data[dk]
-                        had_demoted_in_data = True
+                for k_chk, v_chk in list(data.items()):
+                    if isinstance(v_chk, dict):
+                        if _is_demoted_after_grad(
+                            k_chk,
+                            v_chk.get('league'),
+                            v_chk.get('scope', 'full_game'),
+                            v_chk.get('family'),
+                            v_chk.get('sub_family'),
+                            v_chk.get('graduated_at'),
+                        ):
+                            del data[k_chk]
+                            had_demoted_in_data = True
 
                 from .contracts import is_supported_stake_contract
                 col_names = {c[1] for c in conn.execute("PRAGMA table_info(graduated_markets)").fetchall()}
@@ -350,10 +387,10 @@ def load_graduated_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
                 subfam_col = "sub_family" if "sub_family" in col_names else "family AS sub_family"
                 stats_col = "stats" if "stats" in col_names else "'{}' AS stats"
                 rows = conn.execute(f"SELECT {id_col}, segment_key, league, scope, family, {subfam_col}, {grad_at_col}, {stats_col} FROM graduated_markets").fetchall()
-                # Demoted & Unsupported markets filter: ensure no demoted/probationary or phantom market lingers in SQLite
+                # Demoted & Unsupported markets filter: ensure no post-graduation demoted or phantom market lingers in SQLite
                 stale_keys_to_purge = [
                     r[1] for r in rows
-                    if r[1] in demoted_keys or not is_supported_stake_contract(r[2], r[3], r[4], r[5])
+                    if _is_demoted_after_grad(r[1], r[2], r[3], r[4], r[5], r[6]) or not is_supported_stake_contract(r[2], r[3], r[4], r[5])
                 ]
                 if stale_keys_to_purge:
                     try:
@@ -369,7 +406,7 @@ def load_graduated_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
                 for r in rows:
                     if not is_supported_stake_contract(r[2], r[3], r[4], r[5]):
                         continue
-                    if r[1] not in data and r[1] not in demoted_keys:
+                    if r[1] not in data and not _is_demoted_after_grad(r[1], r[2], r[3], r[4], r[5], r[6]):
                         st = json.loads(r[7]) if r[7] else {}
                         data[r[1]] = {
                             'id': r[0], 'segment_key': r[1], 'league': r[2],
@@ -385,7 +422,14 @@ def load_graduated_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
                 v for k, v in data.items()
                 if isinstance(v, dict) and v.get('segment_key')
                 and k not in db_keys and v.get('segment_key') not in db_keys
-                and k not in demoted_keys and v.get('segment_key') not in demoted_keys
+                and not _is_demoted_after_grad(
+                    v.get('segment_key', k),
+                    v.get('league', ''),
+                    v.get('scope', 'full_game'),
+                    v.get('family', ''),
+                    v.get('sub_family', ''),
+                    v.get('graduated_at'),
+                )
                 and is_supported_stake_contract(v.get('league', ''), v.get('scope', 'full_game'), v.get('family', ''), v.get('sub_family', ''))
             ]
             if missing_in_db:
@@ -2772,8 +2816,8 @@ class ShadowMarketIncubator:
                                 evicted_feedback_entries.append((
                                     f"feed_{hashlib.sha256(f'{mid}:{seg_key}:{now_iso}'.encode()).hexdigest()[:16]}",
                                     str(mid), seg_key, league, scope, family,
-                                    arch or 'UNKNOWN', arch or 'UNKNOWN', live_roi, 0.0,
-                                    0.0, 0.0, 0, now_iso
+                                    arch or 'UNKNOWN', arch or 'UNKNOWN', '', live_roi, 0.0,
+                                    0.0, 0.0, 0, 'evicted_tier2', reason_msg, now_iso, now_iso
                                 ))
                                 evicted_jobs_to_enqueue.append((seg_key, league, reason_msg, live_roi, live_pnl, n_live))
                             continue
@@ -2801,8 +2845,8 @@ class ShadowMarketIncubator:
                                     evicted_feedback_entries.append((
                                         f"feed_{hashlib.sha256(f'{mid}:{seg_key}:{now_iso}'.encode()).hexdigest()[:16]}",
                                         str(mid), seg_key, league, scope, family,
-                                        arch or 'UNKNOWN', arch or 'UNKNOWN', live_roi, delta_brier,
-                                        0.0, max_dd, 0, now_iso
+                                        arch or 'UNKNOWN', arch or 'UNKNOWN', '', live_roi, delta_brier,
+                                        0.0, max_dd, 0, 'evicted_tier2', reason_msg, now_iso, now_iso
                                     ))
                                     evicted_jobs_to_enqueue.append((seg_key, league, reason_msg, live_roi, live_pnl, n_live))
                                 continue
@@ -2842,22 +2886,40 @@ class ShadowMarketIncubator:
                                     league TEXT NOT NULL,
                                     scope TEXT NOT NULL,
                                     family TEXT NOT NULL,
-                                    generator_provider TEXT,
-                                    class_name TEXT,
-                                    oos_simulated_roi REAL,
-                                    oos_delta_brier REAL,
-                                    oos_win_rate REAL,
-                                    oos_max_drawdown REAL,
-                                    crucible_passed INTEGER,
-                                    created_at TEXT
+                                    generator_provider TEXT NOT NULL DEFAULT 'UNKNOWN',
+                                    class_name TEXT NOT NULL DEFAULT 'UNKNOWN',
+                                    source_file_path TEXT NOT NULL DEFAULT '',
+                                    oos_simulated_roi REAL DEFAULT 0.0,
+                                    oos_delta_brier REAL DEFAULT 0.0,
+                                    oos_win_rate REAL DEFAULT 0.0,
+                                    oos_max_drawdown REAL DEFAULT 0.0,
+                                    crucible_passed INTEGER DEFAULT 0,
+                                    graduation_status TEXT DEFAULT 'evicted_tier2',
+                                    failure_reason TEXT,
+                                    created_at TEXT NOT NULL DEFAULT '',
+                                    updated_at TEXT NOT NULL DEFAULT ''
                                 )
                             """)
+                            existing_fb_cols = {r[1] for r in cur_w.execute("PRAGMA table_info(ai_synthesis_feedback_loop)").fetchall()}
+                            for opt_col in (
+                                "source_file_path TEXT DEFAULT ''",
+                                "graduation_status TEXT DEFAULT 'evicted_tier2'",
+                                "failure_reason TEXT",
+                                "updated_at TEXT DEFAULT ''",
+                            ):
+                                col_nm = opt_col.split()[0]
+                                if col_nm not in existing_fb_cols:
+                                    try:
+                                        cur_w.execute(f"ALTER TABLE ai_synthesis_feedback_loop ADD COLUMN {opt_col}")
+                                    except Exception:
+                                        pass
                             cur_w.executemany("""
                                 INSERT OR REPLACE INTO ai_synthesis_feedback_loop (
                                     id, model_id, segment_key, league, scope, family,
-                                    generator_provider, class_name, oos_simulated_roi, oos_delta_brier,
-                                    oos_win_rate, oos_max_drawdown, crucible_passed, created_at
-                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    generator_provider, class_name, source_file_path, oos_simulated_roi, oos_delta_brier,
+                                    oos_win_rate, oos_max_drawdown, crucible_passed, graduation_status, failure_reason,
+                                    created_at, updated_at
+                                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """, evicted_feedback_entries)
                         except Exception as e_feed:
                             log.warning("Could not record evicted model feedback loop: %s", e_feed)
@@ -3122,8 +3184,8 @@ class ShadowMarketIncubator:
                 from .contracts import is_supported_stake_contract, is_preferred_alpha_league
                 if not is_supported_stake_contract(league, scope, family, sub_family):
                     continue  # Theoretical/phantom archetype not currently offered pre-match by Stake
-                if not is_preferred_alpha_league(league) and league not in ('NCAAM', 'NCAAW', 'WNBA'):
-                    continue  # Strictly focus AI compute and graduation on high-liquidity preferred sports and active college leagues
+                if not is_preferred_alpha_league(league) and league not in ('NCAAM', 'NCAAW', 'WNBA', 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'CHALLENGER'):
+                    continue  # Strictly focus AI compute and graduation on high-liquidity preferred sports and active leagues
 
                 if pnl_sum <= 0:
                     # If total lifetime PnL is non-positive, it can only graduate if filtered by recalibrated_at or demoted_at
@@ -3189,10 +3251,12 @@ class ShadowMarketIncubator:
 
                     def _is_wager_valid_post_demote(r_w):
                         settled_time = str(r_w[11] or '')
-                        if settled_time > demoted_at:
-                            return True
                         w_mid = r_w[12] if len(r_w) > 12 else None
-                        if active_champ_id and w_mid and w_mid == active_champ_id:
+                        if active_champ_id:
+                            if w_mid is not None and str(w_mid).strip() != '':
+                                return str(w_mid).strip() == str(active_champ_id).strip()
+                            return bool(settled_time > demoted_at)
+                        if settled_time > demoted_at:
                             return True
                         if is_admin_demote:
                             return True
