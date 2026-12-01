@@ -6,7 +6,9 @@ from datetime import timedelta, datetime, timezone
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import httpx
 from .domain import Game, utcnow, parse_time, LEAGUES
+from .contracts import _enable_extended_game_leagues
 from .io_utils import atomic_json,atomic_bytes
+_enable_extended_game_leagues()
 
 ROOT = Path(__file__).resolve().parents[2]
 from .runtime_env import load_environment
@@ -97,6 +99,12 @@ NHL_NAMES={'ANA':'Anaheim Ducks','BOS':'Boston Bruins','BUF':'Buffalo Sabres','C
 MLS_TEAMS=('18418','20906','9720','21300','182','184','183','193','18267','185','6077','20232','187','18966','17362','18986','189','17606','12011','10739','9723','4771','190','22529','191','9726','186','21812','7318','9727')
 EPL_TEAMS=('306','331','337','349','357','359','360','361','362','363','364','366','367','368','370','373','382','384','388','393')
 UCL_TEAMS=('887','104','359','362','1068','83','132','2980','124','570','2572','437','436','142','432','110','4411','175','166','364','382','360','114','148','160','11420','244','86','21922','493','494','521','2250','134','510','102')
+LALIGA_TEAMS=('96','93','1068','83','85','90','3751','88','2922','1538','99','97','87','101','244','86','89','243','94','102')
+BUNDESLIGA_TEAMS=('598','131','132','124','268','125','3841','122','127','2950','11420','126','3307','10388','133','7911','134','137')
+SERIEA_TEAMS=('103','104','105','107','2925','2572','109','4057','3263','110','111','112','113','4007','114','115','3997','239','118','17530')
+SOCCER_ESPN_PATHS={'EPL':'soccer/eng.1','UCL':'soccer/uefa.champions','LALIGA':'soccer/esp.1','BUNDESLIGA':'soccer/ger.1','SERIEA':'soccer/ita.1'}
+SOCCER_TEAM_IDS={'EPL':EPL_TEAMS,'UCL':UCL_TEAMS,'LALIGA':LALIGA_TEAMS,'BUNDESLIGA':BUNDESLIGA_TEAMS,'SERIEA':SERIEA_TEAMS}
+DEFAULT_LOAD_LEAGUES=LEAGUES+('LALIGA','BUNDESLIGA','SERIEA','CHALLENGER')
 
 class SportsData:
     def __init__(self,fetcher=None):self.fetcher=fetcher or Fetcher()
@@ -265,9 +273,9 @@ class SportsData:
         games=validate_batch(list(found.values()))
         return games,{'url':f'https://site.api.espn.com/apis/site/v2/sports/soccer/usa.1/teams/[all]/schedule?season={season}','fetched_at':max(m['fetched_at'] for m in metas),'sha256':hashlib.sha256(''.join(sorted(m['sha256'] for m in metas)).encode()).hexdigest()}
     def soccer_official_season(self,league,season):
-        if league not in ('EPL','UCL'):raise ValueError(f'Unsupported soccer league: {league}')
-        espn_path='soccer/eng.1' if league=='EPL' else 'soccer/uefa.champions'
-        teams=EPL_TEAMS if league=='EPL' else UCL_TEAMS
+        if league not in SOCCER_ESPN_PATHS:raise ValueError(f'Unsupported soccer league: {league}')
+        espn_path=SOCCER_ESPN_PATHS[league]
+        teams=SOCCER_TEAM_IDS[league]
         found={};metas=[]
         def get_team(team):
             url=f'https://site.api.espn.com/apis/site/v2/sports/{espn_path}/teams/{team}/schedule?season={season}'
@@ -324,7 +332,9 @@ class SportsData:
                 games[g.id]=g
         return list(games.values()),{'url':metas[1]['url'],'fetched_at':max(m['fetched_at'] for m in metas),'sha256':hashlib.sha256(''.join(m['sha256'] for m in metas).encode()).hexdigest()}
     def soccer_current(self, league):
-        espn_path = 'soccer/eng.1' if league == 'EPL' else 'soccer/uefa.champions'
+        if league not in SOCCER_ESPN_PATHS:
+            raise ValueError(f'Unsupported soccer league: {league}')
+        espn_path = SOCCER_ESPN_PATHS[league]
         now = utcnow(); games = {}; metas = []
         for offset in (-1, 0, 1, 2, 3, 4, 5, 6):
             day = (now + timedelta(days=offset)).strftime('%Y%m%d')
@@ -431,7 +441,7 @@ class SportsData:
                 data = json.loads(arch_p.read_text())
                 for gid, row in data.items():
                     league = row.get('league', 'ATP')
-                    if league not in LEAGUES:
+                    if league not in DEFAULT_LOAD_LEAGUES:
                         continue
                     games.append(Game(
                         id=gid,
@@ -462,7 +472,7 @@ class SportsData:
                 log.warning('Could not load tennis archive: %s', exc)
         meta = {'url': 'file://data/tennis_results_archive.json', 'fetched_at': now.isoformat(), 'sha256': hashlib.sha256(b'tennis_archive').hexdigest()}
         return games, meta
-    def load(self,leagues=LEAGUES):
+    def load(self,leagues=DEFAULT_LOAD_LEAGUES):
         games={}
         history_path = DATA / 'games.json'
         if history_path.exists():
@@ -483,7 +493,7 @@ class SportsData:
                     for s in range(2023,year+1):history_jobs[f'MLB/{s}']=(self.mlb,(s,))
                 elif league=='MLS':
                     for s in range(2023,year+1):history_jobs[f'MLS/{s}']=(self.mls_official_season,(s,))
-                elif league in ('EPL', 'UCL'):
+                elif league in SOCCER_ESPN_PATHS:
                     for s in range(2023, year + 1):
                         history_jobs[f'{league}/{s}'] = (self.soccer_official_season, (league, s))
                 elif league in ('NCAAF', 'NCAAM', 'NCAAW'):
@@ -492,7 +502,7 @@ class SportsData:
                         history_jobs[f'{league}/{s}']=(season,(self.fetcher,league,s))
             if league=='NFL':current_jobs['NFL/all']=(self.nfl,())
             elif league=='MLS':current_jobs['MLS/current']=(self.mls_current,())
-            elif league in ('EPL', 'UCL'):current_jobs[f'{league}/current']=(self.soccer_current,(league,))
+            elif league in SOCCER_ESPN_PATHS:current_jobs[f'{league}/current']=(self.soccer_current,(league,))
             elif league in ('ATP', 'WTA', 'CHALLENGER'):
                 current_jobs[f'{league}/current']=(self.tennis_current,(league,))
                 if 'Tennis/archive' not in history_jobs and not has_history:
@@ -507,19 +517,35 @@ class SportsData:
             current_jobs['NHL/recent']=(self.nhl_current,((utcnow().date()-timedelta(days=7)).isoformat(),))
         status=[]
 
+        def _preserve_verified_context(old, new):
+            if old is None:
+                return new
+            old_ctx = getattr(old, 'context', None) or {}
+            new_ctx = dict(getattr(new, 'context', None) or {})
+            old_seg = old_ctx.get('segment_scores')
+            if isinstance(old_seg, dict) and old_seg and not new_ctx.get('segment_scores'):
+                if old.state == 'final' and new.state == 'final' and old.home_score == new.home_score and old.away_score == new.away_score:
+                    new_ctx['segment_scores'] = dict(old_seg)
+                    new.context = new_ctx
+            if old_ctx.get('official_result') and not new_ctx.get('official_result'):
+                if old.state == 'final' and new.state == 'final' and old.home_score == new.home_score and old.away_score == new.away_score:
+                    new_ctx['official_result'] = dict(old_ctx['official_result'])
+                    new.context = new_ctx
+            return new
+
         def merge_rows(rows):
             for g in rows:
                 old=games.get(g.id)
                 if g.league=='NHL' and old:
                     def priority(row):return (row.state=='final',row.source.startswith('https://api-web.nhle.com/'),row.fetched_at)
-                    if priority(g)>=priority(old):games[g.id]=g
+                    if priority(g)>=priority(old):games[g.id]=_preserve_verified_context(old, g)
                 elif g.league in ('NBA','WNBA') and old:
                     def priority(row):return (row.state=='final',row.source.startswith('https://site.api.espn.com/'),row.fetched_at)
-                    if priority(g)>=priority(old):games[g.id]=g
+                    if priority(g)>=priority(old):games[g.id]=_preserve_verified_context(old, g)
                 elif g.league in ('NCAAF','NCAAM','NCAAW') and old:
                     def priority(row):return (row.state=='final',row.source.startswith('https://site.api.espn.com/'),row.fetched_at)
-                    if priority(g)>=priority(old):games[g.id]=g
-                elif not old or g.fetched_at>=old.fetched_at:games[g.id]=g
+                    if priority(g)>=priority(old):games[g.id]=_preserve_verified_context(old, g)
+                elif not old or g.fetched_at>=old.fetched_at:games[g.id]=_preserve_verified_context(old, g)
 
         # Phase 1: High-priority current schedules (live upcoming fixtures across all sports)
         with ThreadPoolExecutor(max_workers=6) as pool:

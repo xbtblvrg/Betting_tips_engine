@@ -17,7 +17,9 @@ from sklearn.linear_model import LogisticRegression,Ridge
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.metrics import log_loss,brier_score_loss,mean_absolute_error
 from .domain import Game,parse_time,utcnow
+from .contracts import _enable_extended_game_leagues
 from .context import STAT_PRIORS
+_enable_extended_game_leagues()
 
 FEATURES=('elo_difference','home_attack','home_defense','away_attack','away_defense','recent_margin_difference','home_rest','away_rest','rest_difference','home_games','away_games','neutral','playoff','league_scoring')
 # Explicit allowlist: neither odds nor lines nor market-derived ratings are input.
@@ -223,7 +225,7 @@ def score_distribution(margin,total,residuals,home_probability,draw_probability,
         home = np.concatenate(new_home)
         away = np.concatenate(new_away)
         weights = np.concatenate(new_weights)
-    elif league not in ('NFL', 'MLS', 'EPL', 'UCL'):
+    elif league not in ('NFL', 'MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'UEL'):
         ties=home==away;h0=home[ties];a0=away[ties]
         home=np.concatenate([home[~ties],h0+1,h0]);away=np.concatenate([away[~ties],a0,a0+1]);weights=np.concatenate([weights[~ties],np.full(len(h0),.5),np.full(len(h0),.5)])
     # Small explicit support regularizer for absent outcome classes, not invented observations.
@@ -316,7 +318,7 @@ class LeagueModel:
         self.report['beats_elo_brier']=evaluation['brier']<self.report['elo_baseline']['brier']
         # Deploy exactly the evaluated parameter fit; update observed team form separately.
         self.models=frozen;self.score_model=frozen_score
-        self.draw_rate=float(np.mean(scores[train|tune,0]==0)) if self.league in ('NFL', 'MLS', 'EPL', 'UCL') else 0.
+        self.draw_rate=float(np.mean(scores[train|tune,0]==0)) if self.league in ('NFL', 'MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'UEL') else 0.
         # Synthetic, model-centered thresholds: probability diagnostics, NOT a betting ROI backtest.
         all_ptest=self.calibrator.predict_proba(logit(blend(frozen,allx[test])).reshape(-1,1))[:,1]
         market_y={k:[] for k in ('spreads','totals','home_total','away_total')};market_p={k:[] for k in market_y}
@@ -364,3 +366,33 @@ class LeagueModel:
         if self.report.get('beats_elo_brier') is False:warnings.append('The simple Elo baseline had a better Brier score on the chronological test. This model needs further validation.')
         if not self.report['beats_constant_baseline']:warnings.append('The match-winner model has not clearly outperformed the constant-probability baseline.')
         return Forecast(g.id,g.league,p*(1-self.draw_rate),(1-p)*(1-self.draw_rate),self.draw_rate,(total+margin)/2,(total-margin)/2,margin,total,ps,float(max(ps.values())-min(ps.values())),dict(zip(feature_names(self.league),map(float,x))),self.version,warnings,self.residuals)
+
+
+def build_league_model(league: str, games=None, as_of=None):
+    """Instantiates and optionally fits the domain-appropriate league model (Soccer, Tennis, or Team Ensemble)."""
+    lg = str(league or '').upper().strip()
+    if lg in ('EPL', 'UCL', 'MLS', 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'UEL'):
+        from .soccer_model import SoccerModel
+        model = SoccerModel(league=lg)
+        if games:
+            cutoff = as_of or utcnow()
+            finals = sorted(
+                (g for g in games if getattr(g, 'league', None) == lg and getattr(g, 'state', None) == 'final' and parse_time(g.start) < cutoff),
+                key=lambda g: (parse_time(g.start), g.id),
+            )
+            for g in finals:
+                if g.home_score is not None and g.away_score is not None:
+                    model.update_match_outcome(g.home, g.away, int(g.home_score), int(g.away_score), g.start)
+            model.state = feature_history(games, lg, cutoff)[1]
+            model._trained_at = cutoff.isoformat()
+        return model
+    if lg in ('ATP', 'WTA', 'CHALLENGER'):
+        from .tennis_engine import TennisLeagueModel
+        model = TennisLeagueModel(league=lg)
+        if games is not None:
+            model.fit(games, as_of=as_of)
+        return model
+    model = LeagueModel(lg)
+    if games is not None:
+        model.fit(games, as_of=as_of)
+    return model

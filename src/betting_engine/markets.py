@@ -6,6 +6,9 @@ from concurrent.futures import ThreadPoolExecutor,as_completed
 from collections import Counter
 import json,re,hashlib,unicodedata,math
 from .domain import Game,utcnow,parse_time,LEAGUES
+from .contracts import _enable_extended_game_leagues
+_enable_extended_game_leagues()
+SUPPORTED_MODEL_LEAGUES = frozenset((*LEAGUES, 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'CHALLENGER'))
 from .providers import Fetcher,DATA
 from .team_identity import exact_team_name_match, team_name_variants
 
@@ -326,9 +329,14 @@ class StakeSportsbook:
         'NBA': 'basketball', 'WNBA': 'basketball', 'MLB': 'baseball',
         'NHL': 'ice-hockey', 'NFL': 'american-football','NCAAF':'american-football','NCAAM':'basketball','NCAAW':'basketball',
         'MLS': 'soccer', 'EPL': 'soccer', 'UCL': 'soccer',
+        'LALIGA': 'soccer', 'BUNDESLIGA': 'soccer', 'SERIEA': 'soccer',
         'ATP': 'tennis', 'WTA': 'tennis', 'CHALLENGER': 'tennis',
     }
-    TOURNAMENT_BY_LEAGUE = {'NBA':'nba','WNBA':'wnba','MLB':'mlb','NHL':'nhl','NFL':'nfl','MLS':'major-league-soccer','EPL':'premier-league','UCL':'uefa-champions-league'}
+    TOURNAMENT_BY_LEAGUE = {
+        'NBA':'nba','WNBA':'wnba','MLB':'mlb','NHL':'nhl','NFL':'nfl',
+        'MLS':'major-league-soccer','EPL':'premier-league','UCL':'uefa-champions-league',
+        'LALIGA':'la-liga','BUNDESLIGA':'bundesliga','SERIEA':'serie-a',
+    }
     LEAGUE_PATH = {
         'NBA': 'basketball/usa/nba', 'WNBA': 'basketball/usa/wnba',
         'MLB': 'baseball/usa/mlb', 'NHL': 'ice-hockey/usa/nhl',
@@ -337,12 +345,16 @@ class StakeSportsbook:
         'MLS': 'soccer/usa/major-league-soccer',
         'EPL': 'soccer/england/premier-league',
         'UCL': 'soccer/international-clubs/uefa-champions-league',
+        'LALIGA': 'soccer/spain/la-liga',
+        'BUNDESLIGA': 'soccer/germany/bundesliga',
+        'SERIEA': 'soccer/italy/serie-a',
         'ATP': 'tennis/atp', 'WTA': 'tennis/wta', 'CHALLENGER': 'tennis/challenger',
     }
     LEAGUE_SCOPE = {
         'NBA': 'Overtime', 'WNBA': 'Overtime', 'NFL': 'Overtime',
         'MLB': 'Extra Innings', 'NHL': 'Overtime and Penalties','NCAAF':'Overtime','NCAAM':'Overtime','NCAAW':'Overtime',
         'MLS': 'Regular Time', 'EPL': 'Regular Time', 'UCL': 'Regular Time',
+        'LALIGA': 'Regular Time', 'BUNDESLIGA': 'Regular Time', 'SERIEA': 'Regular Time',
         'ATP': 'Match', 'WTA': 'Match', 'CHALLENGER': 'Match',
     }
 
@@ -562,7 +574,7 @@ class StakeSportsbook:
                         f'Total (Over-Exact-Under) (Incl. {expected_scope})':'exact_total',
                         'Correct Score':'exact_score',
                     }
-                    if league in ('MLS', 'EPL', 'UCL'):
+                    if league in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA'):
                         full_derived.update({
                             '1x2':'three_way',
                             'Draw No Bet':'moneyline',
@@ -647,6 +659,8 @@ class StakeSportsbook:
                         if base not in self.segment_markets.get((league,scope),()):continue
                     kind=base if scope=='full_game' else f'{scope}:{base}'
                     if league.startswith('NCAA') and scope == 'full_game' and base not in self.full_markets.get(league,()):continue
+                    if league in ('LALIGA', 'BUNDESLIGA', 'SERIEA', 'CHALLENGER') and not is_graduated and base not in self.full_markets.get(league, ()):
+                        continue
                     line = self._total_from_market(market) if base in ('totals','home_total','away_total','winner_total','exact_total','total_sets') else None
                     handicap = self._handicap_from_market(market, scope) if base in ('spreads','set_handicap') else None
                     if base in ('spreads','set_handicap') and handicap is None:
@@ -856,7 +870,7 @@ class StakeSportsbook:
                 key=_stake_contract_key(raw)
                 if key in seen:continue
                 seen.add(key);count=len(raw['outcomes']) if isinstance(raw.get('outcomes'),list) else 0;n=supported.get(key,0)
-                reason='missing_league_model' if league not in LEAGUES else 'fixture_inactive' if not active else 'unmatched_fixture' if game is None else 'supported' if n==count and count else 'partially_supported' if n else 'unsupported_or_inactive_contract'
+                reason='missing_league_model' if league not in SUPPORTED_MODEL_LEAGUES else 'fixture_inactive' if not active else 'unmatched_fixture' if game is None else 'supported' if n==count and count else 'partially_supported' if n else 'unsupported_or_inactive_contract'
                 if rejection := _stake_contract_rejection(raw):
                     n=0;reason=rejection
                 self.inventory.append({'league':league,'fixture_id':fixture['id'],'fixture':fixture.get('name'),'market_id':raw.get('id'),'market':raw.get('name'),

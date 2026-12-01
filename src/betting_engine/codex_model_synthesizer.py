@@ -600,6 +600,47 @@ def record_provider_cli_outcome(
         )
 
 
+def _is_archetype_compatible_with_target(
+    arch_name: str,
+    arch_category: str,
+    target_league: str,
+    target_family: str,
+) -> bool:
+    """Prevents cross-family or cross-sport mismatch when mounting distilled archetypes."""
+    cls_l = re.sub(r'^(?:distilled_|dynamic_)', '', str(arch_name or '').lower())
+    cat_l = str(arch_category or '').lower()
+    lg_u = str(target_league or '').upper().strip()
+    fam_l = str(target_family or '').lower().split(':')[-1].strip()
+
+    # 1. Sport-domain compatibility
+    if 'baseball' in cls_l or 'inning' in cls_l:
+        if lg_u not in ('MLB', 'NCAA_BASEBALL'):
+            return False
+    if 'tennis' in cls_l or 'markovchaintennis' in cls_l:
+        if lg_u not in ('ATP', 'WTA', 'CHALLENGER') and 'tennis' not in fam_l and 'set' not in fam_l:
+            return False
+
+    # 2. Family-specific compatibility (general joint/lattice/copula score models remain broadly compatible)
+    is_joint = any(k in cls_l or k in cat_l for k in ('lattice', 'bivariate', 'copula', 'dixoncoles', 'skellam', 'joint'))
+    if 'awaytotal' in cls_l or 'away_total' in cls_l:
+        return fam_l in ('away_total', 'team_total')
+    if 'hometotal' in cls_l or 'home_total' in cls_l:
+        return fam_l in ('home_total', 'team_total')
+    if 'teamtotal' in cls_l or 'team_total' in cls_l:
+        return fam_l in ('home_total', 'away_total', 'team_total')
+    if ('btts' in cls_l or 'bothscore' in cls_l or 'both_score' in cls_l) and not is_joint:
+        return 'both' in fam_l or fam_l == 'btts'
+    if ('threeway' in cls_l or 'three_way' in cls_l or '1x2' in cls_l) and not is_joint:
+        return fam_l in ('three_way', '1x2')
+    if ('moneyline' in cls_l or 'winner' in cls_l) and 'total' not in cls_l and not is_joint:
+        return fam_l in ('moneyline', 'winner', 'draw_no_bet', 'set_winner')
+    if ('spread' in cls_l or 'handicap' in cls_l) and 'total' not in cls_l and not is_joint:
+        return fam_l in ('spreads', 'handicap', 'asian_handicap', 'set_handicap')
+    if ('totals' in cls_l or 'totalsets' in cls_l or 'hurdle' in cls_l) and not any(x in cls_l for x in ('spread', 'handicap', 'moneyline', 'threeway', 'winner')) and not is_joint:
+        return 'total' in fam_l
+    return True
+
+
 class CodexModelSynthesizer:
     """Autonomous generator that prompts Codex (or algorithmic synthesis) to write quantitative models."""
 
@@ -777,6 +818,49 @@ class CodexModelSynthesizer:
         on_cd, _ = self._check_segment_llm_cooldown(segment_key, now=now)
         return on_cd
 
+    def _check_segment_deterministic_cooldown(
+        self,
+        segment_key: str,
+        now: Optional[datetime] = None,
+    ) -> Tuple[bool, int]:
+        """Enforces a 2-hour (7200s) cooldown when >= 2 deterministic R&D attempts failed in the last 2 hours."""
+        if not getattr(self, "_enforce_deterministic_cooldown", False) and self._use_isolated_pytest_circuit_memory():
+            return False, 0
+        db_p = self.trainer.db_path
+        if not db_p.exists():
+            return False, 0
+        canonical_seg = normalize_segment_key(segment_key) if "|" in str(segment_key) else str(segment_key)
+        now_utc = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+        try:
+            with sqlite3.connect(f"file:{db_p.resolve()}?mode=ro", uri=True, timeout=3.0) as conn:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(ai_synthesis_feedback_loop)").fetchall()}
+                if not cols or "created_at" not in cols or "crucible_passed" not in cols or "generator_provider" not in cols:
+                    return False, 0
+                rows = conn.execute(
+                    """
+                    SELECT created_at, COALESCE(generator_provider, '')
+                    FROM ai_synthesis_feedback_loop
+                    WHERE segment_key IN (?, ?)
+                      AND COALESCE(crucible_passed, 0) = 0
+                      AND LOWER(COALESCE(generator_provider, '')) IN ('algorithmic_codex_engine', 'evolutionary_crossover_engine')
+                    ORDER BY created_at DESC
+                    LIMIT 20
+                    """,
+                    (segment_key, canonical_seg),
+                ).fetchall()
+        except Exception:
+            return False, 0
+
+        det_fails_2h = 0
+        for raw_ts, _ in rows:
+            dt = _parse_utc_timestamp(raw_ts)
+            if dt is None:
+                continue
+            age_sec = (now_utc - dt).total_seconds()
+            if -60.0 <= age_sec < 7200.0:
+                det_fails_2h += 1
+        return (det_fails_2h >= 2, det_fails_2h)
+
     def _get_cached_domain_notes(
         self,
         segment_key: str,
@@ -879,6 +963,10 @@ class CodexModelSynthesizer:
                     first_valid_tuple = None
 
                     for best_arch in distilled_matches:
+                        if not _is_archetype_compatible_with_target(
+                            best_arch.base_class_name or best_arch.name, best_arch.category, league, family
+                        ):
+                            continue
                         log.debug(
                             "[SMART-ALGO] Testing candidate archetype '%s' (Category: %s, Historical OOS ROI: +%.1f%%, instantiations=%d)",
                             best_arch.name, best_arch.category, best_arch.historical_oos_roi * 100.0, best_arch.times_instantiated
@@ -941,20 +1029,21 @@ class CodexModelSynthesizer:
                                         cur_d = pk_c - run_c
                                         if cur_d > dd_u:
                                             dd_u = cur_d
-                                if acc_c >= 5:
+                                min_acc_req = 15 if len(wagers_chk) >= 40 else 10
+                                if acc_c >= min_acc_req:
                                     dd_c = dd_u / max(10.0, float(acc_c) + pk_c)
                                     roi_c = pnl_c / float(acc_c)
                                     db_c = (bmk_c - bm_c) / max(1, acc_c)
-                                    if roi_c >= 0.035 and db_c >= (-0.015 if roi_c >= 0.08 else -0.010) and dd_c < 0.25 and roi_c > best_oos_score:
+                                    if roi_c >= 0.035 and db_c > 0.0 and dd_c < 0.25 and roi_c > best_oos_score:
                                         best_oos_score = roi_c
                                         best_candidate_tuple = (
                                             adapted_code,
                                             cls_name,
-                                            f"{rationale} [Verified OOS ROI: +{roi_c*100:.1f}%, N={acc_c}]",
+                                            f"{rationale} [Verified OOS ROI: +{roi_c*100:.1f}%, N={acc_c}, DeltaBrier={db_c:+.4f}]",
                                             best_arch,
                                         )
 
-                    chosen_tuple = best_candidate_tuple or (first_valid_tuple if (len(oos_chk) < 5 or len(distilled_matches) == 1) else None)
+                    chosen_tuple = best_candidate_tuple or (first_valid_tuple if len(oos_chk) == 0 else None)
                     if chosen_tuple is not None:
                         adapted_code, cls_name, rationale, best_arch = chosen_tuple
                         try:
@@ -984,7 +1073,7 @@ class CodexModelSynthesizer:
             tag = 'markov_tennis'
         elif lg_u == 'NHL' and ('period_3' in scope or 'regulation' in scope):
             tag = 'weibull'
-        elif lg_u in ('MLS', 'EPL', 'UCL'):
+        elif lg_u in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA'):
             tag = 'dixon_coles'
         elif 'totals' in family:
             tag = 'hurdle'
@@ -1712,6 +1801,8 @@ class {class_name}(BaseCandidateModel):
         try:
             distilled = self.registry.get_distilled_archetypes_for_market(league, scope, family, limit=6)
             for arch in distilled:
+                if not _is_archetype_compatible_with_target(arch.base_class_name or arch.name, arch.category, league, family):
+                    continue
                 if len(parents) >= limit:
                     break
                 parents.append({
@@ -1954,6 +2045,7 @@ class {cls_3}(BaseCandidateModel):
         ctx: Dict[str, Any],
         oos_wagers: List[Tuple],
         family: str,
+        total_wagers: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Evaluates a candidate model instance on the out-of-sample Walk-Forward split."""
         oos_accepted = 0
@@ -2013,7 +2105,9 @@ class {cls_3}(BaseCandidateModel):
         brier_m = (sum_brier_m / max(1, oos_accepted)) if oos_accepted > 0 else 0.25
         brier_mkt = (sum_brier_mkt / max(1, oos_accepted)) if oos_accepted > 0 else 0.25
         delta_brier = brier_mkt - brier_m
-        crucible_ok = (sim_roi >= 0.035 and delta_brier >= (-0.015 if sim_roi >= 0.08 else -0.010) and max_dd < 0.25) if oos_accepted >= 5 else False
+        tot_w = int(total_wagers if total_wagers is not None else len(oos_wagers))
+        min_oos_req = 15 if tot_w >= 40 else 10
+        crucible_ok = (sim_roi >= 0.035 and delta_brier > 0.0 and max_dd < 0.25) if oos_accepted >= min_oos_req else False
         composite_score = (
             sim_roi + 2.5 * delta_brier - 0.5 * max_dd + 0.02 * math.log(max(1, oos_accepted))
         ) if oos_accepted > 0 else -999.0
@@ -2127,6 +2221,10 @@ class {cls_3}(BaseCandidateModel):
                     for d_arch in distilled_fast:
                         if d_arch.base_class_name in already_bound_cls:
                             continue
+                        if not _is_archetype_compatible_with_target(
+                            d_arch.base_class_name or d_arch.name, d_arch.category, league, family
+                        ):
+                            continue
                         f_code = re.sub(
                             r'model_id(?:\s*:\s*str)?\s*=\s*[\'"][^\'"]+[\'"]',
                             f'model_id: str = "{model_id}"',
@@ -2148,10 +2246,11 @@ class {cls_3}(BaseCandidateModel):
                             fv_ok, _ = validate_candidate_model(f_inst, ctx)
                             if not fv_ok:
                                 continue
+                            min_fast_oos = 15 if len(fast_wagers) >= 40 else 10
                             f_metrics = self._evaluate_candidate_hypothesis_on_oos(
-                                canonical_seg, f_inst, ctx, fast_oos, family
+                                canonical_seg, f_inst, ctx, fast_oos, family, total_wagers=len(fast_wagers)
                             )
-                            if f_metrics['crucible_ok'] and f_metrics['oos_accepted'] >= 5 and f_metrics['composite_score'] > best_fast_comp:
+                            if f_metrics['crucible_ok'] and f_metrics['oos_accepted'] >= min_fast_oos and f_metrics['delta_brier'] > 0.0 and f_metrics['composite_score'] > best_fast_comp:
                                 best_fast_comp = f_metrics['composite_score']
                                 f_rat = (
                                     f"Stage-0 Distilled AI Fast-Lane: Adapted proven AI archetype '{d_arch.name}' "
@@ -2183,6 +2282,27 @@ class {cls_3}(BaseCandidateModel):
 
             on_llm_cooldown, recent_fail_cnt = (False, 0) if force_archetype else self._check_segment_llm_cooldown(canonical_seg)
             if on_llm_cooldown:
+                on_det_cd, det_fail_cnt = self._check_segment_deterministic_cooldown(canonical_seg)
+                if on_det_cd:
+                    det_msg = (
+                        f"Deterministic R&D cooldown active for {canonical_seg}: "
+                        f"{det_fail_cnt} deterministic attempts already failed within the last 2 hours (7200s)."
+                    )
+                    rec_det = SynthesizedModelRecord(
+                        model_id=model_id,
+                        segment_key=canonical_seg,
+                        class_name="DeterministicCooldownDeferred",
+                        source_code="",
+                        generator_provider="deterministic_cooldown_gate",
+                        rationale=det_msg,
+                        syntax_valid=False,
+                        safety_valid=False,
+                        validation_passed=False,
+                        validation_errors=[det_msg],
+                        failure_reason=det_msg,
+                    )
+                    self._append_log(rec_det)
+                    return rec_det
                 log.info(
                     "[QUOTA-GUARD] Segment %s on LLM cooldown (%d recent LLM failures); using zero-token algorithmic engine",
                     canonical_seg,
@@ -2265,6 +2385,28 @@ class {cls_3}(BaseCandidateModel):
                         provider = "agy" if str(claude_res[2]).startswith("Antigravity") else "claude"
                         source_code, class_name, rationale = claude_res
                     else:
+                        if not force_archetype:
+                            on_det_cd, det_fail_cnt = self._check_segment_deterministic_cooldown(canonical_seg)
+                            if on_det_cd:
+                                det_msg = (
+                                    f"Deterministic R&D cooldown active for {canonical_seg}: "
+                                    f"{det_fail_cnt} deterministic attempts already failed within the last 2 hours (7200s)."
+                                )
+                                rec_det = SynthesizedModelRecord(
+                                    model_id=model_id,
+                                    segment_key=canonical_seg,
+                                    class_name="DeterministicCooldownDeferred",
+                                    source_code="",
+                                    generator_provider="deterministic_cooldown_gate",
+                                    rationale=det_msg,
+                                    syntax_valid=False,
+                                    safety_valid=False,
+                                    validation_passed=False,
+                                    validation_errors=[det_msg],
+                                    failure_reason=det_msg,
+                                )
+                                self._append_log(rec_det)
+                                return rec_det
                         provider = "algorithmic_codex_engine"
                         source_code, class_name, rationale = self._generate_algorithmic_archetype(
                             league, scope, family, model_id, archetype_hint=force_archetype, autopsy=autopsy
@@ -2444,7 +2586,7 @@ class {cls_3}(BaseCandidateModel):
             oos_wagers = wagers[max(5, len(wagers) - 10):]
 
         primary_metrics = self._evaluate_candidate_hypothesis_on_oos(
-            canonical_seg, model_instance, ctx, oos_wagers, family
+            canonical_seg, model_instance, ctx, oos_wagers, family, total_wagers=len(wagers)
         )
         best_choice = {
             'source_code': source_code,
@@ -2475,7 +2617,7 @@ class {cls_3}(BaseCandidateModel):
                     if not e_val_ok:
                         continue
                     e_metrics = self._evaluate_candidate_hypothesis_on_oos(
-                        canonical_seg, e_inst, ctx, oos_wagers, family
+                        canonical_seg, e_inst, ctx, oos_wagers, family, total_wagers=len(wagers)
                     )
                     cur_best_m = best_choice['metrics']
                     is_better = (

@@ -12,10 +12,12 @@ from .context import SportContext,PitchingContext
 from .models import feature_history
 from .io_utils import atomic_json
 from .feed_health import market_feed_health
-from .governance import KnowledgeAgent,EvidenceGuard,LearningAgent,coverage_summary
-from .contracts import contract_value,settlement_scores,split_market,SEGMENT_SCOPES,PERIOD_SCOPES
+from .governance import KnowledgeAgent,EvidenceGuard,LearningAgent,coverage_summary,CARD_IDS
+from .contracts import contract_value,settlement_scores,split_market,SEGMENT_SCOPES,PERIOD_SCOPES,_enable_extended_game_leagues
 from .verbose_logger import setup_verbose_logging
 setup_verbose_logging()
+_enable_extended_game_leagues()
+CARD_IDS.update({'LALIGA': 'K13', 'BUNDESLIGA': 'K13', 'SERIEA': 'K13'})
 
 log=logging.getLogger(__name__)
 class Engine:
@@ -38,6 +40,23 @@ class Engine:
                     if league in previous:self.models[league]=previous[league]
             elif (DATA/'models'/(league+'.json')).exists():
                 self.model_load_errors[league]='Deployed model artifact is missing; approved report remains available.'
+        for ext_league in ('LALIGA', 'BUNDESLIGA', 'SERIEA', 'CHALLENGER'):
+            p_ext = DATA/'models'/(ext_league+'.joblib')
+            if p_ext.exists():
+                try:
+                    m_ext = joblib.load(p_ext)
+                    if hasattr(m_ext, 'report') and isinstance(m_ext.report, dict):
+                        from copy import deepcopy
+                        m_ext._sealed_report = deepcopy(m_ext.report)
+                    self.models[ext_league] = m_ext
+                    continue
+                except Exception as exc:
+                    self.model_load_errors[ext_league]=f'{type(exc).__name__}: {exc}'[:500]
+            try:
+                from .models import build_league_model
+                self.models[ext_league] = build_league_model(ext_league, games=self.games or None)
+            except Exception as exc:
+                self.model_load_errors[ext_league]=f'{type(exc).__name__}: {exc}'[:500]
         self.segment_models={};self.segment_errors={}
         for scope in SEGMENT_SCOPES:
             path=DATA/'segment_models'/f'MLB-{scope}.joblib'
@@ -184,24 +203,32 @@ class Engine:
                 if inc_db.exists():
                     games_by_id = {game.id: game for game in self.games}
                     with sqlite3.connect(f"file:{inc_db}?mode=ro", uri=True) as inc_conn:
-                        for r_fix, r_lg in inc_conn.execute("SELECT DISTINCT fixture_id, league FROM incubated_wagers WHERE status = 'open'").fetchall():
-                            if r_lg in LEAGUE_PATHS and r_fix in games_by_id and r_fix not in existing_finals and r_fix not in already_open_gids:
-                                g_match = games_by_id[r_fix]
-                                try:
-                                    if parse_time(g_match.start) < now:
-                                        decisions.append({
-                                            'status': 'open',
-                                            'payload': {
-                                                'game_id': r_fix,
-                                                'league': r_lg,
-                                                'home': g_match.home,
-                                                'away': g_match.away,
-                                                'start': g_match.start,
-                                            }
-                                        })
-                                        already_open_gids.add(r_fix)
-                                except Exception:
-                                    pass
+                        for r_fix, r_lg, r_scoped in inc_conn.execute(
+                            "SELECT DISTINCT COALESCE(NULLIF(game_id, ''), fixture_id), league, MAX(CASE WHEN scope != 'full_game' THEN 1 ELSE 0 END) "
+                            "FROM incubated_wagers WHERE status = 'open' GROUP BY 1, 2"
+                        ).fetchall():
+                            if not r_fix or r_lg not in LEAGUE_PATHS or r_fix not in games_by_id or r_fix in already_open_gids:
+                                continue
+                            g_match = games_by_id[r_fix]
+                            missing_seg = bool(r_scoped) and not bool((getattr(g_match, 'context', None) or {}).get('segment_scores'))
+                            if r_fix in existing_finals and not missing_seg:
+                                continue
+                            try:
+                                if parse_time(g_match.start) < now:
+                                    decisions.append({
+                                        'status': 'open',
+                                        'payload': {
+                                            'game_id': r_fix,
+                                            'league': r_lg,
+                                            'home': g_match.home,
+                                            'away': g_match.away,
+                                            'start': g_match.start,
+                                            'requires_scoped_scores': True,
+                                        }
+                                    })
+                                    already_open_gids.add(r_fix)
+                            except Exception:
+                                pass
             except Exception as e_inc:
                 log.debug("Shadow incubator game recovery scan non-fatal: %s", e_inc)
             # Also recover any scheduled game in LEAGUE_PATHS that started > 3 hours ago (if not already tracked)
@@ -219,6 +246,7 @@ class Engine:
                                     'home': g.home,
                                     'away': g.away,
                                     'start': g.start,
+                                    'requires_scoped_scores': True,
                                 }
                             })
                             already_open_gids.add(g.id)
@@ -363,7 +391,11 @@ class Engine:
             # The separate learning worker owns training and promotion. Market
             # publication keeps using complete, atomically replaced champions.
             self.status['missing_models']=[x for x in LEAGUES if x not in self.models]
-            for league,model in self.models.items():model.state=feature_history(self.games,league)[1]
+            for league,model in self.models.items():
+                if type(model).__name__ == 'TennisLeagueModel' and hasattr(model, 'fit'):
+                    model.fit(self.games)
+                else:
+                    model.state=feature_history(self.games,league)[1]
             self.status['stage']='Generating game projections'
             settings=self.store.settings()
             from .outcome_sizing_runtime import outcome_policy
@@ -480,7 +512,7 @@ class Engine:
             # current decimal odds returned by Stake. Polymarket remains a
             # separate benchmark source and is never used to invent a Stake
             # line or Over/Under option.
-            platform=StakeSportsbook(segment_markets={key:m.report['validated_markets'] for key,m in self.segment_models.items()},full_markets={l:m.report.get('validated_markets',[]) for l,m in self.models.items()});markets,events,issues=platform.discover(upcoming,horizon=horizons);quotes,qissues=platform.quotes(markets)
+            platform=StakeSportsbook(segment_markets={key:m.report['validated_markets'] for key,m in self.segment_models.items()},full_markets={l:m.report.get('validated_markets',[]) for l,m in self.models.items() if l not in ('LALIGA','BUNDESLIGA','SERIEA','CHALLENGER')});markets,events,issues=platform.discover(upcoming,horizon=horizons);quotes,qissues=platform.quotes(markets)
             from .autonomous_healing import heal_engine_issues, get_healing_statistics
             markets,events,issues,qissues=heal_engine_issues(platform,upcoming,markets,events,issues,qissues)
             market_anchors={}

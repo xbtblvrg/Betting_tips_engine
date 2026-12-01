@@ -27,7 +27,11 @@ LEAGUE_PATHS = {
     'MLS': 'soccer/usa.1',
     'EPL': 'soccer/eng.1',
     'UCL': 'soccer/uefa.champions',
+    'LALIGA': 'soccer/esp.1',
+    'BUNDESLIGA': 'soccer/ger.1',
+    'SERIEA': 'soccer/ita.1',
 }
+SOCCER_RESULT_LEAGUES = ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA')
 MAX_BODY_BYTES = 4 * 1024 * 1024
 
 
@@ -124,7 +128,7 @@ def parse_summary(raw, meta, tip, now=None, *, scheduled_start=None):
             raise ValueError('invalid_result_source_time')
         status = competition['status']['type']
         allowed_statuses = ('STATUS_FINAL', 'STATUS_FINAL_OVERTIME')
-        if tip.get('league') in ('MLS', 'EPL', 'UCL'):
+        if tip.get('league') in SOCCER_RESULT_LEAGUES:
             allowed_statuses = allowed_statuses + ('STATUS_FULL_TIME', 'STATUS_FINAL_PENALTIES', 'STATUS_FINAL_PEN', 'STATUS_FINAL_AET')
         if status.get('completed') is not True or status.get('state') != 'post' or status.get('name') not in allowed_statuses:
             raise ValueError('official_game_not_final')
@@ -158,10 +162,10 @@ def parse_summary(raw, meta, tip, now=None, *, scheduled_start=None):
             scores[side] = _integer(row['score'])
         if ids['home'] == ids['away']:
             raise ValueError('result_same_team_identity')
-        if scores['home'] == scores['away'] and tip.get('league') not in ('MLS', 'EPL', 'UCL'):
+        if scores['home'] == scores['away'] and tip.get('league') not in SOCCER_RESULT_LEAGUES:
             raise ValueError('final_winner_missing')
         is_soccer_shootout = (
-            tip.get('league') in ('MLS', 'EPL', 'UCL')
+            tip.get('league') in SOCCER_RESULT_LEAGUES
             and status.get('name') in ('STATUS_FINAL_PEN', 'STATUS_FINAL_PENALTIES')
             and scores['home'] == scores['away']
         )
@@ -171,7 +175,7 @@ def parse_summary(raw, meta, tip, now=None, *, scheduled_start=None):
                 if teams[side].get('winner') is not expected:
                     raise ValueError('result_winner_score_conflict')
         season = _integer(header['season']['year'])
-        valid_season_type = True if tip.get('league') in ('MLS', 'EPL', 'UCL') else header['season'].get('type') in (1, 2, 3)
+        valid_season_type = True if tip.get('league') in SOCCER_RESULT_LEAGUES else header['season'].get('type') in (1, 2, 3)
         if not start.year - 1 <= season <= start.year + 1 or not valid_season_type:
             raise ValueError('unsupported_result_season')
     except (KeyError, TypeError, AttributeError, IndexError, UnicodeDecodeError) as exc:
@@ -198,7 +202,7 @@ def parse_summary(raw, meta, tip, now=None, *, scheduled_start=None):
         if scope != 'full_game':
             requires_scoped = True
 
-    if tip.get('league') in ('MLS', 'EPL', 'UCL'):
+    if tip.get('league') in SOCCER_RESULT_LEAGUES:
         st_name = str(header.get('season', {}).get('name', '')).lower()
         game_type = 'playoff' if 'playoff' in st_name or 'cup' in st_name else 'regular'
         try:

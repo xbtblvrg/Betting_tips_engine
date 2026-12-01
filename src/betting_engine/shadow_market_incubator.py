@@ -742,7 +742,7 @@ class ShadowMarketIncubator:
         # Family 1 & 5: Asian Lines, American & Multi-Sport Derivatives
         if contract.family in ('asian_lines', 'american_derivatives'):
             # Check if soccer model is available
-            if league in ('MLS', 'EPL', 'UCL') and contract.family == 'asian_lines' and forecast is not None and getattr(forecast, 'soccer_model', None) is not None:
+            if league in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA') and contract.family == 'asian_lines' and forecast is not None and getattr(forecast, 'soccer_model', None) is not None:
                 sm = forecast.soccer_model
                 if contract.sub_family == 'asian_handicap':
                     eff_line = line if line is not None else 0.0
@@ -821,7 +821,7 @@ class ShadowMarketIncubator:
                         s_text = (contract.side or contract.selection or '').lower()
                         is_home = (game.home and game.home.lower() in s_text) or 'home' in s_text or '1' in s_text
                         is_away = (game.away and game.away.lower() in s_text) or 'away' in s_text or '2' in s_text
-                        if league in ('MLS', 'EPL', 'UCL') and forecast is not None and getattr(forecast, 'soccer_model', None) is not None:
+                        if league in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA') and forecast is not None and getattr(forecast, 'soccer_model', None) is not None:
                             sm = forecast.soccer_model
                             m, _, _ = sm.predict_score_matrix(game.home, game.away)
                             m_band = re.search(r'(\d+)\s*[-–]\s*(\d+)', s_text)
@@ -861,13 +861,13 @@ class ShadowMarketIncubator:
                             return float(max(0.01, min(0.99, p))), 0.0
                     elif contract.sub_family == 'highest_scoring_period':
                         s_text = (contract.side or contract.selection or '').lower()
-                        if league in ('MLS', 'EPL', 'UCL'):
+                        if league in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA'):
                             p = 0.52 if ('2nd' in s_text or 'second' in s_text) else (0.30 if ('1st' in s_text or 'first' in s_text) else 0.18)
                         else:
                             p = 0.51 if ('2nd' in s_text or 'second' in s_text) else (0.45 if ('1st' in s_text or 'first' in s_text) else 0.04)
                         return float(p), 0.0
                     elif contract.sub_family == 'odd_even':
-                        if league in ('MLS', 'EPL', 'UCL') and forecast is not None and getattr(forecast, 'soccer_model', None) is not None:
+                        if league in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA') and forecast is not None and getattr(forecast, 'soccer_model', None) is not None:
                             sm = forecast.soccer_model
                             m, _, _ = sm.predict_score_matrix(game.home, game.away)
                             p_odd = sum(m[x, y] for x in range(7) for y in range(7) if (x + y) % 2 == 1)
@@ -954,7 +954,7 @@ class ShadowMarketIncubator:
 
         # Family 3: Bivariate Score Derivatives
         elif contract.family == 'bivariate_derivatives':
-            if league in ('MLS', 'EPL', 'UCL') and forecast is not None and getattr(forecast, 'soccer_model', None) is not None:
+            if league in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA') and forecast is not None and getattr(forecast, 'soccer_model', None) is not None:
                 sm = forecast.soccer_model
                 if contract.sub_family == 'both_teams_score':
                     btts = sm.predict_btts(game.home, game.away)
@@ -1082,6 +1082,27 @@ class ShadowMarketIncubator:
             f"{lg}|{sc}|{fam}:{sub}"
         ]
 
+        # Canonical cross-taxonomy base-family aliases so container contracts
+        # (e.g. asian_lines:asian_total, american_derivatives:spreads, bivariate_derivatives:both_teams_score)
+        # resolve Tier 2 demoted_markets candidate models registered under canonical base families!
+        canon_bases: List[str] = []
+        if sub in ('asian_total', 'asian_totals', 'alternative_total', 'total', 'totals', 'set_totals', 'total_games'):
+            canon_bases.append('totals')
+        elif sub in ('asian_handicap', 'alternative_spread', 'handicap', 'game_handicap', 'spreads'):
+            canon_bases.append('spreads')
+        elif sub in ('both_teams_score', 'both_teams_to_score', 'btts', 'both_score'):
+            canon_bases.append('both_score')
+        elif sub in ('1x2', 'three_way'):
+            canon_bases.append('three_way')
+        elif sub in ('winner', 'match_winner', 'draw_no_bet', 'head_to_head', 'moneyline', 'set_winner'):
+            canon_bases.append('moneyline')
+        for cb in canon_bases:
+            candidate_keys.append(f"{lg}|{sc}|{cb}")
+            if sc == 'full_game':
+                candidate_keys.append(f"{lg}|regulation|{cb}")
+            elif sc == 'regulation':
+                candidate_keys.append(f"{lg}|full_game|{cb}")
+
         # 1. Regulation <-> Full Game equivalence (e.g. NHL 60-min 3-way, NFL regulation)
         if sc == 'full_game':
             candidate_keys.extend([
@@ -1181,73 +1202,59 @@ class ShadowMarketIncubator:
 
             for contract in all_contracts:
                 odds = contract.odds
-                if odds <= 1.05 or odds >= 15.0:
+                if not isinstance(odds, (int, float)) or not math.isfinite(odds) or odds <= 1.05 or odds > 500.0:
                     continue
 
-                probs = self.price_contract(contract, game, forecast, segment_forecasts, models)
-                if probs is None:
-                    continue
-
-                p_win, p_push = probs
-                p_win = max(0.01, min(0.99, float(p_win)))
-                p_push = max(0.0, min(0.5, float(p_push)))
-                if p_win <= 0.01 or p_win >= 0.99:
-                    continue
-                # Calculate expected value (EV)
-                # Nominal payoff: if win -> odds - 1; if push -> 0; if loss -> -1
-                ev = (p_win * odds) + (p_push * 1.0) - 1.0
                 market_prob = 1.0 / odds
-
-                # Dynamic EV Hurdle: require at least +3.5% edge
-                dynamic_ev_hurdle = 0.035
-                if ev < dynamic_ev_hurdle:
-                    continue
-
-                # Unique shadow wager ID (without odds to prevent duplicate wagers on minor odds changes)
                 key = f"base:{game.id}:{contract.scope}:{contract.family}:{contract.sub_family}:{contract.selection}:{contract.line}"
-                wager_id = hashlib.sha256(key.encode()).hexdigest()[:24]
-
-                # Dynamic sample power requirement
-                # N_min = max(20, ceil(20 * sqrt(max(0.1, odds - 1.0))))
                 sample_req = max(20, int(math.ceil(20.0 * math.sqrt(max(0.1, odds - 1.0)))))
-
                 meta_json = json.dumps({
                     'raw_market_name': contract.raw_market_name,
                     'specifiers': contract.specifiers,
                     'metadata': contract.metadata
                 })
 
-                try:
-                    cur.execute("""
-                        INSERT OR IGNORE INTO incubated_wagers (
-                            id, fixture_id, game_id, league, scope, family, sub_family,
-                            raw_market_name, selection, side, line, odds, model_prob, push_prob,
-                            market_prob, ev, dynamic_sample_power_req, captured_at, status, metadata
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
-                    """, (
-                        wager_id, contract.fixture_id, game.id, league, contract.scope,
-                        contract.family, contract.sub_family, contract.raw_market_name,
-                        contract.selection or '', contract.side or 'home', contract.line, odds, p_win, p_push,
-                        market_prob, ev, sample_req, now_iso, meta_json
-                    ))
-                    if cur.rowcount > 0:
-                        new_wagers.append({
-                            'id': wager_id,
-                            'league': league,
-                            'scope': contract.scope,
-                            'family': contract.family,
-                            'sub_family': contract.sub_family,
-                            'selection': contract.selection,
-                            'line': contract.line,
-                            'odds': odds,
-                            'model_prob': round(p_win, 4),
-                            'ev': round(ev, 4),
-                            'sample_req': sample_req
-                        })
-                except Exception:
-                    pass
+                probs = self.price_contract(contract, game, forecast, segment_forecasts, models)
+                if probs is not None:
+                    p_win, p_push = probs
+                    p_win = max(0.01, min(0.99, float(p_win)))
+                    p_push = max(0.0, min(0.5, float(p_push)))
+                    if 0.01 < p_win < 0.99:
+                        ev = (p_win * odds) + (p_push * 1.0) - 1.0
+                        dynamic_ev_hurdle = 0.035
+                        if ev >= dynamic_ev_hurdle:
+                            wager_id = hashlib.sha256(key.encode()).hexdigest()[:24]
+                            try:
+                                cur.execute("""
+                                    INSERT OR IGNORE INTO incubated_wagers (
+                                        id, fixture_id, game_id, league, scope, family, sub_family,
+                                        raw_market_name, selection, side, line, odds, model_prob, push_prob,
+                                        market_prob, ev, dynamic_sample_power_req, captured_at, status, metadata
+                                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)
+                                """, (
+                                    wager_id, contract.fixture_id, game.id, league, contract.scope,
+                                    contract.family, contract.sub_family, contract.raw_market_name,
+                                    contract.selection or '', contract.side or 'home', contract.line, odds, p_win, p_push,
+                                    market_prob, ev, sample_req, now_iso, meta_json
+                                ))
+                                if cur.rowcount > 0:
+                                    new_wagers.append({
+                                        'id': wager_id,
+                                        'league': league,
+                                        'scope': contract.scope,
+                                        'family': contract.family,
+                                        'sub_family': contract.sub_family,
+                                        'selection': contract.selection,
+                                        'line': contract.line,
+                                        'odds': odds,
+                                        'model_prob': round(p_win, 4),
+                                        'ev': round(ev, 4),
+                                        'sample_req': sample_req
+                                    })
+                            except Exception:
+                                pass
 
-                # Multi-Model Tournament Candidate Concurrent Paper-Trading
+                # Multi-Model Tournament Candidate Concurrent Paper-Trading (decoupled from baseline EV/availability)
                 try:
                     candidates = self._resolve_tournament_candidates(
                         league=league,
@@ -1327,7 +1334,7 @@ class ShadowMarketIncubator:
                             ctx,
                             side=contract.side
                         )
-                        if cand_ev > 0.0:
+                        if odds >= 1.40 and cand_ev >= 0.035:
                             c_key = f"{key}:{cand.model_id}"
                             c_wager_id = hashlib.sha256(c_key.encode()).hexdigest()[:24]
                             cur.execute("""
@@ -1343,6 +1350,21 @@ class ShadowMarketIncubator:
                                 contract.selection or '', contract.side or 'home', contract.line, odds, cand_prob, 0.0,
                                 market_prob, cand_ev, sample_req, now_iso, meta_json, cand.model_id, cand.version
                             ))
+                            if cur.rowcount > 0:
+                                new_wagers.append({
+                                    'id': c_wager_id,
+                                    'league': league,
+                                    'scope': contract.scope,
+                                    'family': contract.family,
+                                    'sub_family': contract.sub_family,
+                                    'selection': contract.selection,
+                                    'line': contract.line,
+                                    'odds': odds,
+                                    'model_prob': round(cand_prob, 4),
+                                    'ev': round(cand_ev, 4),
+                                    'sample_req': sample_req,
+                                    'model_id': cand.model_id,
+                                })
                 except Exception:
                     pass
 
@@ -1579,6 +1601,164 @@ class ShadowMarketIncubator:
     # 2. SETTLEMENT & REALIZED PERFORMANCE
     # -------------------------------------------------------------------------
 
+    def _passive_wal_checkpoint(self, min_wal_bytes: int = 16 * 1024 * 1024) -> None:
+        """Performs a non-destructive PASSIVE WAL checkpoint when the WAL file exceeds threshold."""
+        try:
+            wal_path = Path(str(self.db_path) + "-wal")
+            if wal_path.is_file() and wal_path.stat().st_size >= min_wal_bytes:
+                conn = self._get_connection()
+                try:
+                    conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                finally:
+                    conn.close()
+        except Exception:
+            pass
+
+    def _backfill_espn_linescores(self, game_id: str, league: str, home_score: float, away_score: float, context_dict: Dict[str, Any]) -> Dict[str, Any]:
+        """Backfills verified segment_scores on a final ESPN game from archived summary JSON or ESPN public summary API."""
+        seg_scores = dict(context_dict.get('segment_scores') or {})
+        if seg_scores:
+            return seg_scores
+        cache = getattr(self, '_espn_linescore_cache', None)
+        if cache is None:
+            cache = {}
+            self._espn_linescore_cache = cache
+        if game_id in cache:
+            if cache[game_id]:
+                context_dict['segment_scores'] = dict(cache[game_id])
+            return cache[game_id]
+
+        from .espn_results import LEAGUE_PATHS, SOCCER_RESULT_LEAGUES
+        if league not in LEAGUE_PATHS or ':' not in str(game_id):
+            cache[game_id] = {}
+            return {}
+        ev_id = str(game_id).split(':', 1)[1]
+        if not ev_id.isdigit():
+            cache[game_id] = {}
+            return {}
+
+        body = None
+        src_url = f"https://site.api.espn.com/apis/site/v2/sports/{LEAGUE_PATHS[league]}/summary?event={ev_id}"
+        off = context_dict.get('official_result') if isinstance(context_dict.get('official_result'), dict) else {}
+        arch_rel = off.get('archive')
+        if arch_rel:
+            arch_p = self.data_dir / arch_rel
+            if arch_p.is_file():
+                try:
+                    body = json.loads(arch_p.read_text(encoding='utf-8'))
+                except Exception:
+                    body = None
+        if body is None and "PYTEST_CURRENT_TEST" not in os.environ:
+            net_cnt = getattr(self, '_espn_linescore_net_fetches', 0)
+            if net_cnt < 10:
+                self._espn_linescore_net_fetches = net_cnt + 1
+                try:
+                    import urllib.request
+                    req = urllib.request.Request(src_url, headers={'User-Agent': 'BettingResearch/0.2'})
+                    with urllib.request.urlopen(req, timeout=3.0) as resp:
+                        body = json.loads(resp.read().decode('utf-8'))
+                except Exception:
+                    body = None
+
+        parsed_seg: Dict[str, Any] = {}
+        if isinstance(body, dict):
+            try:
+                comps = ((body.get('header') or {}).get('competitions') or [])
+                if len(comps) == 1:
+                    comp = comps[0]
+                    st_type = ((comp.get('status') or {}).get('type') or {})
+                    if st_type.get('completed') is True and st_type.get('state') == 'post':
+                        raw_teams = {r.get('homeAway'): r for r in (comp.get('competitors') or []) if r.get('homeAway') in ('home', 'away')}
+                        if len(raw_teams) == 2:
+                            h_ls = raw_teams['home'].get('linescores') or []
+                            a_ls = raw_teams['away'].get('linescores') or []
+                            now_s = off.get('fetched_at') or utcnow().isoformat()
+                            sha_s = off.get('sha256') or ''
+                            if league in ('NBA', 'WNBA', 'NFL') and len(h_ls) >= 4 and len(a_ls) >= 4:
+                                q_h = [int(x.get('displayValue', x.get('value', 0))) for x in h_ls[:4]]
+                                q_a = [int(x.get('displayValue', x.get('value', 0))) for x in a_ls[:4]]
+                                ot_h = sum(int(x.get('displayValue', x.get('value', 0))) for x in h_ls[4:])
+                                ot_a = sum(int(x.get('displayValue', x.get('value', 0))) for x in a_ls[4:])
+                                if sum(q_h) + ot_h == int(home_score) and sum(q_a) + ot_a == int(away_score):
+                                    parsed_seg = {
+                                        'quarter_1': {'home': q_h[0], 'away': q_a[0], 'complete': True, 'source': src_url, 'fetched_at': now_s, 'source_sha256': sha_s},
+                                        'quarter_2': {'home': q_h[1], 'away': q_a[1], 'complete': True, 'source': src_url, 'fetched_at': now_s, 'source_sha256': sha_s},
+                                        'quarter_3': {'home': q_h[2], 'away': q_a[2], 'complete': True, 'source': src_url, 'fetched_at': now_s, 'source_sha256': sha_s},
+                                        'quarter_4': {'home': q_h[3], 'away': q_a[3], 'complete': True, 'source': src_url, 'fetched_at': now_s, 'source_sha256': sha_s},
+                                        'half_1': {'home': q_h[0] + q_h[1], 'away': q_a[0] + q_a[1], 'complete': True, 'source': src_url, 'fetched_at': now_s, 'source_sha256': sha_s},
+                                        'half_2': {'home': q_h[2] + q_h[3], 'away': q_a[2] + q_a[3], 'complete': True, 'source': src_url, 'fetched_at': now_s, 'source_sha256': sha_s},
+                                        'regulation': {'home': sum(q_h), 'away': sum(q_a), 'complete': True, 'source': src_url, 'fetched_at': now_s, 'source_sha256': sha_s},
+                                    }
+                            elif (league in ('NCAAM', 'NCAAW') or league in SOCCER_RESULT_LEAGUES) and len(h_ls) >= 2 and len(a_ls) >= 2:
+                                h1 = int(h_ls[0].get('displayValue', h_ls[0].get('value', 0)))
+                                a1 = int(a_ls[0].get('displayValue', a_ls[0].get('value', 0)))
+                                h2 = int(h_ls[1].get('displayValue', h_ls[1].get('value', 0)))
+                                a2 = int(a_ls[1].get('displayValue', a_ls[1].get('value', 0)))
+                                parsed_seg = {
+                                    'half_1': {'home': h1, 'away': a1, 'complete': True, 'source': src_url, 'fetched_at': now_s, 'source_sha256': sha_s},
+                                    'half_2': {'home': h2, 'away': a2, 'complete': True, 'source': src_url, 'fetched_at': now_s, 'source_sha256': sha_s},
+                                    'regulation': {'home': h1 + h2, 'away': a1 + a2, 'complete': True, 'source': src_url, 'fetched_at': now_s, 'source_sha256': sha_s},
+                                }
+            except Exception:
+                parsed_seg = {}
+
+        cache[game_id] = parsed_seg
+        if parsed_seg:
+            context_dict['segment_scores'] = dict(parsed_seg)
+        return parsed_seg
+
+    def _resolve_scoped_settlement_scores(
+        self,
+        game_id: str,
+        league: str,
+        scope: str,
+        home_score: float,
+        away_score: float,
+        context_dict: Dict[str, Any],
+        period_scores_cache: Optional[Dict[str, Any]],
+    ) -> Optional[Tuple[float, float]]:
+        """Resolves scoped settlement scores including deterministic half_2_ot / quarter_4_ot derivation and ESPN backfill."""
+        seg_map = dict(context_dict.get('segment_scores') or {})
+        p_game = (period_scores_cache or {}).get(game_id)
+        if p_game and isinstance(p_game.get('scores'), dict):
+            for k_sc, v_sc in p_game['scores'].items():
+                seg_map.setdefault(k_sc, v_sc)
+
+        if not seg_map:
+            backfilled = self._backfill_espn_linescores(game_id, league, home_score, away_score, context_dict)
+            if backfilled:
+                seg_map.update(backfilled)
+
+        seg_row = seg_map.get(scope)
+        if isinstance(seg_row, dict) and seg_row.get('home') is not None and seg_row.get('away') is not None:
+            return float(seg_row['home']), float(seg_row['away'])
+
+        # Deterministic basketball/football overtime-inclusive second-half & 4th-quarter derivation
+        if scope == 'half_2_ot' and math.isfinite(home_score) and math.isfinite(away_score):
+            h1 = seg_map.get('half_1')
+            if isinstance(h1, dict) and h1.get('home') is not None and h1.get('away') is not None:
+                h2_h = float(home_score) - float(h1['home'])
+                h2_a = float(away_score) - float(h1['away'])
+                if h2_h >= 0.0 and h2_a >= 0.0:
+                    return h2_h, h2_a
+        elif scope == 'quarter_4_ot' and math.isfinite(home_score) and math.isfinite(away_score):
+            q1, q2, q3 = seg_map.get('quarter_1'), seg_map.get('quarter_2'), seg_map.get('quarter_3')
+            if all(isinstance(q, dict) and q.get('home') is not None and q.get('away') is not None for q in (q1, q2, q3)):
+                q4_h = float(home_score) - (float(q1['home']) + float(q2['home']) + float(q3['home']))
+                q4_a = float(away_score) - (float(q1['away']) + float(q2['away']) + float(q3['away']))
+                if q4_h >= 0.0 and q4_a >= 0.0:
+                    return q4_h, q4_a
+
+        if league in ('ATP', 'WTA', 'CHALLENGER') and scope.startswith('period_'):
+            try:
+                set_idx = int(scope.split('_', 1)[1]) - 1
+                set_scores = context_dict.get('set_scores') or []
+                if 0 <= set_idx < len(set_scores):
+                    return float(set_scores[set_idx][0]), float(set_scores[set_idx][1])
+            except Exception:
+                return None
+        return None
+
     def settle_incubated_wagers(self, games: List[Game], as_of: Optional[str] = None) -> int:
         """Settles open shadow wagers for completed games, computing realized PnL and Brier scores."""
         now_iso = as_of or utcnow().isoformat()
@@ -1625,31 +1805,20 @@ class ShadowMarketIncubator:
             if scope == 'full_game':
                 h_s, a_s = home_score, away_score
             else:
-                seg_row = game.context.get('segment_scores', {}).get(scope)
-                if not seg_row or seg_row.get('home') is None or seg_row.get('away') is None:
-                    if period_scores_cache is None:
-                        try:
-                            from .period_data import read_scores
-                            period_scores_cache = read_scores(self.data_dir)
-                        except Exception:
-                            period_scores_cache = {}
-                    p_game = period_scores_cache.get(g_id)
-                    if p_game and 'scores' in p_game and scope in p_game['scores']:
-                        seg_row = p_game['scores'][scope]
-                if seg_row and seg_row.get('home') is not None and seg_row.get('away') is not None:
-                    h_s, a_s = float(seg_row['home']), float(seg_row['away'])
-                elif league in ('ATP', 'WTA', 'CHALLENGER') and scope.startswith('period_'):
+                if period_scores_cache is None:
                     try:
-                        set_idx = int(scope.split('_', 1)[1]) - 1
-                        set_scores = game.context.get('set_scores') or []
-                        if 0 <= set_idx < len(set_scores):
-                            h_s, a_s = float(set_scores[set_idx][0]), float(set_scores[set_idx][1])
-                        else:
-                            continue
+                        from .period_data import read_scores
+                        period_scores_cache = read_scores(self.data_dir)
                     except Exception:
-                        continue
-                else:
+                        period_scores_cache = {}
+                if not isinstance(getattr(game, 'context', None), dict):
+                    game.context = {}
+                resolved_sc = self._resolve_scoped_settlement_scores(
+                    g_id, league, scope, home_score, away_score, game.context, period_scores_cache
+                )
+                if resolved_sc is None:
                     continue
+                h_s, a_s = resolved_sc
 
             outcome_res = None
             pnl = 0.0
@@ -1902,6 +2071,7 @@ class ShadowMarketIncubator:
                 pass
             finally:
                 conn_u.close()
+            self._passive_wal_checkpoint()
         return settled_count
 
     def reconcile_aged_and_completed_wagers(
@@ -2076,39 +2246,18 @@ class ShadowMarketIncubator:
                     h_s, a_s = home_score, away_score
                 else:
                     ctx = g_info.get('context') or {}
-                    seg_row = ctx.get('segment_scores', {}).get(scope)
-                    if not seg_row or seg_row.get('home') is None or seg_row.get('away') is None:
-                        if period_scores_cache is None:
-                            try:
-                                from .period_data import read_scores
-                                period_scores_cache = read_scores(self.data_dir)
-                            except Exception:
-                                period_scores_cache = {}
-                        p_game = period_scores_cache.get(gid)
-                        if p_game and 'scores' in p_game and scope in p_game['scores']:
-                            seg_row = p_game['scores'][scope]
-                    if seg_row and seg_row.get('home') is not None and seg_row.get('away') is not None:
-                        h_s, a_s = float(seg_row['home']), float(seg_row['away'])
-                    elif league in ('ATP', 'WTA', 'CHALLENGER') and scope.startswith('period_'):
+                    g_info['context'] = ctx
+                    if period_scores_cache is None:
                         try:
-                            set_idx = int(scope.split('_', 1)[1]) - 1
-                            set_scores = ctx.get('set_scores') or []
-                            if 0 <= set_idx < len(set_scores):
-                                h_s, a_s = float(set_scores[set_idx][0]), float(set_scores[set_idx][1])
-                            else:
-                                if age_hours >= min_age_hours:
-                                    outcome_res = 'push'
-                                    pnl = 0.0
-                                else:
-                                    kept_open += 1
-                                    continue
+                            from .period_data import read_scores
+                            period_scores_cache = read_scores(self.data_dir)
                         except Exception:
-                            if age_hours >= min_age_hours:
-                                outcome_res = 'push'
-                                pnl = 0.0
-                            else:
-                                kept_open += 1
-                                continue
+                            period_scores_cache = {}
+                    resolved_sc = self._resolve_scoped_settlement_scores(
+                        gid, league, scope, home_score, away_score, ctx, period_scores_cache
+                    )
+                    if resolved_sc is not None:
+                        h_s, a_s = resolved_sc
                     else:
                         if age_hours >= min_age_hours:
                             outcome_res = 'push'
@@ -2496,9 +2645,16 @@ class ShadowMarketIncubator:
                         """, (league, scope, eff_sub, eff_sub, eff_fam, eff_sub, adm_at, adm_at))
                         raw_w_rows = cur_w.fetchall()
                         if mid:
-                            mid_rows = [w for w in raw_w_rows if w[8] and str(w[8]) == str(mid)]
-                            if mid_rows:
-                                raw_w_rows = mid_rows
+                            exact_mid_rows = [
+                                w for w in raw_w_rows
+                                if w[8] and str(w[8]) == str(mid) and (not adm_at or not w[10] or str(w[10]) >= str(adm_at))
+                            ]
+                            if exact_mid_rows:
+                                raw_w_rows = exact_mid_rows
+                            else:
+                                # Strict Tier 2 isolation: NEVER fall back to 'baseline' or evicted models' wagers!
+                                # Only untagged NULL model_id rows in synthetic unit-test schemas without DEFAULT 'baseline' are permitted.
+                                raw_w_rows = [w for w in raw_w_rows if w[8] is None]
                         w_rows, n_live = self._deduplicate_crucible_wagers(
                             raw_w_rows,
                             id_idx=9,
@@ -2514,18 +2670,32 @@ class ShadowMarketIncubator:
                         live_pnl = float(sum(live_pnls))
                         live_roi = (live_pnl / float(n_wagers_t2)) if n_wagers_t2 > 0 else 0.0
 
-                        # Check for open/pending wagers
-                        cur_w.execute("""
-                            SELECT count(*) FROM incubated_wagers
-                            WHERE status = 'open' AND league = ? AND scope = ?
-                              AND (
-                                  sub_family = ?
-                                  OR (
-                                      (sub_family IS NULL OR sub_family = '' OR sub_family = family)
-                                      AND (family = ? OR family = ? OR family LIKE '%' || ? || '%')
+                        # Check for open/pending wagers strictly bound to incubated_model_id when present
+                        if mid:
+                            cur_w.execute("""
+                                SELECT count(*) FROM incubated_wagers
+                                WHERE status = 'open' AND league = ? AND scope = ?
+                                  AND (model_id = ? OR model_id IS NULL)
+                                  AND (
+                                      sub_family = ?
+                                      OR (
+                                          (sub_family IS NULL OR sub_family = '' OR sub_family = family)
+                                          AND (family = ? OR family = ? OR family LIKE '%' || ? || '%')
+                                      )
                                   )
-                              )
-                        """, (league, scope, eff_sub, eff_sub, eff_fam, eff_sub))
+                            """, (league, scope, str(mid), eff_sub, eff_sub, eff_fam, eff_sub))
+                        else:
+                            cur_w.execute("""
+                                SELECT count(*) FROM incubated_wagers
+                                WHERE status = 'open' AND league = ? AND scope = ?
+                                  AND (
+                                      sub_family = ?
+                                      OR (
+                                          (sub_family IS NULL OR sub_family = '' OR sub_family = family)
+                                          AND (family = ? OR family = ? OR family LIKE '%' || ? || '%')
+                                      )
+                                  )
+                            """, (league, scope, eff_sub, eff_sub, eff_fam, eff_sub))
                         n_open = cur_w.fetchone()[0] or 0
 
                         # 2. Off-Season & Hiatus Protection
@@ -2657,7 +2827,7 @@ class ShadowMarketIncubator:
                                     family TEXT NOT NULL,
                                     generator_provider TEXT,
                                     class_name TEXT,
-                                    oos_roi REAL,
+                                    oos_simulated_roi REAL,
                                     oos_delta_brier REAL,
                                     oos_win_rate REAL,
                                     oos_max_drawdown REAL,
@@ -2668,12 +2838,12 @@ class ShadowMarketIncubator:
                             cur_w.executemany("""
                                 INSERT OR REPLACE INTO ai_synthesis_feedback_loop (
                                     id, model_id, segment_key, league, scope, family,
-                                    generator_provider, class_name, oos_roi, oos_delta_brier,
+                                    generator_provider, class_name, oos_simulated_roi, oos_delta_brier,
                                     oos_win_rate, oos_max_drawdown, crucible_passed, created_at
                                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                             """, evicted_feedback_entries)
                         except Exception as e_feed:
-                            log.debug("Could not record evicted model feedback loop: %s", e_feed)
+                            log.warning("Could not record evicted model feedback loop: %s", e_feed)
                 break
             except sqlite3.OperationalError as e_sql:
                 if "locked" in str(e_sql) and attempt < 4:
@@ -2813,7 +2983,7 @@ class ShadowMarketIncubator:
                        COUNT(DISTINCT CASE WHEN model_id IS NOT NULL AND model_id != '' AND model_id != 'baseline' THEN model_id END) AS n_models
                 FROM incubated_wagers
                 WHERE status = 'settled'
-                  AND league IN ('NBA', 'NFL', 'NHL', 'MLS', 'EPL', 'UCL', 'ATP', 'WTA', 'MLB', 'NCAAF', 'NCAAM', 'NCAAW', 'WNBA')
+                  AND league IN ('NBA', 'NFL', 'NHL', 'MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'ATP', 'WTA', 'CHALLENGER', 'MLB', 'NCAAF', 'NCAAM', 'NCAAW', 'WNBA')
                 GROUP BY league, scope, family, sub_family, cohort
                 HAVING count(*) >= 10
                    AND NOT (cohort = 'tournament_challenger' AND n_models > 1)
@@ -2825,9 +2995,9 @@ class ShadowMarketIncubator:
                            count(*), sum(pnl), avg(odds), avg(brier_model), avg(brier_market)
                     FROM incubated_wagers
                     WHERE status = 'settled'
-                      AND league IN ('NBA', 'NFL', 'NHL', 'MLS', 'EPL', 'UCL', 'ATP', 'WTA', 'MLB', 'NCAAF', 'NCAAM', 'NCAAW', 'WNBA')
+                      AND league IN ('NBA', 'NFL', 'NHL', 'MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'ATP', 'WTA', 'CHALLENGER', 'MLB', 'NCAAF', 'NCAAM', 'NCAAW', 'WNBA')
                       AND model_id IS NOT NULL AND model_id != '' AND model_id != 'baseline'
-                      AND lower(model_id) LIKE lower(league) || '_%'
+                      AND (lower(model_id) LIKE lower(league) || '_%' OR lower(model_id) LIKE '%_' || lower(league) || '_%')
                     GROUP BY league, scope, family, sub_family, model_id
                     HAVING count(*) >= 25 AND sum(pnl) > 0
                 """)
@@ -3601,7 +3771,7 @@ class ShadowMarketIncubator:
         graduated_records = []
 
         all_leagues = sorted(list(set(league_counts.keys()).union({r[0] for r in candidate_summaries if r[0]}).union([
-            'NBA', 'WTA', 'ATP', 'MLB', 'NHL', 'NFL', 'NCAAF', 'EPL', 'MLS', 'UCL', 'WNBA', 'CHALLENGER'
+            'NBA', 'WTA', 'ATP', 'MLB', 'NHL', 'NFL', 'NCAAF', 'EPL', 'MLS', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'WNBA', 'CHALLENGER'
         ])))
 
         allocated_keys = set(current_graduated.keys())

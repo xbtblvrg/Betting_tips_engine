@@ -196,7 +196,7 @@ def maintain(root=DATA):
                 except Exception:
                     pass
 
-    # 6. Automated database retention & compaction
+    # 6. Automated database retention & passive WAL checkpointing across all SQLite databases
     db_path = root / 'engine.sqlite3'
     if db_path.is_file():
         try:
@@ -214,6 +214,16 @@ def maintain(root=DATA):
                 conn.execute('PRAGMA wal_checkpoint(PASSIVE)')
         except Exception:
             pass
+
+    for aux_db_name in ('shadow_incubator.sqlite3', 'shadow_evidence.sqlite3'):
+        aux_db = root / aux_db_name
+        if aux_db.is_file():
+            try:
+                with closing(sqlite3.connect(aux_db, timeout=15.0)) as aux_conn:
+                    aux_conn.execute('PRAGMA busy_timeout = 15000')
+                    aux_conn.execute('PRAGMA wal_checkpoint(PASSIVE)')
+            except Exception:
+                pass
 
     # 7. Automated log truncation (prevent runaway log files > 50MB)
     logs_dir = root / 'logs'

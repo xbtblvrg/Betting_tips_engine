@@ -172,6 +172,17 @@ class SoccerForecast:
         return float(weights[v > 0].sum()), float(weights[v == 0].sum())
 
 
+SOCCER_LEAGUE_SCORING_PRIORS: Dict[str, Tuple[float, float]] = {
+    "EPL": (1.35, 1.15),
+    "UCL": (1.42, 1.18),
+    "MLS": (1.45, 1.18),
+    "LALIGA": (1.32, 1.05),
+    "BUNDESLIGA": (1.58, 1.30),
+    "SERIEA": (1.34, 1.08),
+    "UEL": (1.38, 1.14),
+}
+
+
 class SoccerModel:
     def __init__(
         self,
@@ -179,16 +190,17 @@ class SoccerModel:
         home_advantage: float = 1.25,
         k_factor: float = 0.08,
         rho: float = -0.05,
-        base_home_scoring: float = 1.35,
-        base_away_scoring: float = 1.15,
+        base_home_scoring: Optional[float] = None,
+        base_away_scoring: Optional[float] = None,
         clob_anchor_weight: float = 0.80,
     ):
         self.league = league
         self.home_advantage = home_advantage
         self.k_factor = k_factor
         self.rho = rho
-        self.base_home_scoring = base_home_scoring
-        self.base_away_scoring = base_away_scoring
+        def_h, def_a = SOCCER_LEAGUE_SCORING_PRIORS.get(str(league or "EPL").upper(), (1.35, 1.15))
+        self.base_home_scoring = float(def_h if base_home_scoring is None else base_home_scoring)
+        self.base_away_scoring = float(def_a if base_away_scoring is None else base_away_scoring)
         self.clob_anchor_weight = clob_anchor_weight
         self.ratings: Dict[str, SoccerTeamRating] = {}
         self.state: Optional[Any] = None

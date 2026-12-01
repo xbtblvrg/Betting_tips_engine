@@ -99,6 +99,9 @@ STAKE_LEAGUE_PATHS = {
     'MLS':'soccer/usa/major-league-soccer',
     'EPL':'soccer/england/premier-league',
     'UCL':'soccer/international-clubs/uefa-champions-league',
+    'LALIGA':'soccer/spain/la-liga',
+    'BUNDESLIGA':'soccer/germany/bundesliga',
+    'SERIEA':'soccer/italy/serie-a',
     'ATP':'tennis/atp',
     'WTA':'tennis/wta',
     'CHALLENGER':'tennis/challenger',
@@ -115,7 +118,7 @@ def market_name(league,market,tip=None):
     if market in ('three_way','1x2'):return '1x2'
     if market=='double_chance':return 'Double Chance'
     if market=='both_score':return 'Both Teams to Score'
-    if league in ('MLS', 'EPL', 'UCL'):
+    if league in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA'):
         if market=='moneyline':return 'Draw No Bet'
         return {'spreads':'Handicap','totals':'Total','home_total':'Home Team Total','away_total':'Away Team Total','odd_even':'Odd/Even','exact_score':'Correct Score'}.get(market,market)
     if league in ('ATP', 'WTA', 'CHALLENGER'):
@@ -137,7 +140,7 @@ def infer_stake_tab(league, market, market_name='', groups=None):
     grp_names = [g.get('name', '').lower() for g in (groups or []) if isinstance(g, dict)]
 
     if any(h in m or h in mn for h in ('half_1', 'half_2', '1st half', '2nd half', 'halftime', 'halves')):
-        return 'Halves' if lg in ('MLS', 'EPL', 'UCL', 'SOCCER') else 'Half'
+        return 'Halves' if lg in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'SOCCER') else 'Half'
     if any(q in m or q in mn for q in ('quarter_1', 'quarter_2', 'quarter_3', 'quarter_4', '1st quarter', '2nd quarter', '3rd quarter', '4th quarter')):
         return 'Quarters'
     if lg in ('ATP', 'WTA', 'CHALLENGER', 'TENNIS'):

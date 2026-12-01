@@ -47,7 +47,8 @@ class CandidateStanding:
         return asdict(self)
 
 
-_GLOBAL_CANDIDATES_CACHE: Dict[str, List[Any]] = {}
+_GLOBAL_CANDIDATES_CACHE: Dict[Tuple[str, str], Tuple[float, List[Any]]] = {}
+_CANDIDATES_CACHE_TTL_SECONDS: float = 60.0
 
 
 def calculate_crucible_scorecard(
@@ -279,8 +280,7 @@ class TournamentEngine:
                 self.save_registry(reg)
                 if hasattr(self, '_runtime_classes'):
                     self._runtime_classes[model.__class__.__name__] = model.__class__
-                _GLOBAL_CANDIDATES_CACHE.pop(canonical_key, None)
-                _GLOBAL_CANDIDATES_CACHE.pop(segment_key, None)
+                _GLOBAL_CANDIDATES_CACHE.clear()
                 return True, []
 
         t_data['candidates'][cand_id] = {
@@ -299,8 +299,7 @@ class TournamentEngine:
         self.save_registry(reg)
         if hasattr(self, '_runtime_classes'):
             self._runtime_classes[model.__class__.__name__] = model.__class__
-        _GLOBAL_CANDIDATES_CACHE.pop(canonical_key, None)
-        _GLOBAL_CANDIDATES_CACHE.pop(segment_key, None)
+        _GLOBAL_CANDIDATES_CACHE.clear()
         return True, []
 
     def register_candidates_batch(
@@ -373,8 +372,7 @@ class TournamentEngine:
 
             if hasattr(self, '_runtime_classes'):
                 self._runtime_classes[model.__class__.__name__] = model.__class__
-            _GLOBAL_CANDIDATES_CACHE.pop(canonical_key, None)
-            _GLOBAL_CANDIDATES_CACHE.pop(segment_key, None)
+            _GLOBAL_CANDIDATES_CACHE.clear()
             results[segment_key] = (True, [])
 
         if dirty:
@@ -642,9 +640,12 @@ class TournamentEngine:
 
     def get_active_candidates(self, segment_key: str) -> List[BaseCandidateModel]:
         """Returns instantiated active candidate models for a given segment key with AI catalog & DB integration."""
+        import time
         global _GLOBAL_CANDIDATES_CACHE
-        if segment_key in _GLOBAL_CANDIDATES_CACHE:
-            return _GLOBAL_CANDIDATES_CACHE[segment_key]
+        cache_key = (str(self.db_path.resolve()), segment_key)
+        cached_item = _GLOBAL_CANDIDATES_CACHE.get(cache_key)
+        if cached_item is not None and (time.monotonic() - cached_item[0]) < _CANDIDATES_CACHE_TTL_SECONDS:
+            return cached_item[1]
 
         reg = self.load_registry()
         _, t_data = self._find_tournament_data(reg, segment_key)
@@ -754,7 +755,7 @@ class TournamentEngine:
             except Exception:
                 pass
 
-        _GLOBAL_CANDIDATES_CACHE[segment_key] = instances
+        _GLOBAL_CANDIDATES_CACHE[cache_key] = (time.monotonic(), instances)
         return instances
 
     def evaluate_tournament(
