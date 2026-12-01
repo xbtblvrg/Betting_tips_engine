@@ -89,7 +89,7 @@ class CodexSynthNBAQuarter4Totals(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_ncaam_quarter_2_1201_203726",
+        model_id: str = "codex_synth_ncaam_quarter_4_1201_213152",
         version: str = "1.0.0",
         league: str = "NBA",
         scope: str = "quarter_4",
