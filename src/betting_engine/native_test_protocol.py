@@ -31,7 +31,7 @@ NODE = 'tests/test_claude_development.py::test_native_no_tool_process_cannot_rea
 TEST_FILE = NODE.split('::')[0]
 PINNED = {
     TEST_FILE: '088030e2ef280f1b79a22966ce3f746fc807694c2d124725446e9c9f89a524ba',
-    'src/betting_engine/claude_development.py': 'e9ea89c8b612c04d6ff404cd45790b57eadd5613468ee06aeb9c84dec5366b5a',
+    'src/betting_engine/claude_development.py': '38d1155ad9c67e6541a8b84a77270c151f95345ab9c0fbb6485f2b4097caa8e2',
     'src/betting_engine/ai_delegation.py': '57671489dc59a976d8f4a8799b025b5e0bcaab78ec04df03118bdac3b6c16151',
     'src/betting_engine/domain.py': 'dd350a0d93818cffc34ba2e15ff07fd2107b35855a1e447fab628d87458f8ab8',
     'src/betting_engine/io_utils.py': '4c7b8f6b5e335b9cd5b42ea2b716ab3ed86bcddf848eeca2017ac574fe1a0f6b',
