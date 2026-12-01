@@ -227,14 +227,23 @@ class AutonomousRetryResolver:
 
                 # Diagnosis 3.5: Transient Provider / Lock Contention (DO NOT ENGAGE CIRCUIT BREAKER)
                 if any(kw in last_error.lower() for kw in ('capacity is in use', 'provider unavailable', 'capacity_wait', 'lock')):
+                    if any(q in last_error.lower() for q in ('no configured recovery route', 'quota', 'exhausted')):
+                        continue
+                    due_raw = tinfo.get('next_attempt_at')
+                    try:
+                        due_dt = parse_time(due_raw) if due_raw else now
+                    except Exception:
+                        due_dt = now
+                    if due_dt <= now + timedelta(minutes=30):
+                        continue
                     tinfo['attempts'] = min(attempts, 2)
-                    tinfo['next_attempt_at'] = (now + timedelta(seconds=15)).isoformat()
+                    tinfo['next_attempt_at'] = (now + timedelta(seconds=60)).isoformat()
                     modified = True
                     action = ResolutionAction(
                         task_id=tid,
                         action_type='lock_contention_fast_jitter_scheduled',
                         root_cause='Transient provider lock wait; de-bloated attempt counter',
-                        remedy_applied='Reset attempts=2, scheduled 15s fast retry'
+                        remedy_applied='Reset attempts=2, scheduled 60s retry'
                     )
                     actions.append(action)
                     self.log_action(action)
@@ -242,47 +251,54 @@ class AutonomousRetryResolver:
 
                 # Diagnosis 3.6: Development Step Execution Timeout
                 if any(kw in last_error.lower() for kw in ('execution time limit', 'step exceeded')):
-                    tinfo['step_timeout_seconds'] = max(int(tinfo.get('step_timeout_seconds', 1500) * 1.5), 2400)
-                    tinfo['attempts'] = min(attempts, 2)
-                    tinfo['next_attempt_at'] = (now + timedelta(seconds=30)).isoformat()
-                    modified = True
-                    action = ResolutionAction(
-                        task_id=tid,
-                        action_type='step_timeout_adaptive_expansion',
-                        root_cause='Task timed out during execution; expanded step timeout to 2400s',
-                        remedy_applied=f"Set step_timeout_seconds={tinfo['step_timeout_seconds']}, reset attempts=2, scheduled 30s retry"
-                    )
-                    actions.append(action)
-                    self.log_action(action)
-                    continue
+                    if int(tinfo.get('step_timeout_seconds', 1500)) < 2400:
+                        tinfo['step_timeout_seconds'] = max(int(tinfo.get('step_timeout_seconds', 1500) * 1.5), 2400)
+                        tinfo['attempts'] = min(attempts, 2)
+                        tinfo['next_attempt_at'] = (now + timedelta(seconds=30)).isoformat()
+                        modified = True
+                        action = ResolutionAction(
+                            task_id=tid,
+                            action_type='step_timeout_adaptive_expansion',
+                            root_cause='Task timed out during execution; expanded step timeout to 2400s',
+                            remedy_applied=f"Set step_timeout_seconds={tinfo['step_timeout_seconds']}, reset attempts=2, scheduled 30s retry"
+                        )
+                        actions.append(action)
+                        self.log_action(action)
+                        continue
 
                 # Diagnosis 3.7: Implementation Provider Subprocess Failure / Stderr Extraction
                 if 'implementation.provider-1 exited 1' in last_error.lower():
-                    runs_dir = self.dev_dir / 'runs'
-                    stderr_tail = ''
-                    if runs_dir.exists():
-                        matching = sorted(runs_dir.glob(f'*-{tid}'), key=lambda p: p.stat().st_mtime, reverse=True)
-                        if matching:
-                            err_file = matching[0] / 'implementation.provider-1.stderr.log'
-                            if err_file.exists() and err_file.stat().st_size > 0:
-                                try:
-                                    stderr_tail = err_file.read_text(encoding='utf-8', errors='replace')[-1500:]
-                                except Exception:
-                                    pass
-                    if stderr_tail:
-                        tinfo['last_error_stderr'] = stderr_tail
-                    tinfo['attempts'] = min(attempts, 2)
-                    tinfo['next_attempt_at'] = (now + timedelta(seconds=30)).isoformat()
-                    modified = True
-                    action = ResolutionAction(
-                        task_id=tid,
-                        action_type='provider_failure_diagnostic_bound',
-                        root_cause='Implementation provider process exited 1; bound stderr traceback to task context',
-                        remedy_applied='Extracted stderr traceback, reset attempts=2, scheduled 30s retry'
-                    )
-                    actions.append(action)
-                    self.log_action(action)
-                    continue
+                    cur_run_id = str(tinfo.get('run_id') or '')
+                    diag_cnt = int(tinfo.get('provider_diag_count') or 0)
+                    if diag_cnt < 2 and (not cur_run_id or tinfo.get('diagnostic_bound_run_id') != cur_run_id):
+                        runs_dir = self.dev_dir / 'runs'
+                        stderr_tail = ''
+                        if runs_dir.exists():
+                            matching = sorted(runs_dir.glob(f'*-{tid}'), key=lambda p: p.stat().st_mtime, reverse=True)
+                            if matching:
+                                err_file = matching[0] / 'implementation.provider-1.stderr.log'
+                                if err_file.exists() and err_file.stat().st_size > 0:
+                                    try:
+                                        stderr_tail = err_file.read_text(encoding='utf-8', errors='replace')[-1500:]
+                                    except Exception:
+                                        pass
+                        if stderr_tail:
+                            tinfo['last_error_stderr'] = stderr_tail
+                        tinfo['provider_diag_count'] = diag_cnt + 1
+                        if cur_run_id:
+                            tinfo['diagnostic_bound_run_id'] = cur_run_id
+                        tinfo['attempts'] = min(attempts, 2)
+                        tinfo['next_attempt_at'] = (now + timedelta(seconds=30)).isoformat()
+                        modified = True
+                        action = ResolutionAction(
+                            task_id=tid,
+                            action_type='provider_failure_diagnostic_bound',
+                            root_cause='Implementation provider process exited 1; bound stderr traceback to task context',
+                            remedy_applied='Extracted stderr traceback, reset attempts=2, scheduled 30s retry'
+                        )
+                        actions.append(action)
+                        self.log_action(action)
+                        continue
 
                 # Diagnosis 4: High-Attempt Adaptive Self-Healing (attempts >= 5 with unclassified error)
                 if attempts >= 5:
@@ -294,7 +310,10 @@ class AutonomousRetryResolver:
                             payload_dict={'last_error': last_error, 'attempts': attempts}
                         )
                         tinfo['circuit_breaker_engaged'] = True
-                        tinfo['circuit_breaker_job'] = job_id
+                        tinfo['circuit_breaker_job'] = job_id or 'dispatched'
+                        # Dynamic 5-minute backoff (NOT a 12-hour freeze!) once when RCA job is dispatched
+                        tinfo['next_attempt_at'] = (now + timedelta(minutes=5)).isoformat()
+                        modified = True
                         action = ResolutionAction(
                             task_id=tid,
                             action_type='circuit_breaker_engaged',
@@ -303,9 +322,6 @@ class AutonomousRetryResolver:
                         )
                         actions.append(action)
                         self.log_action(action)
-                    # Dynamic 5-minute backoff (NOT a 12-hour freeze!) to allow RCA job to diagnose and unblock
-                    tinfo['next_attempt_at'] = (now + timedelta(minutes=5)).isoformat()
-                    modified = True
                     continue
 
             if modified:

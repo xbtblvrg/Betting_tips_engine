@@ -268,18 +268,19 @@ class SupremeAutonomousGovernor:
 
                 last_err = str(tinfo.get('last_error') or '')
                 # Known transient controller errors that have been resolved and can be safely unblocked
-                # when backed off into the future:
-                is_transient = (
+                # when backed off far into the future (do NOT defeat normal provider/quota backoff):
+                is_controller_blocker_resolved = (
                     'Declared validation sources unavailable' in last_err
                     or 'Only ordered verified GPT routes' in last_err
-                    or 'Antigravity capacity is in use' in last_err
-                    or 'Claude capacity is in use' in last_err
-                    or 'Provider unavailable' in last_err
                     or 'No such file or directory: \'.workspace-copy-' in last_err
-                    or 'Expecting value: line 1 column 1' in last_err
                     or 'Input changed after preparation failed' in last_err
                 )
-                can_unblock = is_future and is_transient
+                is_long_capacity_stall = (
+                    ('Antigravity capacity is in use' in last_err or 'Claude capacity is in use' in last_err)
+                    and bool(due_str)
+                    and parse_time(due_str) > now + timedelta(minutes=30)
+                )
+                can_unblock = is_future and (is_controller_blocker_resolved or is_long_capacity_stall)
 
                 if can_unblock:
                     tinfo['next_attempt_at'] = now_iso

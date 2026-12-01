@@ -245,24 +245,29 @@ class DemotedMarketIncubationBridge:
                 if not preferred_unresolved:
                     preferred_unresolved = unresolved
 
+                from .codex_model_synthesizer import CodexModelSynthesizer
+                probe_synth = CodexModelSynthesizer(data_dir=self.data_dir, db_path=self.db_path)
+
                 def _strategic_priority_key(r):
                     lg = r[2]
                     prio = get_sport_priority(lg)
                     is_dual = is_dual_reachable_contract(lg, r[3], r[4], r[5] if len(r) > 5 else '')
                     dual_rank = 0 if is_dual else 1
+                    on_cd = 1 if probe_synth._is_segment_llm_on_cooldown(r[1]) else 0
                     # Leaky markets with negative rolling PnL (tourniquet turnaround first)
                     pnl_drag = float(r[8] or 0.0) if len(r) > 8 else 0.0
-                    return (dual_rank, prio, pnl_drag)
+                    return (on_cd, dual_rank, prio, pnl_drag)
 
                 preferred_unresolved.sort(key=_strategic_priority_key)
-                max_ai_syntheses = min(6, max(1, max_train_per_run - len(newly_admitted)), len(preferred_unresolved))
-                ai_candidates = preferred_unresolved[:max_ai_syntheses]
+                fresh_preferred = [r for r in preferred_unresolved if not probe_synth._is_segment_llm_on_cooldown(r[1])]
+                pool_for_ai = fresh_preferred if fresh_preferred else preferred_unresolved
+                max_ai_syntheses = min(2, max(1, max_train_per_run - len(newly_admitted)), len(pool_for_ai))
+                ai_candidates = pool_for_ai[:max_ai_syntheses]
 
                 def _bridge_synthesize_target(target_row):
                     t_did, t_seg_key = target_row[0], target_row[1]
                     try:
-                        from .codex_model_synthesizer import CodexModelSynthesizer
-                        synthesizer = CodexModelSynthesizer(data_dir=self.data_dir)
+                        synthesizer = CodexModelSynthesizer(data_dir=self.data_dir, db_path=self.db_path)
                         synth_rec = synthesizer.synthesize_and_screen_candidate(
                             segment_key=t_seg_key,
                             domain_problem=f"Demoted market {t_seg_key} requiring targeted quantitative repair."
@@ -294,14 +299,24 @@ class DemotedMarketIncubationBridge:
                                 }
                     except Exception as e_synth:
                         log.debug("Autonomous synthesis on %s: %s", t_seg_key, e_synth)
+                    finally:
+                        try:
+                            with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as fin_conn:
+                                fin_conn.execute("PRAGMA busy_timeout = 15000")
+                                fin_conn.execute(
+                                    "UPDATE demoted_markets SET last_screened_at = ? WHERE id = ? OR segment_key = ?",
+                                    (datetime.now(timezone.utc).isoformat(), t_did, t_seg_key),
+                                )
+                                fin_conn.commit()
+                        except Exception:
+                            pass
                     return None
 
                 if ai_candidates:
-                    with ThreadPoolExecutor(max_workers=min(4, len(ai_candidates))) as ai_pool:
-                        synth_results = list(ai_pool.map(_bridge_synthesize_target, ai_candidates))
-                        for sr in synth_results:
-                            if sr:
-                                newly_admitted.append(sr)
+                    for cand_row in ai_candidates:
+                        sr = _bridge_synthesize_target(cand_row)
+                        if sr:
+                            newly_admitted.append(sr)
 
             still_researching = max(0, attempted_this_run - len(newly_admitted))
 

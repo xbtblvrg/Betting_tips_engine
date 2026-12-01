@@ -839,6 +839,49 @@ class LearningWorker:
                          payload={'training_digest':digest,'study_id':study_id,'trigger':'A controlled retrain did not improve the model.',
                                   'acceptance':'Earlier-period recipe selection followed by one final champion comparison.'})
 
+    def _segment_synthesis_guard_status(self, seg_key: str) -> Optional[str]:
+        """Short-circuits redundant synthesis jobs if segment is graduated, incubating, or synthesized within 6h / on LLM cooldown."""
+        if not seg_key:
+            return None
+        inc_db = self.data / 'shadow_incubator.sqlite3'
+        if not inc_db.exists():
+            return None
+        try:
+            from .tournament_engine import normalize_segment_key
+            from .codex_model_synthesizer import CodexModelSynthesizer, _parse_utc_timestamp
+            canon_seg = normalize_segment_key(seg_key) if '|' in str(seg_key) else str(seg_key)
+            now_dt = utcnow()
+            with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as chk_c:
+                try:
+                    if chk_c.execute("SELECT 1 FROM graduated_markets WHERE segment_key IN (?, ?) LIMIT 1", (seg_key, canon_seg)).fetchone():
+                        return 'already_graduated'
+                except Exception:
+                    pass
+                try:
+                    if chk_c.execute(
+                        "SELECT 1 FROM demoted_markets WHERE segment_key IN (?, ?) AND incubation_phase = 'incubating_with_new_model' AND incubated_model_id IS NOT NULL LIMIT 1",
+                        (seg_key, canon_seg),
+                    ).fetchone():
+                        return 'already_incubating'
+                except Exception:
+                    pass
+                try:
+                    fb_rows = chk_c.execute(
+                        "SELECT created_at FROM ai_synthesis_feedback_loop WHERE segment_key IN (?, ?) ORDER BY created_at DESC LIMIT 10",
+                        (seg_key, canon_seg),
+                    ).fetchall()
+                    for (raw_ts,) in fb_rows:
+                        dt = _parse_utc_timestamp(raw_ts)
+                        if dt is not None and -60.0 <= (now_dt - dt).total_seconds() < 6 * 3600.0:
+                            return 'skipped_recent_synthesis_cooldown'
+                except Exception:
+                    pass
+            if CodexModelSynthesizer(self.data)._is_segment_llm_on_cooldown(canon_seg, now=now_dt):
+                return 'skipped_recent_synthesis_cooldown'
+        except Exception:
+            pass
+        return None
+
     def execute(self,job):
         if job['kind']=='anchor_weight_learning':
             from .anchor_learning import update_weights,iter_decisions

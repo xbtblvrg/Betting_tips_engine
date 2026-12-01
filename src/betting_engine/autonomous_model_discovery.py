@@ -77,7 +77,7 @@ class AutonomousModelDiscoveryEngine:
         historical_trainer: Optional[HistoricalCandidateTrainer] = None,
     ):
         from .providers import DATA
-        self.data_dir = Path(data_dir or DATA)
+        self.data_dir = Path(data_dir) if data_dir else (Path(db_path).parent if db_path else Path(DATA))
         self.db_path = Path(db_path) if db_path else (self.data_dir / 'shadow_incubator.sqlite3')
         self.tournament_engine = tournament_engine or TournamentEngine(data_dir=self.data_dir, db_path=self.db_path)
         self.historical_trainer = historical_trainer or HistoricalCandidateTrainer(db_path=self.db_path)
@@ -248,18 +248,7 @@ class AutonomousModelDiscoveryEngine:
         if not tier1_markets:
             return []
 
-        # Batch touch last_screened_at immediately so the queue advances even if a worker crashes
         now_iso = datetime.now(timezone.utc).isoformat()
-        try:
-            with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as touch_conn:
-                touch_conn.execute("PRAGMA busy_timeout = 30000")
-                touch_conn.execute(
-                    f"UPDATE demoted_markets SET last_screened_at = ? WHERE id IN ({','.join('?' for _ in tier1_markets)})",
-                    [now_iso] + [m['id'] for m in tier1_markets]
-                )
-                touch_conn.commit()
-        except Exception:
-            pass
 
         # Multi-core rapid archetype screening across the 97k match pool
         def _screen_archetype(m):
@@ -347,8 +336,8 @@ class AutonomousModelDiscoveryEngine:
                         with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as fin_conn:
                             fin_conn.execute("PRAGMA busy_timeout = 10000")
                             fin_conn.execute(
-                                "UPDATE demoted_markets SET last_screened_at = ? WHERE id = ?",
-                                (datetime.now(timezone.utc).isoformat(), d_id)
+                                "UPDATE demoted_markets SET last_screened_at = ? WHERE id = ? OR segment_key = ?",
+                                (datetime.now(timezone.utc).isoformat(), d_id, segment_key)
                             )
                             fin_conn.commit()
                     except Exception:
@@ -356,19 +345,56 @@ class AutonomousModelDiscoveryEngine:
             else:
                 unresolved_markets.append(market)
 
-        # 2. Parallel Dual-AI Synthesis (Codex + Claude) for unresolved markets
+        # 2. Bounded Cooldown-Aware AI Synthesis ([:2] sequential items) for unresolved markets
         if unresolved_markets:
+            from .codex_model_synthesizer import CodexModelSynthesizer
+            from .contracts import is_dual_reachable_contract
+
+            probe_synth = CodexModelSynthesizer(self.data_dir, db_path=self.db_path)
+
+            cooldown_ids: List[Any] = []
+            fresh_candidates: List[Dict[str, Any]] = []
+            cooldown_candidates: List[Dict[str, Any]] = []
+            for m in unresolved_markets:
+                if probe_synth._is_segment_llm_on_cooldown(m['segment_key']):
+                    cooldown_candidates.append(m)
+                    if m.get('id') is not None:
+                        cooldown_ids.append(m['id'])
+                else:
+                    fresh_candidates.append(m)
+
+            # Rotate already-cooled-down markets past the NULL/stale front so fresh markets never starve
+            if cooldown_ids:
+                try:
+                    with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as cd_conn:
+                        cd_conn.execute("PRAGMA busy_timeout = 15000")
+                        cd_conn.execute(
+                            f"UPDATE demoted_markets SET last_screened_at = ? WHERE id IN ({','.join('?' for _ in cooldown_ids)})",
+                            [datetime.now(timezone.utc).isoformat(), *cooldown_ids],
+                        )
+                        cd_conn.commit()
+                except Exception:
+                    pass
+
             def _dual_synth_key(m):
-                from .contracts import is_dual_reachable_contract
-                return 0 if is_dual_reachable_contract(m.get('league'), m.get('scope'), m.get('family'), m.get('sub_family', '')) else 1
-            unresolved_markets.sort(key=_dual_synth_key)
-            ai_unresolved = unresolved_markets[:6]
+                is_dual = 0 if is_dual_reachable_contract(m.get('league'), m.get('scope'), m.get('family'), m.get('sub_family', '')) else 1
+                return (
+                    is_dual,
+                    0 if not m.get('last_screened_at') else 1,
+                    int(m.get('attempts') or 0),
+                    str(m.get('last_screened_at') or ''),
+                )
+
+            fresh_candidates.sort(key=_dual_synth_key)
+            cooldown_candidates.sort(key=_dual_synth_key)
+            ordered_pool = fresh_candidates if fresh_candidates else cooldown_candidates
+            ai_unresolved = ordered_pool[:2]
+
             def _synthesize_market(m):
                 seg = m['segment_key']
                 d_id = m.get('id')
                 try:
-                    from .codex_model_synthesizer import CodexModelSynthesizer
-                    synthesizer = CodexModelSynthesizer(self.data_dir)
+                    synthesizer = CodexModelSynthesizer(self.data_dir, db_path=self.db_path)
                     synth_rec = synthesizer.synthesize_and_screen_candidate(
                         segment_key=seg,
                         domain_problem=f"Standard archetypes failed out-of-sample backtest on {seg}. Requires novel mathematical formulation."
@@ -415,21 +441,20 @@ class AutonomousModelDiscoveryEngine:
                 finally:
                     try:
                         with closing(sqlite3.connect(str(self.db_path), timeout=30.0)) as fin_conn:
-                            fin_conn.execute("PRAGMA busy_timeout = 10000")
+                            fin_conn.execute("PRAGMA busy_timeout = 15000")
                             fin_conn.execute(
-                                "UPDATE demoted_markets SET last_screened_at = ? WHERE id = ?",
-                                (datetime.now(timezone.utc).isoformat(), d_id)
+                                "UPDATE demoted_markets SET last_screened_at = ? WHERE id = ? OR segment_key = ?",
+                                (datetime.now(timezone.utc).isoformat(), d_id, seg)
                             )
                             fin_conn.commit()
                     except Exception:
                         pass
                 return None
 
-            with ThreadPoolExecutor(max_workers=min(4, max(1, len(ai_unresolved)))) as synth_pool:
-                synth_records = list(synth_pool.map(_synthesize_market, ai_unresolved))
-                for r in synth_records:
-                    if r:
-                        new_discoveries.append(r)
+            for m_item in ai_unresolved:
+                r = _synthesize_market(m_item)
+                if r:
+                    new_discoveries.append(r)
 
         return new_discoveries
 

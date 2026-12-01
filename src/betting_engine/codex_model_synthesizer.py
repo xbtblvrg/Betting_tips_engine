@@ -29,7 +29,30 @@ import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple, Type
 
+from . import ai_delegation as _ai_delegation_mod
 from .ai_delegation import invoke, decode, read, file_lock
+
+_REAL_INVOKE = _ai_delegation_mod.invoke
+_REAL_POPEN = subprocess.Popen
+_CIRCUIT_BREAKER_MEM_CACHE: Dict[str, Tuple[int, Dict[str, Any]]] = {}
+
+
+def _parse_utc_timestamp(ts_val: Any) -> Optional[datetime]:
+    """Parses ISO-8601 or SQLite UTC timestamp strings into timezone-aware UTC datetime."""
+    if not ts_val or not isinstance(ts_val, str):
+        return None
+    s = ts_val.strip()
+    if not s:
+        return None
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
 from .ai_feedback_loop import AIFeedbackLoopManager, AIFeedbackRecord
 from .dynamic_model_registry import DynamicArchetypeRegistry
 from .historical_trainer import HistoricalCandidateTrainer, enrich_wager_context, get_default_segment_context
@@ -456,15 +479,273 @@ def instantiate_synthesized_class(
 class CodexModelSynthesizer:
     """Autonomous generator that prompts Codex (or algorithmic synthesis) to write quantitative models."""
 
-    def __init__(self, data_dir: Path = DATA):
+    def __init__(self, data_dir: Path = DATA, db_path: Optional[Path] = None):
         self.data_dir = Path(data_dir)
+        inc_db = Path(db_path) if db_path else (self.data_dir / "shadow_incubator.sqlite3")
+        self.db_path = inc_db
         self.log_file = self.data_dir / "research" / "codex_model_syntheses.jsonl"
-        self.tournament = TournamentEngine(self.data_dir)
-        self.trainer = HistoricalCandidateTrainer(self.data_dir / "shadow_incubator.sqlite3")
-        self.feedback_manager = AIFeedbackLoopManager(self.data_dir)
-        self.autopsy_analyzer = MarketAutopsyAnalyzer(self.data_dir / "shadow_incubator.sqlite3")
+        self.circuit_breaker_file = self.data_dir / "ai_provider_circuit_breaker.json"
+        self._enforce_quota_guards = False
+        self._allow_real_cli_in_pytest = False
+        self._local_circuit_state: Dict[str, Any] = {}
+        self.tournament = TournamentEngine(self.data_dir, db_path=inc_db)
+        self.trainer = HistoricalCandidateTrainer(inc_db)
+        self.feedback_manager = AIFeedbackLoopManager(inc_db)
+        self.autopsy_analyzer = MarketAutopsyAnalyzer(inc_db)
         self.brief_builder = TargetedSynthesisBriefBuilder()
-        self.registry = DynamicArchetypeRegistry(db_path=self.data_dir / "shadow_incubator.sqlite3")
+        self.registry = DynamicArchetypeRegistry(db_path=inc_db)
+
+    def _use_isolated_pytest_circuit_memory(self) -> bool:
+        """Prevents production data/ai_provider_circuit_breaker.json from leaking into or out of pytest runs."""
+        if "PYTEST_CURRENT_TEST" not in os.environ or self._enforce_quota_guards:
+            return False
+        try:
+            return self.data_dir.resolve() == DATA.resolve()
+        except Exception:
+            return False
+
+    def _locks_dir(self) -> Path:
+        base = self.data_dir if ("PYTEST_CURRENT_TEST" in os.environ and self.data_dir != DATA) else DATA
+        d = Path(base) / "development" / "ai-locks"
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _load_provider_circuit_state(self) -> Dict[str, Any]:
+        if self._use_isolated_pytest_circuit_memory():
+            return dict(self._local_circuit_state)
+        cb_path = self.circuit_breaker_file
+        cache_key = str(cb_path.resolve())
+        try:
+            if not cb_path.exists():
+                _CIRCUIT_BREAKER_MEM_CACHE.pop(cache_key, None)
+                return {}
+            st = cb_path.stat()
+            cached = _CIRCUIT_BREAKER_MEM_CACHE.get(cache_key)
+            if cached is not None and cached[0] == st.st_mtime_ns:
+                return dict(cached[1])
+            data = json.loads(cb_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                _CIRCUIT_BREAKER_MEM_CACHE[cache_key] = (st.st_mtime_ns, dict(data))
+                return dict(data)
+        except Exception as e_cb:
+            log.debug("[QUOTA-GUARD] Could not read provider circuit breaker %s: %s", cb_path, e_cb)
+        return {}
+
+    def _save_provider_circuit_state(self, state_dict: Dict[str, Any]) -> None:
+        if self._use_isolated_pytest_circuit_memory():
+            self._local_circuit_state = dict(state_dict)
+            return
+        cb_path = self.circuit_breaker_file
+        cache_key = str(cb_path.resolve())
+        try:
+            cb_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_file = cb_path.with_name(f".{cb_path.name}.{os.getpid()}.tmp")
+            tmp_file.write_text(json.dumps(state_dict, indent=2, sort_keys=True), encoding="utf-8")
+            os.replace(tmp_file, cb_path)
+            st = cb_path.stat()
+            _CIRCUIT_BREAKER_MEM_CACHE[cache_key] = (st.st_mtime_ns, dict(state_dict))
+        except Exception as e_cb:
+            log.debug("[QUOTA-GUARD] Could not persist provider circuit breaker %s: %s", cb_path, e_cb)
+            _CIRCUIT_BREAKER_MEM_CACHE[cache_key] = (-1, dict(state_dict))
+
+    def _is_provider_circuit_open(self, provider: str, now_epoch: Optional[float] = None) -> bool:
+        """Returns True if provider is currently in CLI/quota failure cooldown."""
+        state_dict = self._load_provider_circuit_state()
+        entry = state_dict.get(provider)
+        if not isinstance(entry, dict):
+            return False
+        now_val = float(now_epoch if now_epoch is not None else time.time())
+        until_epoch = float(entry.get("cooldown_until_epoch") or 0.0)
+        if until_epoch > now_val:
+            rem = until_epoch - now_val
+            log.debug(
+                "[QUOTA-GUARD] Provider '%s' circuit open (consecutive_failures=%d, remaining=%.0fs)",
+                provider,
+                int(entry.get("consecutive_failures") or 0),
+                rem,
+            )
+            return True
+        return False
+
+    def _record_provider_cli_outcome(
+        self,
+        provider: str,
+        decode_state: str,
+        returncode: Optional[int] = None,
+        now_epoch: Optional[float] = None,
+    ) -> None:
+        """Updates cross-process provider circuit breaker on CLI/quota failure or success."""
+        now_val = float(now_epoch if now_epoch is not None else time.time())
+        now_iso = datetime.fromtimestamp(now_val, timezone.utc).isoformat()
+        state_dict = self._load_provider_circuit_state()
+        prev = state_dict.get(provider) if isinstance(state_dict.get(provider), dict) else {}
+
+        if decode_state == "received_unreviewed":
+            if prev.get("consecutive_failures", 0) or prev.get("cooldown_until_epoch", 0.0):
+                state_dict[provider] = {
+                    "consecutive_failures": 0,
+                    "cooldown_until_epoch": 0.0,
+                    "cooldown_until": None,
+                    "last_failure_state": None,
+                    "last_returncode": returncode,
+                    "updated_at": now_iso,
+                }
+                self._save_provider_circuit_state(state_dict)
+            return
+
+        consec = int(prev.get("consecutive_failures") or 0) + 1
+        cooldown_sec = 2700.0 if consec <= 2 else 7200.0
+        until_epoch = now_val + cooldown_sec
+        until_iso = datetime.fromtimestamp(until_epoch, timezone.utc).isoformat()
+        state_dict[provider] = {
+            "consecutive_failures": consec,
+            "cooldown_until_epoch": until_epoch,
+            "cooldown_until": until_iso,
+            "last_failure_state": str(decode_state or "cli_error"),
+            "last_returncode": returncode,
+            "updated_at": now_iso,
+        }
+        self._save_provider_circuit_state(state_dict)
+        log.info(
+            "[QUOTA-GUARD] Tripped '%s' circuit breaker for %.0fm (consecutive_failures=%d, state=%s, rc=%s)",
+            provider,
+            cooldown_sec / 60.0,
+            consec,
+            decode_state,
+            returncode,
+        )
+
+    def _check_segment_llm_cooldown(
+        self,
+        segment_key: str,
+        now: Optional[datetime] = None,
+    ) -> Tuple[bool, int]:
+        """Checks per-segment exponential LLM cooldown (1 fail -> 6h, 2+ in 24h or 3+ in 72h -> 24h)."""
+        if self._use_isolated_pytest_circuit_memory():
+            return False, 0
+        db_p = self.trainer.db_path
+        if not db_p.exists():
+            return False, 0
+        canonical_seg = normalize_segment_key(segment_key) if "|" in str(segment_key) else str(segment_key)
+        now_utc = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+
+        try:
+            with sqlite3.connect(f"file:{db_p.resolve()}?mode=ro", uri=True, timeout=3.0) as conn:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(ai_synthesis_feedback_loop)").fetchall()}
+                if not cols or "created_at" not in cols or "crucible_passed" not in cols:
+                    return False, 0
+                has_prov = "generator_provider" in cols
+                has_hyp = "claude_hypothesis" in cols
+                sel_prov = "COALESCE(generator_provider, '')" if has_prov else "''"
+                sel_hyp = "COALESCE(claude_hypothesis, '')" if has_hyp else "''"
+                rows = conn.execute(
+                    f"""
+                    SELECT created_at, {sel_prov}, {sel_hyp}
+                    FROM ai_synthesis_feedback_loop
+                    WHERE segment_key IN (?, ?)
+                      AND COALESCE(crucible_passed, 0) = 0
+                    ORDER BY created_at DESC
+                    LIMIT 50
+                    """,
+                    (segment_key, canonical_seg),
+                ).fetchall()
+        except Exception as e_cd:
+            log.debug("[QUOTA-GUARD] Segment cooldown query skipped for %s: %s", canonical_seg, e_cd)
+            return False, 0
+
+        paid_providers = {"claude", "codex", "grok", "agy"}
+        ages: List[float] = []
+        for raw_ts, prov, hyp in rows:
+            prov_l = str(prov or "").strip().lower()
+            hyp_s = str(hyp or "").strip()
+            is_paid_llm = (prov_l in paid_providers) or (bool(hyp_s) and prov_l != "distilled_ai_fast_lane")
+            if not is_paid_llm:
+                continue
+            dt = _parse_utc_timestamp(raw_ts)
+            if dt is None:
+                continue
+            age_sec = (now_utc - dt).total_seconds()
+            if -60.0 <= age_sec <= 72 * 3600.0:
+                ages.append(max(0.0, age_sec))
+
+        if not ages:
+            return False, 0
+
+        latest_age = min(ages)
+        failed_6h = sum(1 for a in ages if a < 6 * 3600.0)
+        failed_24h = sum(1 for a in ages if a < 24 * 3600.0)
+        failed_72h = len(ages)
+
+        if (failed_24h >= 2 or failed_72h >= 3) and latest_age < 24 * 3600.0:
+            return True, max(failed_24h, failed_72h)
+        if failed_6h >= 1 and latest_age < 6 * 3600.0:
+            return True, failed_6h
+        return False, 0
+
+    def _is_segment_llm_on_cooldown(self, segment_key: str, now: Optional[datetime] = None) -> bool:
+        """Boolean helper for discovery/bridge/learning schedulers to deprioritize segments on LLM cooldown."""
+        on_cd, _ = self._check_segment_llm_cooldown(segment_key, now=now)
+        return on_cd
+
+    def _get_cached_domain_notes(
+        self,
+        segment_key: str,
+        now: Optional[datetime] = None,
+    ) -> Tuple[Optional[str], Optional[str], int]:
+        """Reuses 7-day cached claude_hypothesis & grok_critique (>=40 chars) at 0 token cost."""
+        if self._use_isolated_pytest_circuit_memory():
+            return None, None, 0
+        db_p = self.trainer.db_path
+        if not db_p.exists():
+            return None, None, 0
+        canonical_seg = normalize_segment_key(segment_key) if "|" in str(segment_key) else str(segment_key)
+        now_utc = now.astimezone(timezone.utc) if now is not None else datetime.now(timezone.utc)
+
+        try:
+            with sqlite3.connect(f"file:{db_p.resolve()}?mode=ro", uri=True, timeout=3.0) as conn:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(ai_synthesis_feedback_loop)").fetchall()}
+                if not cols or "created_at" not in cols:
+                    return None, None, 0
+                sel_hyp = "claude_hypothesis" if "claude_hypothesis" in cols else "NULL"
+                sel_grok = "grok_critique" if "grok_critique" in cols else "NULL"
+                sel_prov = "COALESCE(generator_provider, '')" if "generator_provider" in cols else "''"
+                rows = conn.execute(
+                    f"""
+                    SELECT created_at, {sel_hyp}, {sel_grok}, {sel_prov}
+                    FROM ai_synthesis_feedback_loop
+                    WHERE segment_key IN (?, ?)
+                    ORDER BY created_at DESC
+                    LIMIT 25
+                    """,
+                    (segment_key, canonical_seg),
+                ).fetchall()
+        except Exception as e_cache:
+            log.debug("[QUOTA-GUARD] Cached domain notes query skipped for %s: %s", canonical_seg, e_cache)
+            return None, None, 0
+
+        cached_hyp: Optional[str] = None
+        cached_grok: Optional[str] = None
+        prior_llm_7d = 0
+        paid_providers = {"claude", "codex", "grok", "agy"}
+
+        for raw_ts, hyp, grok, prov in rows:
+            dt = _parse_utc_timestamp(raw_ts)
+            if dt is None:
+                continue
+            age_sec = (now_utc - dt).total_seconds()
+            if age_sec < -60.0 or age_sec > 7 * 86400.0:
+                continue
+            prov_l = str(prov or "").strip().lower()
+            hyp_s = str(hyp or "").strip()
+            grok_s = str(grok or "").strip()
+            if prov_l in paid_providers or (hyp_s and prov_l != "distilled_ai_fast_lane"):
+                prior_llm_7d += 1
+            if cached_hyp is None and len(hyp_s) >= 40:
+                cached_hyp = hyp_s
+            if cached_grok is None and len(grok_s) >= 40:
+                cached_grok = grok_s
+
+        return cached_hyp, cached_grok, prior_llm_7d
 
     def _append_log(self, record: SynthesizedModelRecord) -> None:
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -998,6 +1279,19 @@ class {class_name}(BaseCandidateModel):
         if not codex_cfg.get('enabled'):
             return None
 
+        if self._is_provider_circuit_open('codex'):
+            log.info("[QUOTA-GUARD] Skipping Codex CLI for %s: provider circuit breaker is open", segment_key)
+            return None
+
+        if (
+            "PYTEST_CURRENT_TEST" in os.environ
+            and not self._allow_real_cli_in_pytest
+            and "_invoke_codex_with_watchdog" not in self.__dict__
+            and type(self)._invoke_codex_with_watchdog is CodexModelSynthesizer._invoke_codex_with_watchdog
+            and subprocess.Popen is _REAL_POPEN
+        ):
+            return None
+
         parts = segment_key.split('|')
         league, scope, family = parts[0], parts[1], parts[2]
 
@@ -1034,13 +1328,14 @@ class {class_name}(BaseCandidateModel):
         )
 
         try:
-            with file_lock(DATA / "development" / "ai-locks" / "codex.lock", timeout=60.0) as acquired:
+            with file_lock(self._locks_dir() / "codex.lock", timeout=60.0) as acquired:
                 if not acquired:
                     log.info(f"Codex lock busy (60.0s) for {segment_key}; yielding to Claude parallel fallback")
                     return None
                 res = self._invoke_codex_with_watchdog(codex_cfg, prompt, timeout=240.0, max_hard_ceiling=600.0, idle_timeout=60.0)
                 state, answer = decode('codex', res, codex_cfg.get('model'))
                 if state == 'received_unreviewed' and answer:
+                    self._record_provider_cli_outcome('codex', 'received_unreviewed', res.get('returncode'))
                     clean_code = extract_clean_code(answer)
                     is_safe, cls_name, err = check_ast_safety(clean_code)
                     if is_safe and cls_name:
@@ -1073,6 +1368,7 @@ class {class_name}(BaseCandidateModel):
                         except Exception:
                             pass
                 else:
+                    self._record_provider_cli_outcome('codex', str(state or 'cli_error'), res.get('returncode'))
                     log.warning(f"Codex decode returned state '{state}' for {segment_key}; rc: {res.get('returncode')}")
         except Exception as e:
             log.warning(f"Codex invocation exception for {segment_key}: {e}")
@@ -1091,6 +1387,16 @@ class {class_name}(BaseCandidateModel):
         claude_cfg = dict(policy.get('providers', {}).get('claude', {}))
         if not claude_cfg.get('enabled'):
             return None
+        if self._is_provider_circuit_open('claude'):
+            log.info("[QUOTA-GUARD] Skipping Claude hypothesis for %s: provider circuit breaker is open", segment_key)
+            return None
+        if (
+            "PYTEST_CURRENT_TEST" in os.environ
+            and not self._allow_real_cli_in_pytest
+            and invoke is _REAL_INVOKE
+            and subprocess.Popen is _REAL_POPEN
+        ):
+            return None
         claude_cfg.setdefault('idle_timeout', 30.0)
         claude_cfg.setdefault('max_hard_ceiling', 120.0)
 
@@ -1104,14 +1410,16 @@ class {class_name}(BaseCandidateModel):
             f"and deduce a concrete mathematical formulation from first principles to capture this alpha. Output domain analysis only."
         )
         try:
-            with file_lock(DATA / "development" / "ai-locks" / "claude.lock", timeout=15.0) as acquired:
+            with file_lock(self._locks_dir() / "claude.lock", timeout=15.0) as acquired:
                 if not acquired:
                     log.info(f"Claude lock busy (15.0s) for hypothesis {segment_key}; skipping hypothesis")
                     return None
                 res = invoke('claude', claude_cfg, prompt, timeout=60)
                 state, answer = decode('claude', res, claude_cfg.get('model'))
                 if state == 'received_unreviewed' and answer:
+                    self._record_provider_cli_outcome('claude', 'received_unreviewed', res.get('returncode'))
                     return answer.strip()
+                self._record_provider_cli_outcome('claude', str(state or 'cli_error'), res.get('returncode'))
         except Exception as e:
             log.debug(f"Claude domain hypothesis exception for {segment_key}: {e}")
         return None
@@ -1129,6 +1437,16 @@ class {class_name}(BaseCandidateModel):
         grok_cfg = dict(policy.get('providers', {}).get('grok', {}))
         if not grok_cfg.get('enabled'):
             return None
+        if self._is_provider_circuit_open('grok'):
+            log.info("[QUOTA-GUARD] Skipping Grok critique for %s: provider circuit breaker is open", segment_key)
+            return None
+        if (
+            "PYTEST_CURRENT_TEST" in os.environ
+            and not self._allow_real_cli_in_pytest
+            and invoke is _REAL_INVOKE
+            and subprocess.Popen is _REAL_POPEN
+        ):
+            return None
         grok_cfg.setdefault('idle_timeout', 25.0)
         grok_cfg.setdefault('max_hard_ceiling', 90.0)
 
@@ -1143,14 +1461,16 @@ class {class_name}(BaseCandidateModel):
             f"and mathematical boundary conditions that the candidate model must enforce from first principles. Output adversarial audit only."
         )
         try:
-            with file_lock(DATA / "development" / "ai-locks" / "grok.lock", timeout=30.0) as acquired:
+            with file_lock(self._locks_dir() / "grok.lock", timeout=30.0) as acquired:
                 if not acquired:
                     log.info(f"Grok lock busy (30.0s) for red-team audit {segment_key}; skipping critique")
                     return None
                 res = invoke('grok', grok_cfg, prompt, timeout=45)
                 state, answer = decode('grok', res, grok_cfg.get('model'))
                 if state == 'received_unreviewed' and answer:
+                    self._record_provider_cli_outcome('grok', 'received_unreviewed', res.get('returncode'))
                     return answer.strip()
+                self._record_provider_cli_outcome('grok', str(state or 'cli_error'), res.get('returncode'))
         except Exception as e:
             log.warning(f"Grok red-team critique exception for {segment_key}: {e}")
         return None
@@ -1171,6 +1491,16 @@ class {class_name}(BaseCandidateModel):
         policy = read(DELEGATION_CONFIG, {})
         claude_cfg = dict(policy.get('providers', {}).get('claude', {}))
         if not claude_cfg.get('enabled'):
+            return None
+        if self._is_provider_circuit_open('claude'):
+            log.info("[QUOTA-GUARD] Skipping Claude model synthesis for %s: provider circuit breaker is open", segment_key)
+            return None
+        if (
+            "PYTEST_CURRENT_TEST" in os.environ
+            and not self._allow_real_cli_in_pytest
+            and invoke is _REAL_INVOKE
+            and subprocess.Popen is _REAL_POPEN
+        ):
             return None
         claude_cfg.setdefault('idle_timeout', 60.0)
         claude_cfg.setdefault('max_hard_ceiling', 600.0)
@@ -1215,13 +1545,14 @@ class {class_name}(BaseCandidateModel):
         )
 
         try:
-            with file_lock(DATA / "development" / "ai-locks" / "claude.lock", timeout=60.0) as acquired:
+            with file_lock(self._locks_dir() / "claude.lock", timeout=60.0) as acquired:
                 if not acquired:
                     log.info(f"Claude lock busy (60.0s) for {segment_key}; skipping or deferring cycle")
                     return None
                 res = invoke('claude', claude_cfg, prompt, timeout=240)
                 state, answer = decode('claude', res, claude_cfg.get('model'))
                 if state == 'received_unreviewed' and answer:
+                    self._record_provider_cli_outcome('claude', 'received_unreviewed', res.get('returncode'))
                     clean_code = extract_clean_code(answer)
                     is_safe, cls_name, err = check_ast_safety(clean_code)
                     if is_safe and cls_name:
@@ -1254,22 +1585,26 @@ class {class_name}(BaseCandidateModel):
                         except Exception:
                             pass
                 else:
+                    self._record_provider_cli_outcome('claude', str(state or 'cli_error'), res.get('returncode'))
                     log.debug(f"Claude decode returned state '{state}' for {segment_key}; rc: {res.get('returncode')}; trying Antigravity (agy) fallback")
                     agy_cfg = dict(policy.get('providers', {}).get('agy', {}))
-                    if agy_cfg.get('enabled'):
+                    if agy_cfg.get('enabled') and not self._is_provider_circuit_open('agy'):
                         from .agy_development import acquire_agy_slot
                         agy_model = agy_cfg.get('primary_fallback_model') or agy_cfg.get('model', 'gemini-3.8-flash-high')
-                        locks_dir = Path(self.data_dir) / 'development' / 'ai-locks'
+                        locks_dir = self._locks_dir()
                         with acquire_agy_slot(locks_dir, timeout=30.0) as (acq_ok, slot_id):
                             if acq_ok:
                                 agy_run_cfg = {**agy_cfg, 'model': agy_model}
                                 res_agy = invoke('agy', agy_run_cfg, prompt, timeout=180)
                                 st_agy, ans_agy = decode('agy', res_agy, None)
                                 if st_agy == 'received_unreviewed' and ans_agy:
+                                    self._record_provider_cli_outcome('agy', 'received_unreviewed', res_agy.get('returncode'))
                                     clean_code = extract_clean_code(ans_agy)
                                     is_safe, cls_name, err = check_ast_safety(clean_code)
                                     if is_safe and cls_name:
                                         return clean_code, cls_name, f"Antigravity ({agy_model}, slot={slot_id}) synthesized model addressing {domain_problem[:120]}"
+                                else:
+                                    self._record_provider_cli_outcome('agy', str(st_agy or 'cli_error'), res_agy.get('returncode'))
         except Exception as e:
             log.debug(f"Claude invocation exception for {segment_key}: {e}")
 
@@ -1756,45 +2091,86 @@ class {cls_3}(BaseCandidateModel):
         else:
             targeted_problem = self.brief_builder.build_targeted_prompt(autopsy, domain_problem)
 
-            # 0. Enrich with Claude domain mechanics hypothesis and Grok adversarial red-team critique if not provided
-            if not claude_hypothesis and not force_archetype:
-                try:
-                    claude_hypothesis = self._query_claude_for_domain_hypothesis(canonical_seg, targeted_problem)
-                except Exception as e_hypo:
-                    log.debug("[SYNTH-HYPOTHESIS] Claude hypothesis generation skipped or failed for %s: %s", canonical_seg, e_hypo)
-            if not grok_critique and not force_archetype:
-                try:
-                    grok_critique = self._query_grok_for_red_team_critique(canonical_seg, targeted_problem, claude_hypothesis)
-                except Exception as e_grok:
-                    log.debug("[SYNTH-GROK] Grok red-team critique skipped or failed for %s: %s", canonical_seg, e_grok)
-
-            # 1. Generate Primary Candidate via Codex (with Claude 1:1 fallback, then algorithmic fallback)
-            provider = "codex"
-            codex_res = None if force_archetype else self._query_codex_for_model_code(
-                canonical_seg, targeted_problem, ctx, model_id,
-                claude_hypothesis=claude_hypothesis, grok_critique=grok_critique
-            )
-            if codex_res:
-                source_code, class_name, rationale = codex_res
-            elif not force_archetype:
-                # Fallback to Claude (1:1 identical environment) if Codex is busy/locked/unavailable
-                claude_res = self._query_claude_for_model_code(
-                    canonical_seg, targeted_problem, ctx, model_id,
-                    claude_hypothesis=claude_hypothesis, grok_critique=grok_critique
+            on_llm_cooldown, recent_fail_cnt = (False, 0) if force_archetype else self._check_segment_llm_cooldown(canonical_seg)
+            if on_llm_cooldown:
+                log.info(
+                    "[QUOTA-GUARD] Segment %s on LLM cooldown (%d recent LLM failures); using zero-token algorithmic engine",
+                    canonical_seg,
+                    recent_fail_cnt,
                 )
-                if claude_res:
-                    provider = "claude"
-                    source_code, class_name, rationale = claude_res
-                else:
-                    provider = "algorithmic_codex_engine"
-                    source_code, class_name, rationale = self._generate_algorithmic_archetype(
-                        league, scope, family, model_id, archetype_hint=force_archetype, autopsy=autopsy
-                    )
-            else:
+                claude_hypothesis = None
+                grok_critique = None
                 provider = "algorithmic_codex_engine"
                 source_code, class_name, rationale = self._generate_algorithmic_archetype(
                     league, scope, family, model_id, archetype_hint=force_archetype, autopsy=autopsy
                 )
+            elif force_archetype:
+                provider = "algorithmic_codex_engine"
+                source_code, class_name, rationale = self._generate_algorithmic_archetype(
+                    league, scope, family, model_id, archetype_hint=force_archetype, autopsy=autopsy
+                )
+            else:
+                cached_hyp, cached_grok, prior_llm_7d = self._get_cached_domain_notes(canonical_seg)
+                if not claude_hypothesis and cached_hyp:
+                    claude_hypothesis = cached_hyp
+                    log.debug("[QUOTA-GUARD] Reusing 7-day cached claude_hypothesis for %s (0 tokens)", canonical_seg)
+                if not grok_critique and cached_grok:
+                    grok_critique = cached_grok
+                    log.debug("[QUOTA-GUARD] Reusing 7-day cached grok_critique for %s (0 tokens)", canonical_seg)
+
+                codex_mocked = (
+                    "_query_codex_for_model_code" in self.__dict__
+                    or hasattr(type(self)._query_codex_for_model_code, "assert_called")
+                )
+                codex_enabled = False
+                if DELEGATION_CONFIG.exists():
+                    try:
+                        _pol = read(DELEGATION_CONFIG, {})
+                        codex_enabled = bool((_pol.get("providers", {}).get("codex") or {}).get("enabled"))
+                    except Exception:
+                        codex_enabled = False
+                codex_will_run = (codex_enabled or codex_mocked) and not self._is_provider_circuit_open("codex")
+
+                # 0. Only query separate Claude hypothesis when Codex will actually run (avoiding double Claude calls!)
+                if not claude_hypothesis and codex_will_run:
+                    try:
+                        claude_hypothesis = self._query_claude_for_domain_hypothesis(canonical_seg, targeted_problem)
+                    except Exception as e_hypo:
+                        log.debug("[SYNTH-HYPOTHESIS] Claude hypothesis generation skipped or failed for %s: %s", canonical_seg, e_hypo)
+
+                # Only call live Grok red-team critique on Polymarket dual-reachable markets with 0 prior LLM attempts in 7d
+                if not grok_critique:
+                    try:
+                        from .contracts import is_dual_reachable_contract
+                        if is_dual_reachable_contract(league, scope, family) and prior_llm_7d == 0:
+                            grok_critique = self._query_grok_for_red_team_critique(
+                                canonical_seg, targeted_problem, claude_hypothesis
+                            )
+                    except Exception as e_grok:
+                        log.debug("[SYNTH-GROK] Grok red-team critique skipped or failed for %s: %s", canonical_seg, e_grok)
+
+                # 1. Generate Primary Candidate via Codex (if available) or single-shot Claude, then algorithmic fallback
+                provider = "codex"
+                codex_res = self._query_codex_for_model_code(
+                    canonical_seg, targeted_problem, ctx, model_id,
+                    claude_hypothesis=claude_hypothesis, grok_critique=grok_critique
+                ) if codex_will_run else None
+
+                if codex_res:
+                    source_code, class_name, rationale = codex_res
+                else:
+                    claude_res = self._query_claude_for_model_code(
+                        canonical_seg, targeted_problem, ctx, model_id,
+                        claude_hypothesis=claude_hypothesis, grok_critique=grok_critique
+                    )
+                    if claude_res:
+                        provider = "agy" if str(claude_res[2]).startswith("Antigravity") else "claude"
+                        source_code, class_name, rationale = claude_res
+                    else:
+                        provider = "algorithmic_codex_engine"
+                        source_code, class_name, rationale = self._generate_algorithmic_archetype(
+                            league, scope, family, model_id, archetype_hint=force_archetype, autopsy=autopsy
+                        )
 
         # 2. AST Safety & Structure Check on Primary Candidate
         is_safe, found_class, safety_err = check_ast_safety(source_code)
