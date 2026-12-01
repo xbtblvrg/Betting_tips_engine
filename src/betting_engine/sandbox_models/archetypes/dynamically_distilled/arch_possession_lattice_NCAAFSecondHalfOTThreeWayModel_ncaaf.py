@@ -22,7 +22,7 @@ class NCAAFSecondHalfOTThreeWayModel(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id="codex_synth_ncaaf_half_2_ot_1108_102938",
+        model_id: str = "codex_synth_ncaaf_half_2_ot_1201_123627",
         version="1.0.0",
         league="NCAAF",
         scope="half_2_ot",
