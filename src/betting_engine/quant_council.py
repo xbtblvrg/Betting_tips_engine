@@ -19,7 +19,7 @@ import re
 
 log = logging.getLogger(__name__)
 import sqlite3
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor
 
 from .ai_delegation import command, decode, digest, helper_prompt, invoke, read, ROLES
@@ -324,63 +324,46 @@ def convene_quant_council(
 
     hyp_id = f"hyp_council_{clean_slug}_v{version}"
 
-    # Dynamic category synthesis from real Codex advice if available
-    codex_math_lower = (codex_advice.text if codex_advice else "").lower()
-    cat = None
-    formula = None
-    if codex_advice and len(codex_math_lower) > 20:
-        if any(w in codex_math_lower for w in ("distribution", "hazard", "negbin", "poisson", "weibull", "lattice", "dispersion")):
-            cat = "distribution_switch"
-            formula = "codex_score_distribution_formulation"
-        elif any(w in codex_math_lower for w in ("shrinkage", "bayesian", "empirical prior", "calibration", "isotonic")):
-            cat = "calibration_shrinkage"
-            formula = "codex_bayesian_calibration_shrinkage"
-        elif any(w in codex_math_lower for w in ("feature", "fatigue", "rest", "injury", "situational", "lineup")):
+    offline_note = "unavailable (provider offline or circuit-open)"
+    sports_summary = claude_advice.text.strip()[:300] if (claude_advice and claude_advice.text.strip()) else offline_note
+    codex_math = codex_advice.text.strip()[:300] if (codex_advice and codex_advice.text.strip()) else offline_note
+    grok_redteam = grok_advice.text.strip()[:300] if (grok_advice and grok_advice.text.strip()) else offline_note
+
+    # Derive category and proposed_formula_or_rule genuinely from actual AI formulation (zero static buzzword recipes)
+    primary_ai_text = ""
+    for adv in (codex_advice, claude_advice, grok_advice):
+        if adv and adv.text and adv.text.strip():
+            primary_ai_text = re.sub(r"\s+", " ", adv.text).strip()
+            break
+
+    if primary_ai_text:
+        explicit_clause = None
+        for line_part in re.split(r"\n+", (codex_advice.text if codex_advice and codex_advice.text.strip() else primary_ai_text)):
+            cand_line = re.sub(r"\s+", " ", line_part).strip()
+            if not cand_line:
+                continue
+            if re.search(r"(?:^|\b)(?:rule|formula)\s*:", cand_line, re.IGNORECASE) or re.search(r"[a-zA-Z_]\w*\s*(?:=|>=|<=)\s*[-+]?\d", cand_line):
+                explicit_clause = cand_line
+                break
+        formula = (explicit_clause if explicit_clause and len(explicit_clause) >= 12 else primary_ai_text)[:240]
+        lower_ai = primary_ai_text.lower()
+        if re.search(r"\b(ev\s*>=|ev_hurdle|min_ev|hurdle|filter|exclude|abstain|quarantine|gate)\b", lower_ai) and not re.search(
+            r"\b(alpha\s*=|damping\s*=|shrinkage\s*=|temperature\s*=|temp\s*=)\b", lower_ai
+        ):
+            cat = "empirical_ev_gate"
+        elif re.search(r"\b(rest|fatigue|b2b|back-to-back|travel|wind|weather|lineup|injury|pace)\b", lower_ai) and not re.search(
+            r"\b(alpha\s*=|damping\s*=|shrinkage\s*=|temperature\s*=|temp\s*=|calibration|dispersion)\b", lower_ai
+        ):
             cat = "feature_addition"
-            formula = "codex_situational_feature_formulation"
-        elif any(w in codex_math_lower for w in ("filter", "gate", "quarantine", "exclude", "hurdle")):
-            cat = "filter_gate"
-            formula = "codex_variance_defense_gate"
-
-    # Rotate strategy based on version progression if not derived from dynamic advice
-    if not cat or not formula:
-        if version == 1:
-            if "totals" in segment.lower() or "over" in segment.lower() or "under" in segment.lower():
-                cat = "distribution_switch" if league == "NHL" else "filter_gate"
-                formula = "negbin_overdispersion_correction" if league == "NHL" else "exclude_extreme_volatility_under"
-            elif "spread" in segment.lower() or "handicap" in segment.lower():
-                cat = "calibration_shrinkage"
-                formula = "key_number_kernel_shrinkage"
-            else:
-                cat = "filter_gate"
-                formula = "draw_protection_and_market_consensus"
-        elif version == 2:
-            if "totals" in segment.lower() or "over" in segment.lower() or "under" in segment.lower():
-                cat = "calibration_shrinkage"
-                formula = "bayesian_empirical_prior_shrinkage"
-            elif "spread" in segment.lower() or "handicap" in segment.lower():
-                cat = "feature_addition"
-                formula = "situational_fatigue_and_variance_dampening"
-            else:
-                cat = "calibration_shrinkage"
-                formula = "isotonic_calibration_smoothing"
-        elif version == 3:
-            if "totals" in segment.lower() or "over" in segment.lower() or "under" in segment.lower():
-                cat = "feature_addition"
-                formula = "situational_rest_fatigue_penalty"
-            elif "spread" in segment.lower() or "handicap" in segment.lower():
-                cat = "feature_addition"
-                formula = "rest_asymmetry_advantage_discount"
-            else:
-                cat = "filter_gate"
-                formula = "away_longshot_vig_erosion_filter"
         else:
-            cat = "filter_gate"
-            formula = "quarantine_high_variance_outliers"
-
-    sports_summary = claude_advice.text[:300] if claude_advice else f"Domain sports variance in {dossier.primary_failure_mode}"
-    codex_math = codex_advice.text[:300] if codex_advice else f"Quantitative Bayesian shrinkage on {dossier.primary_failure_mode}"
-    grok_redteam = grok_advice.text[:300] if grok_advice else "Guardrail: clamp maximum probability adjustment to ±3.5%."
+            cat = "empirical_calibration"
+    else:
+        if dossier.primary_failure_mode in ("PHANTOM_EV_ILLUSION", "UNRATED_PRIOR_DEFECT"):
+            cat = "empirical_ev_gate"
+            formula = "ev_hurdle=0.045; require calibrated positive edge (offline fallback)"
+        else:
+            cat = "empirical_calibration"
+            formula = "damping=0.88; continuous uninformative-prior calibration toward 0.50 (offline fallback)"
 
     synthesized_hyp = DiagnosticHypothesis(
         hypothesis_id=hyp_id,
@@ -427,7 +410,7 @@ def convene_quant_council(
             "chair": "Google Antigravity (agy)",
             "prime_objective": "Continuous WR improvement and cumulative net PnL uptrend",
             "decision": "Hypothesis approved for Quantitative Crucible walk-forward backtest",
-            "retained_guardrails": "Clamp adjustment to ±3.5%, preserve $0.50-$8.00 stake bounds."
+            "retained_guardrails": "Continuous valuation without hardcoded clamps, preserve $0.50-$8.00 stake bounds."
         },
         synthesized_hypothesis=synthesized_hyp.to_dict(),
         synthesized_capability_plan=synthesized_cap_plan,

@@ -224,8 +224,16 @@ class AIFeedbackLoopManager:
                         from .ai_archetype_developer import AIArchetypeDeveloperAgent
                         fpath = Path(record.source_file_path) if record.source_file_path else None
                         if fpath and fpath.exists():
+                            import os as _os
                             code_text = fpath.read_text(encoding="utf-8")
-                            agent = AIArchetypeDeveloperAgent(db_path=self.db_path)
+                            if "PYTEST_CURRENT_TEST" in _os.environ and self.db_path.parent.resolve() != DATA.resolve():
+                                agent = AIArchetypeDeveloperAgent(
+                                    db_path=self.db_path,
+                                    archetypes_dir=self.db_path.parent / "dynamically_distilled",
+                                    generated_dir=self.db_path.parent / "generated",
+                                )
+                            else:
+                                agent = AIArchetypeDeveloperAgent(db_path=self.db_path)
                             distilled = agent.distill_from_candidate(
                                 model_id=record.model_id,
                                 source_code=code_text,
@@ -545,10 +553,19 @@ class AIFeedbackLoopManager:
                 )
 
         if recent_defects:
+            import re as _re
             sections.append(f"\nRECENT OBSERVED RUNTIME IMPLEMENTATION PITFALLS IN {lg} (SYSTEM DEFECTS TO PREVENT IN CODE):")
             for idx, r in enumerate(recent_defects, 1):
                 reason = r['failure_reason'] or r['learned_insight'] or "Execution/pre-flight validation error"
-                reason_clean = str(reason).replace('\n', ' ')[:200]
+                reason_clean = str(reason).replace('\n', ' ')
+                if r['class_name']:
+                    reason_clean = reason_clean.replace(str(r['class_name']), 'CandidateModel')
+                # Strip any PascalCase class identifiers without embedding exemplar buzzwords
+                reason_clean = _re.sub(
+                    r'\b(?!DiscreteDistribution\b|BaseCandidateModel\b)[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)+(?:_[A-Za-z0-9_]+)*\b',
+                    'CandidateModel',
+                    reason_clean,
+                )[:200]
                 sections.append(
                     f"- Observed Defect {idx}: {reason_clean}\n"
                     f"  Requirement: Strictly ensure valid DiscreteDistribution output (non-negative probabilities summing to 1.0) and latency under 250ms."

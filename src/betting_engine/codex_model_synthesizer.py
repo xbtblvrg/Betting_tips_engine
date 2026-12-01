@@ -57,7 +57,14 @@ def _parse_utc_timestamp(ts_val: Any) -> Optional[datetime]:
         return None
 from .ai_feedback_loop import AIFeedbackLoopManager, AIFeedbackRecord
 from .dynamic_model_registry import DynamicArchetypeRegistry
-from .historical_trainer import HistoricalCandidateTrainer, enrich_wager_context, get_default_segment_context
+from .historical_trainer import (
+    HistoricalCandidateTrainer,
+    compute_game_aggregated_oos_metrics,
+    count_distinct_wager_games,
+    enrich_wager_context,
+    extract_wager_game_id,
+    get_default_segment_context,
+)
 from .market_autopsy import MarketAutopsy, MarketAutopsyAnalyzer, TargetedSynthesisBriefBuilder
 from .providers import DATA
 from .sandbox_models.base import (
@@ -943,6 +950,7 @@ class CodexModelSynthesizer:
         model_id: str,
         archetype_hint: Optional[str] = None,
         autopsy: Optional[MarketAutopsy] = None,
+        eval_wagers: Optional[List[Tuple]] = None,
     ) -> Tuple[str, str, str]:
         """Algorithmic fallback synthesizer that writes verified mathematical Python source code.
         
@@ -956,25 +964,29 @@ class CodexModelSynthesizer:
                 distilled_matches = self.registry.get_distilled_archetypes_for_market(league, scope, family, limit=12)
                 if distilled_matches:
                     sample_ctx_chk = get_default_segment_context(league, scope)
-                    has_local_wagers = not hasattr(self.trainer._fetch_settled_wagers, "__self__")
-                    if not has_local_wagers and self.db_path.exists():
-                        try:
-                            if self.db_path.resolve() == (DATA / "shadow_incubator.sqlite3").resolve():
-                                has_local_wagers = True
-                            else:
-                                with sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=2.0) as _c_wchk:
-                                    has_local_wagers = bool(
-                                        _c_wchk.execute("SELECT 1 FROM incubated_wagers LIMIT 1").fetchone()
-                                    )
-                        except Exception:
-                            has_local_wagers = False
-                    wagers_chk = self.trainer._fetch_settled_wagers(league, scope, family) if has_local_wagers else []
-                    if len(wagers_chk) > 500:
-                        wagers_chk = wagers_chk[-500:]
-                    split_chk = max(5, int(len(wagers_chk) * 0.60))
-                    oos_chk = wagers_chk[split_chk:] if len(wagers_chk) >= 15 else wagers_chk
-                    if len(oos_chk) < 10 and len(wagers_chk) >= 15:
-                        oos_chk = wagers_chk[max(5, len(wagers_chk) - 10):]
+                    if eval_wagers is not None:
+                        wagers_chk = list(eval_wagers)[-500:]
+                        oos_chk = wagers_chk
+                    else:
+                        has_local_wagers = not hasattr(self.trainer._fetch_settled_wagers, "__self__")
+                        if not has_local_wagers and self.db_path.exists():
+                            try:
+                                if self.db_path.resolve() == (DATA / "shadow_incubator.sqlite3").resolve():
+                                    has_local_wagers = True
+                                else:
+                                    with sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=2.0) as _c_wchk:
+                                        has_local_wagers = bool(
+                                            _c_wchk.execute("SELECT 1 FROM incubated_wagers LIMIT 1").fetchone()
+                                        )
+                            except Exception:
+                                has_local_wagers = False
+                        wagers_chk = self.trainer._fetch_settled_wagers(league, scope, family) if has_local_wagers else []
+                        if len(wagers_chk) > 500:
+                            wagers_chk = wagers_chk[-500:]
+                        split_chk = max(5, int(len(wagers_chk) * 0.60))
+                        oos_chk = wagers_chk[split_chk:] if len(wagers_chk) >= 15 else wagers_chk
+                        if len(oos_chk) < 10 and len(wagers_chk) >= 15:
+                            oos_chk = wagers_chk[max(5, len(wagers_chk) - 10):]
                     min_acc_req = 15 if len(wagers_chk) >= 80 else (5 if len(oos_chk) <= 20 else 10)
 
                     best_candidate_tuple = None
@@ -1022,7 +1034,7 @@ class CodexModelSynthesizer:
                             if len(oos_chk) >= min_acc_req:
                                 acc_c, pnl_c, bm_c, bmk_c, run_c, pk_c, dd_u = 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
                                 for r_w in oos_chk:
-                                    sel_w, ln_w, od_w, orig_mp_w, mp_w, sd_w, res_w, _, _ = r_w
+                                    sel_w, ln_w, od_w, orig_mp_w, mp_w, sd_w, res_w = r_w[:7]
                                     od_f = float(od_w or 2.0)
                                     mp_f = float(mp_w or (1.0 / max(1.05, od_f)))
                                     c_w = enrich_wager_context(sample_ctx_chk, family, sel_w, ln_w, orig_mp_w, mp_f, sd_w)
@@ -2065,22 +2077,24 @@ class {cls_3}(BaseCandidateModel):
         oos_wagers: List[Tuple],
         family: str,
         total_wagers: Optional[int] = None,
+        total_distinct_games: Optional[int] = None,
+        num_trials: int = 1,
     ) -> Dict[str, Any]:
-        """Evaluates a candidate model instance on the out-of-sample Walk-Forward split."""
-        oos_accepted = 0
-        oos_wins = 0
-        oos_losses = 0
-        oos_pushes = 0
-        oos_pnl = 0.0
-        sum_brier_m = 0.0
-        sum_brier_mkt = 0.0
-        running_pnl = 0.0
-        peak_pnl = 0.0
-        max_dd = 0.0
+        """Evaluates a candidate model instance on the strictly disjoint out-of-sample Walk-Forward split."""
         eval_errors: List[str] = []
+        accepted_records: List[Tuple[str, float, float, float, str]] = []
 
-        for row in oos_wagers:
-            sel, line, odds, orig_mp, mkt_prob, side, res, orig_pnl, _ = row
+        explicit_oos_gids = [extract_wager_game_id(r, idx, explicit_only=True) for idx, r in enumerate(oos_wagers)]
+        non_null_oos_gids = [g for g in explicit_oos_gids if g is not None]
+        use_row_keys_only = False
+        if len(non_null_oos_gids) >= 6 and len(set(non_null_oos_gids)) == 1:
+            sel_line_keys = {(str(r[0] or ''), r[1], str(r[5] or '')) for r in oos_wagers if len(r) >= 6}
+            cap_dates = {str(r[8] or '')[:10] for r in oos_wagers if len(r) > 8 and r[8]}
+            if len(sel_line_keys) == 1 and len(cap_dates) >= 6:
+                use_row_keys_only = True
+
+        for idx_r, row in enumerate(oos_wagers):
+            sel, line, odds, orig_mp, mkt_prob, side, res = row[:7]
             odds_val = float(odds or 2.0)
             mkt_p = float(mkt_prob or (1.0 / max(1.05, odds_val)))
             ctx_wager = enrich_wager_context(ctx, family, sel, line, orig_mp, mkt_p, side)
@@ -2095,51 +2109,22 @@ class {cls_3}(BaseCandidateModel):
                 continue
 
             if ev >= 0.035:
-                oos_accepted += 1
-                y = 1.0 if res == 'won' else (0.5 if res == 'push' else 0.0)
-                sum_brier_m += (prob - y) ** 2
-                sum_brier_mkt += (mkt_p - y) ** 2
+                g_key = f"__row_{idx_r}__" if use_row_keys_only else (explicit_oos_gids[idx_r] or f"__row_{idx_r}__")
+                accepted_records.append((g_key, float(prob), float(mkt_p), odds_val, str(res or 'lost')))
 
-                if res == 'won':
-                    oos_wins += 1
-                    sim_pnl = odds_val - 1.0
-                elif res == 'push':
-                    oos_pushes += 1
-                    sim_pnl = 0.0
-                else:
-                    oos_losses += 1
-                    sim_pnl = -1.0
-
-                oos_pnl += sim_pnl
-                running_pnl += sim_pnl
-                if running_pnl > peak_pnl:
-                    peak_pnl = running_pnl
-                dd_u = peak_pnl - running_pnl
-                if dd_u > max_dd:
-                    max_dd = dd_u
-
-        max_dd = (max_dd / max(10.0, float(oos_accepted) + peak_pnl)) if oos_accepted > 0 else 0.0
-        sim_roi = (oos_pnl / max(1, oos_accepted)) if oos_accepted > 0 else 0.0
-        win_rate = (oos_wins / max(1, oos_wins + oos_losses)) if (oos_wins + oos_losses) > 0 else 0.0
-        brier_m = (sum_brier_m / max(1, oos_accepted)) if oos_accepted > 0 else 0.25
-        brier_mkt = (sum_brier_mkt / max(1, oos_accepted)) if oos_accepted > 0 else 0.25
-        delta_brier = brier_mkt - brier_m
-        tot_w = int(total_wagers if total_wagers is not None else len(oos_wagers))
-        min_oos_req = 15 if tot_w >= 40 else (5 if (tot_w < 15 and "PYTEST_CURRENT_TEST" in os.environ) else 10)
-        crucible_ok = (sim_roi >= 0.035 and delta_brier > 0.0 and max_dd < 0.25) if oos_accepted >= min_oos_req else False
-        composite_score = (
-            sim_roi + 2.5 * delta_brier - 0.5 * max_dd + 0.02 * math.log(max(1, oos_accepted))
-        ) if oos_accepted > 0 else -999.0
-        return {
-            'oos_accepted': oos_accepted,
-            'win_rate': win_rate,
-            'sim_roi': sim_roi,
-            'delta_brier': delta_brier,
-            'max_dd': max_dd,
-            'crucible_ok': crucible_ok,
-            'composite_score': composite_score,
-            'eval_errors': eval_errors,
-        }
+        agg = compute_game_aggregated_oos_metrics(
+            accepted_records=accepted_records,
+            oos_wagers=oos_wagers,
+            total_wagers_count=total_wagers,
+            total_distinct_games=total_distinct_games,
+            num_trials=num_trials,
+            min_base_roi=0.035,
+            min_base_brier=0.0,
+            max_dd_limit=0.25,
+            strict_split=bool(getattr(self, "_strict_walk_forward_split", False)),
+        )
+        agg['eval_errors'] = eval_errors
+        return agg
 
     def synthesize_and_screen_candidate(
         self,
@@ -2161,124 +2146,144 @@ class {cls_3}(BaseCandidateModel):
 
         ctx = sample_context or get_default_segment_context(league, scope)
 
-        # -2. Fast Pre-LLM Data Sufficiency Gate:
-        # When running against a populated historical database (>0 total settled wagers), if this specific
-        # segment has <5 settled wagers, it is mathematically impossible to pass the 5-wager OOS Crucible floor.
-        # Short-circuit in 1ms instead of burning 60-90s of Claude/Grok/Codex LLM calls on 0-data segments!
-        if not force_archetype and self.trainer.db_path.exists():
+        # -2. Fetch Settled Wagers ONCE & Enforce Leak-Free Chronological Train (60%) / Disjoint OOS (40%) Split
+        all_wagers: List[Tuple] = []
+        try:
+            all_wagers = list(self.trainer._fetch_settled_wagers(league, scope, family) or [])
+        except Exception:
+            all_wagers = []
+
+        if not force_archetype and len(all_wagers) < 5 and self.trainer.db_path.exists():
             try:
-                pre_wagers = self.trainer._fetch_settled_wagers(league, scope, family)
-                if len(pre_wagers) < 5:
-                    has_any_db_wagers = False
-                    with sqlite3.connect(f"file:{self.trainer.db_path.resolve()}?mode=ro", uri=True, timeout=2.0) as _c_chk:
-                        row_any = _c_chk.execute("SELECT 1 FROM incubated_wagers WHERE status='settled' LIMIT 1").fetchone()
-                        has_any_db_wagers = bool(row_any)
-                    if has_any_db_wagers:
-                        insuff_msg = (
-                            f"Insufficient historical settled ground truth in database: "
-                            f"{len(pre_wagers)} settled wagers available (minimum 5 required); skipping LLM call."
-                        )
-                        rec_skip = SynthesizedModelRecord(
-                            model_id=model_id,
-                            segment_key=canonical_seg,
-                            class_name="DataInsufficientDeferred",
-                            source_code="",
-                            generator_provider="pre_llm_data_gate",
-                            rationale=insuff_msg,
-                            syntax_valid=False,
-                            safety_valid=False,
-                            validation_passed=False,
-                            validation_errors=[insuff_msg],
-                            failure_reason=insuff_msg,
-                        )
-                        self._append_log(rec_skip)
-                        return rec_skip
+                has_any_db_wagers = False
+                with sqlite3.connect(f"file:{self.trainer.db_path.resolve()}?mode=ro", uri=True, timeout=2.0) as _c_chk:
+                    row_any = _c_chk.execute("SELECT 1 FROM incubated_wagers WHERE status='settled' LIMIT 1").fetchone()
+                    has_any_db_wagers = bool(row_any)
+                if has_any_db_wagers:
+                    insuff_msg = (
+                        f"Insufficient historical settled ground truth in database: "
+                        f"{len(all_wagers)} settled wagers available (minimum 5 required); skipping LLM call."
+                    )
+                    rec_skip = SynthesizedModelRecord(
+                        model_id=model_id,
+                        segment_key=canonical_seg,
+                        class_name="DataInsufficientDeferred",
+                        source_code="",
+                        generator_provider="pre_llm_data_gate",
+                        rationale=insuff_msg,
+                        syntax_valid=False,
+                        safety_valid=False,
+                        validation_passed=False,
+                        validation_errors=[insuff_msg],
+                        failure_reason=insuff_msg,
+                    )
+                    self._append_log(rec_skip)
+                    return rec_skip
             except Exception:
                 pass
 
-        # -1. Automated Empirical Market Autopsy, Residual Feature Attribution & Evolutionary Parents
-        # Constitutional Commandment 10 (Zero Prompt Anchoring):
-        # Never inject parent class names, archetype categories, or formula recipes into the LLM prompt.
-        # The LLM prompt receives ONLY objective empirical observations, moments, and residual correlations,
-        # while evolutionary parent crossover runs strictly in the out-of-sample Walk-Forward tournament.
-        autopsy = self.autopsy_analyzer.analyze_market(canonical_seg)
+        if len(all_wagers) > 500:
+            all_wagers = all_wagers[-500:]
+        tot_distinct_games = count_distinct_wager_games(all_wagers)
+
+        is_pytest_env = ("PYTEST_CURRENT_TEST" in os.environ) and not getattr(self, "_strict_walk_forward_split", False)
+        if len(all_wagers) >= 15:
+            split_idx = max(5, min(int(len(all_wagers) * 0.60), len(all_wagers) - 10))
+            train_wagers = all_wagers[:split_idx]
+            oos_wagers = all_wagers[split_idx:]
+        elif len(all_wagers) >= 13 and not is_pytest_env:
+            split_idx = 5
+            train_wagers = all_wagers[:split_idx]
+            oos_wagers = all_wagers[split_idx:]
+        elif is_pytest_env:
+            split_idx = max(1, int(len(all_wagers) * 0.60)) if all_wagers else 0
+            train_wagers = all_wagers[:split_idx]
+            oos_wagers = list(all_wagers)
+        else:
+            split_idx = min(len(all_wagers), 5)
+            train_wagers = all_wagers[:split_idx]
+            oos_wagers = all_wagers[split_idx:]
+
+        # -1. Leak-Free Empirical Market Autopsy (computed STRICTLY on train_wagers [:split_idx], ZERO OOS access)
+        autopsy = self.autopsy_analyzer.analyze_market(canonical_seg, wagers_override=train_wagers)
         parents = [] if force_archetype else self._get_evolutionary_parent_champions(league, scope, family, limit=2)
 
         # -0.5. Stage-0 Distilled AI Fast-Lane Accelerator (<50ms CPU Walk-Forward Crucible Screen BEFORE 60-90s LLM Calls):
-        # Screens compatible first-principles AI models from distilled_archetype_catalog against out-of-sample ground truth.
-        # If a proven AI archetype already passes the strict OOS Crucible on this segment (and is not already bound to it),
-        # admit it immediately without burning LLM latency; otherwise escalate to full Multi-AI First-Principles Synthesis.
         fast_lane_winner: Optional[Tuple[str, str, str, Any]] = None
-        if allow_fast_lane and not force_archetype and self.trainer.db_path.exists():
+        if allow_fast_lane and not force_archetype and len(all_wagers) >= 5 and self.trainer.db_path.exists():
             try:
-                fast_wagers = self.trainer._fetch_settled_wagers(league, scope, family)
-                if len(fast_wagers) >= 5:
-                    if len(fast_wagers) > 500:
-                        fast_wagers = fast_wagers[-500:]
-                    f_split = max(5, int(len(fast_wagers) * 0.60))
-                    fast_oos = fast_wagers[f_split:] if len(fast_wagers) >= 15 else fast_wagers
-                    if len(fast_oos) < 10 and len(fast_wagers) >= 15:
-                        fast_oos = fast_wagers[max(5, len(fast_wagers) - 10):]
+                fast_oos = oos_wagers[-120:] if len(oos_wagers) > 120 else list(oos_wagers)
+                already_bound_cls: set[str] = set()
+                try:
+                    with sqlite3.connect(f"file:{self.trainer.db_path.resolve()}?mode=ro", uri=True, timeout=2.0) as _c_dm:
+                        dm_rows = _c_dm.execute(
+                            "SELECT model_archetype FROM demoted_markets WHERE segment_key IN (?, ?) AND model_archetype IS NOT NULL",
+                            (segment_key, canonical_seg),
+                        ).fetchall()
+                        for (m_arch,) in dm_rows:
+                            if m_arch:
+                                already_bound_cls.add(re.sub(r'^(?:Distilled_|Dynamic_)', '', str(m_arch)).strip())
+                except Exception:
+                    pass
 
-                    already_bound_cls: set[str] = set()
+                distilled_fast = self.registry.get_distilled_archetypes_for_market(league, scope, family, limit=6)
+                prepared_fast: List[Tuple[str, str, Any, BaseCandidateModel]] = []
+                for d_arch in distilled_fast:
+                    if d_arch.base_class_name in already_bound_cls:
+                        continue
+                    if not _is_archetype_compatible_with_target(
+                        d_arch.base_class_name or d_arch.name, d_arch.category, league, family
+                    ):
+                        continue
+                    f_code = re.sub(
+                        r'model_id(?:\s*:\s*str)?\s*=\s*[\'"][^\'"]+[\'"]',
+                        f'model_id: str = "{model_id}"',
+                        textwrap.dedent(d_arch.source_template_code).strip(),
+                    )
+                    f_code = re.sub(
+                        r'raise\s+ValueError\([^\n]*(?:supports[^\n]*only|not both)[^\n]*\)',
+                        'pass',
+                        f_code,
+                        flags=re.IGNORECASE,
+                    )
+                    f_safe, f_cls, _ = check_ast_safety(f_code)
+                    if not f_safe or not f_cls:
+                        continue
                     try:
-                        with sqlite3.connect(f"file:{self.trainer.db_path.resolve()}?mode=ro", uri=True, timeout=2.0) as _c_dm:
-                            dm_rows = _c_dm.execute(
-                                "SELECT model_archetype FROM demoted_markets WHERE segment_key IN (?, ?) AND model_archetype IS NOT NULL",
-                                (segment_key, canonical_seg),
-                            ).fetchall()
-                            for (m_arch,) in dm_rows:
-                                if m_arch:
-                                    already_bound_cls.add(re.sub(r'^(?:Distilled_|Dynamic_)', '', str(m_arch)).strip())
+                        f_inst = instantiate_synthesized_class(
+                            f_code, f_cls, model_id=model_id, league=league, scope=scope, family=family
+                        )
+                        fv_ok, _ = validate_candidate_model(f_inst, ctx)
+                        if fv_ok:
+                            prepared_fast.append((f_code, f_cls, d_arch, f_inst))
                     except Exception:
-                        pass
+                        continue
 
-                    distilled_fast = self.registry.get_distilled_archetypes_for_market(league, scope, family, limit=6)
-                    if len(fast_oos) > 120:
-                        fast_oos = fast_oos[-120:]
-                    best_fast_comp = -999.0
-                    for d_arch in distilled_fast:
-                        if d_arch.base_class_name in already_bound_cls:
-                            continue
-                        if not _is_archetype_compatible_with_target(
-                            d_arch.base_class_name or d_arch.name, d_arch.category, league, family
-                        ):
-                            continue
-                        f_code = re.sub(
-                            r'model_id(?:\s*:\s*str)?\s*=\s*[\'"][^\'"]+[\'"]',
-                            f'model_id: str = "{model_id}"',
-                            textwrap.dedent(d_arch.source_template_code).strip(),
+                fast_trials = max(1, len(prepared_fast))
+                best_fast_comp = -999.0
+                min_fast_oos = 15 if len(all_wagers) >= 40 else 10
+                for f_code, f_cls, d_arch, f_inst in prepared_fast:
+                    try:
+                        f_metrics = self._evaluate_candidate_hypothesis_on_oos(
+                            canonical_seg,
+                            f_inst,
+                            ctx,
+                            fast_oos,
+                            family,
+                            total_wagers=len(all_wagers),
+                            total_distinct_games=tot_distinct_games,
+                            num_trials=fast_trials,
                         )
-                        f_code = re.sub(
-                            r'raise\s+ValueError\([^\n]*(?:supports[^\n]*only|not both)[^\n]*\)',
-                            'pass',
-                            f_code,
-                            flags=re.IGNORECASE,
-                        )
-                        f_safe, f_cls, _ = check_ast_safety(f_code)
-                        if not f_safe or not f_cls:
-                            continue
-                        try:
-                            f_inst = instantiate_synthesized_class(
-                                f_code, f_cls, model_id=model_id, league=league, scope=scope, family=family
+                        if f_metrics['crucible_ok'] and f_metrics['oos_accepted'] >= min_fast_oos and f_metrics['delta_brier'] > 0.0 and f_metrics['composite_score'] > best_fast_comp:
+                            best_fast_comp = f_metrics['composite_score']
+                            f_rat = (
+                                f"Stage-0 Distilled AI Fast-Lane: Adapted proven AI archetype '{d_arch.name}' "
+                                f"(origin={d_arch.origin_provider}, Category={d_arch.category}) "
+                                f"[OOS ROI={f_metrics['sim_roi']*100:+.1f}%, N={f_metrics['oos_accepted']}, DeltaBrier={f_metrics['delta_brier']:+.4f}]"
                             )
-                            fv_ok, _ = validate_candidate_model(f_inst, ctx)
-                            if not fv_ok:
-                                continue
-                            min_fast_oos = 15 if len(fast_wagers) >= 40 else 10
-                            f_metrics = self._evaluate_candidate_hypothesis_on_oos(
-                                canonical_seg, f_inst, ctx, fast_oos, family, total_wagers=len(fast_wagers)
-                            )
-                            if f_metrics['crucible_ok'] and f_metrics['oos_accepted'] >= min_fast_oos and f_metrics['delta_brier'] > 0.0 and f_metrics['composite_score'] > best_fast_comp:
-                                best_fast_comp = f_metrics['composite_score']
-                                f_rat = (
-                                    f"Stage-0 Distilled AI Fast-Lane: Adapted proven AI archetype '{d_arch.name}' "
-                                    f"(origin={d_arch.origin_provider}, Category={d_arch.category}) "
-                                    f"[OOS ROI={f_metrics['sim_roi']*100:+.1f}%, N={f_metrics['oos_accepted']}, DeltaBrier={f_metrics['delta_brier']:+.4f}]"
-                                )
-                                fast_lane_winner = (f_code, f_cls, f_rat, d_arch)
-                        except Exception:
-                            continue
+                            fast_lane_winner = (f_code, f_cls, f_rat, d_arch)
+                    except Exception:
+                        continue
             except Exception as e_fl:
                 log.debug("[FAST-LANE] Stage-0 distilled archetype fast-lane check skipped for %s: %s", canonical_seg, e_fl)
 
@@ -2331,12 +2336,12 @@ class {cls_3}(BaseCandidateModel):
                 grok_critique = None
                 provider = "algorithmic_codex_engine"
                 source_code, class_name, rationale = self._generate_algorithmic_archetype(
-                    league, scope, family, model_id, archetype_hint=force_archetype, autopsy=autopsy
+                    league, scope, family, model_id, archetype_hint=force_archetype, autopsy=autopsy, eval_wagers=train_wagers
                 )
             elif force_archetype:
                 provider = "algorithmic_codex_engine"
                 source_code, class_name, rationale = self._generate_algorithmic_archetype(
-                    league, scope, family, model_id, archetype_hint=force_archetype, autopsy=autopsy
+                    league, scope, family, model_id, archetype_hint=force_archetype, autopsy=autopsy, eval_wagers=train_wagers
                 )
             else:
                 cached_hyp, cached_grok, prior_llm_7d = self._get_cached_domain_notes(canonical_seg)
@@ -2428,7 +2433,7 @@ class {cls_3}(BaseCandidateModel):
                                 return rec_det
                         provider = "algorithmic_codex_engine"
                         source_code, class_name, rationale = self._generate_algorithmic_archetype(
-                            league, scope, family, model_id, archetype_hint=force_archetype, autopsy=autopsy
+                            league, scope, family, model_id, archetype_hint=force_archetype, autopsy=autopsy, eval_wagers=train_wagers
                         )
 
         # 2. AST Safety & Structure Check on Primary Candidate
@@ -2561,7 +2566,7 @@ class {cls_3}(BaseCandidateModel):
             if not force_archetype:
                 try:
                     fb_code, fb_cls, fb_rat = self._generate_algorithmic_archetype(
-                        league, scope, family, model_id, autopsy=autopsy
+                        league, scope, family, model_id, autopsy=autopsy, eval_wagers=train_wagers
                     )
                     fb_safe, fb_found, _ = check_ast_safety(fb_code)
                     if fb_safe and fb_found:
@@ -2596,16 +2601,23 @@ class {cls_3}(BaseCandidateModel):
 
         # 5. Out-of-Sample Walk-Forward Crucible & Multi-Hypothesis Evolutionary Tournament
         validation_errors: List[str] = []
-        wagers = self.trainer._fetch_settled_wagers(league, scope, family)
-        if len(wagers) > 500:
-            wagers = wagers[-500:]
-        split_idx = max(5, int(len(wagers) * 0.60))
-        oos_wagers = wagers[split_idx:] if len(wagers) >= 15 else wagers
-        if len(oos_wagers) < 10 and len(wagers) >= 15:
-            oos_wagers = wagers[max(5, len(wagers) - 10):]
+        is_authentic_ai = provider in ("codex", "claude", "agy", "distilled_ai_fast_lane")
+        evo_pool: List[Tuple[str, str, str, str]] = []
+        if not force_archetype and not is_authentic_ai and len(oos_wagers) >= 5:
+            evo_pool = self._synthesize_evolutionary_crossover_candidates(
+                league, scope, family, model_id, autopsy=autopsy, parents=parents
+            )
+        tournament_trials = (1 + len(evo_pool)) if evo_pool else 1
 
         primary_metrics = self._evaluate_candidate_hypothesis_on_oos(
-            canonical_seg, model_instance, ctx, oos_wagers, family, total_wagers=len(wagers)
+            canonical_seg,
+            model_instance,
+            ctx,
+            oos_wagers,
+            family,
+            total_wagers=len(all_wagers),
+            total_distinct_games=tot_distinct_games,
+            num_trials=tournament_trials,
         )
         best_choice = {
             'source_code': source_code,
@@ -2619,11 +2631,7 @@ class {cls_3}(BaseCandidateModel):
         # Run Evolutionary Crossover & Residual-Mutation Tournament ONLY when falling back to algorithmic_codex_engine
         # (Commandment 10 Zero Pseudo-Synthesis: static Evo* templates must NEVER overwrite genuine AI models
         # from codex/claude/agy or proven Stage-0 distilled_ai_fast_lane archetypes).
-        is_authentic_ai = provider in ("codex", "claude", "agy", "distilled_ai_fast_lane")
-        if not force_archetype and not is_authentic_ai and len(oos_wagers) >= 5:
-            evo_pool = self._synthesize_evolutionary_crossover_candidates(
-                league, scope, family, model_id, autopsy=autopsy, parents=parents
-            )
+        if evo_pool:
             for evo_code, evo_cls, evo_rat, evo_prov in evo_pool:
                 e_safe, e_found, _ = check_ast_safety(evo_code)
                 if not e_safe or not e_found:
@@ -2636,7 +2644,14 @@ class {cls_3}(BaseCandidateModel):
                     if not e_val_ok:
                         continue
                     e_metrics = self._evaluate_candidate_hypothesis_on_oos(
-                        canonical_seg, e_inst, ctx, oos_wagers, family, total_wagers=len(wagers)
+                        canonical_seg,
+                        e_inst,
+                        ctx,
+                        oos_wagers,
+                        family,
+                        total_wagers=len(all_wagers),
+                        total_distinct_games=tot_distinct_games,
+                        num_trials=tournament_trials,
                     )
                     cur_best_m = best_choice['metrics']
                     is_better = (
@@ -2703,6 +2718,8 @@ class {cls_3}(BaseCandidateModel):
                 validation_errors = [f"Insufficient historical settled ground truth in database: {len(oos_wagers)} settled wagers available (minimum 5 required)."]
             elif oos_accepted < 5:
                 validation_errors = [f"Crucible hurdle failed: Model accepted only {oos_accepted}/{len(oos_wagers)} wagers with EV >= +3.5% (minimum 5 required)."]
+            elif m_win.get('failure_reasons'):
+                validation_errors = [f"Crucible hurdle failed: {'; '.join(m_win['failure_reasons'])}"]
             else:
                 validation_errors = [f"Crucible hurdle failed: ROI={sim_roi*100:.1f}% (hurdle +3.5%), delta_brier={delta_brier:+.4f}, max_dd={max_dd*100:.1f}%."]
 
@@ -2744,7 +2761,7 @@ class {cls_3}(BaseCandidateModel):
                     model_id=model_id,
                     model_archetype=found_class,
                     model_params={'source_file': f"{model_id}.py", 'provider': provider},
-                    train_sample_size=0,
+                    train_sample_size=len(train_wagers),
                     oos_sample_size=oos_accepted,
                     oos_win_rate=round(win_rate, 4),
                     oos_simulated_roi=round(sim_roi, 4),

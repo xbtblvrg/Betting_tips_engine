@@ -654,5 +654,21 @@ def evaluate_crucible_candidate(
                     elif surface == 'clay' and side == 'under' and eff_line >= 22.5:
                         p_adjusted = min(0.95, round(p_adjusted + 0.025, 4))
 
+        # 5. AI-Formulated Empirical Calibration & EV Gates (First-Principles Continuous Rules)
+        elif cat in ('empirical_calibration', 'empirical_ev_gate'):
+            from .quant_crucible import parse_continuous_hypothesis_params, _apply_continuous_calibration
+            ai_p = parse_continuous_hypothesis_params(f"{r.proposed_formula_or_rule or ''}; {r.rationale or ''}")
+            t_side = ai_p.get('target_side')
+            if t_side is None or side == t_side:
+                def_damp = 0.88 if (cat == 'empirical_calibration' and not any(k in ai_p for k in ('temperature', 'alpha', 'damping', 'bias'))) else None
+                p_adjusted = _apply_continuous_calibration(p_adjusted, ai_p, default_damping=def_damp)
+                hurdle_v = ai_p.get('ev_hurdle')
+                if hurdle_v is None and cat == 'empirical_ev_gate':
+                    hurdle_v = 0.040
+                if hurdle_v is not None:
+                    eff_ev = p_adjusted * odds - 1.0
+                    if eff_ev < float(hurdle_v):
+                        return False, f"crucible_empirical_ev_gate:{hid}:below_hurdle", None
+
     return True, None, p_adjusted
 

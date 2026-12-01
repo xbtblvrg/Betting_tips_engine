@@ -8,10 +8,88 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 import json
 import math
+import re
 import sqlite3
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .hypothesis_engine import ResearchRecord
+
+
+def parse_continuous_hypothesis_params(text: str) -> Dict[str, Any]:
+    """Extracts continuous calibration & EV-hurdle parameters from an AI-formulated hypothesis string."""
+    params: Dict[str, Any] = {}
+    if not text:
+        return params
+    s = str(text)
+
+    m_ev_pct = re.search(r'(?:ev_hurdle|min_ev|ev|edge|hurdle)\s*(?:>=|>|=|:)\s*\+?(\d+(?:\.\d+)?)\s*%', s, re.IGNORECASE)
+    m_ev_dec = re.search(r'(?:ev_hurdle|min_ev|ev|edge|hurdle)\s*(?:>=|>|=|:)\s*\+?(0\.\d+)', s, re.IGNORECASE)
+    if m_ev_pct:
+        params['ev_hurdle'] = max(0.0, min(0.25, float(m_ev_pct.group(1)) / 100.0))
+    elif m_ev_dec:
+        params['ev_hurdle'] = max(0.0, min(0.25, float(m_ev_dec.group(1))))
+
+    m_temp = re.search(r'\b(?:temperature|temp|tau)\s*(?:=|:)\s*(\d+(?:\.\d+)?)', s, re.IGNORECASE)
+    if m_temp:
+        val_t = float(m_temp.group(1))
+        if 0.40 <= val_t <= 3.00:
+            params['temperature'] = val_t
+
+    m_alpha = re.search(r'\b(?:dispersion_alpha|dispersion|alpha)\s*(?:=|:)\s*(\d+(?:\.\d+)?)', s, re.IGNORECASE)
+    if m_alpha:
+        val_a = float(m_alpha.group(1))
+        if 0.01 <= val_a <= 5.00:
+            params['alpha'] = val_a
+
+    m_damp = re.search(r'\b(?:damping|model_weight|weight)\s*(?:=|:)\s*(0\.\d+)', s, re.IGNORECASE)
+    if m_damp:
+        val_d = float(m_damp.group(1))
+        if 0.30 <= val_d <= 0.995:
+            params['damping'] = val_d
+
+    m_shrink = re.search(r'\b(?:shrinkage|prior_weight)\s*(?:=|:)\s*(\d+(?:\.\d+)?)\s*(%)?', s, re.IGNORECASE)
+    if m_shrink:
+        raw_sh = float(m_shrink.group(1))
+        sh_val = raw_sh / 100.0 if m_shrink.group(2) else raw_sh
+        if 0.005 <= sh_val <= 0.65:
+            params['damping'] = round(1.0 - sh_val, 4)
+
+    m_bias = re.search(r'\b(?:bias|shift|intercept)\s*(?:=|:)\s*([-+]?\d+(?:\.\d+)?)', s, re.IGNORECASE)
+    if m_bias:
+        val_b = float(m_bias.group(1))
+        if -0.25 <= val_b <= 0.25:
+            params['bias'] = val_b
+
+    side_match = re.search(r"\bside\s*==\s*['\"](over|under|home|away|draw)['\"]", s, re.IGNORECASE)
+    if side_match:
+        params['target_side'] = side_match.group(1).lower()
+
+    return params
+
+
+def _apply_continuous_calibration(p_orig: float, params: Dict[str, Any], default_damping: Optional[float] = None) -> float:
+    """Applies smooth logit/prior probability calibration from parsed AI parameters without bookmaker vig blending."""
+    p = max(0.01, min(0.99, float(p_orig)))
+    logit_p = math.log(p / (1.0 - p))
+
+    tau = float(params.get('temperature') or 1.0)
+    if 'alpha' in params and 'temperature' not in params:
+        alpha_v = float(params['alpha'])
+        tau = (1.0 + 0.35 * (alpha_v - 1.0)) if alpha_v > 1.0 else (1.0 + 0.45 * alpha_v)
+    tau = max(0.55, min(2.50, tau))
+    if abs(tau - 1.0) > 1e-6:
+        logit_p = logit_p / tau
+        p = 1.0 / (1.0 + math.exp(-logit_p))
+
+    damp = params.get('damping', default_damping)
+    if damp is not None:
+        w = max(0.30, min(0.995, float(damp)))
+        p = w * p + (1.0 - w) * 0.50
+
+    if 'bias' in params:
+        p = p + float(params['bias'])
+
+    return round(max(0.01, min(0.99, p)), 4)
 
 
 @dataclass
@@ -51,12 +129,31 @@ def apply_hypothesis_simulation(
     p_orig = max(0.01, min(0.99, p_orig))
     cat = record.category
     rule = record.proposed_formula_or_rule.lower()
+    combined_spec = f"{record.proposed_formula_or_rule or ''}; {record.rationale or ''}"
+    ai_params = parse_continuous_hypothesis_params(combined_spec)
+    side = str(payload.get('side') or '').lower()
 
-    # 1. Filter Gate Simulations
+    # 0. AI-Formulated Continuous Calibration & Empirical EV Gate Evaluation
+    if cat in ('empirical_calibration', 'empirical_ev_gate'):
+        target_side = ai_params.get('target_side')
+        side_applies = (target_side is None) or (side == target_side)
+        default_damp = 0.88 if (cat == 'empirical_calibration' and not any(k in ai_params for k in ('temperature', 'alpha', 'damping', 'bias'))) else None
+        p_cal = _apply_continuous_calibration(p_orig, ai_params, default_damping=default_damp) if side_applies else p_orig
+
+        hurdle = ai_params.get('ev_hurdle')
+        if hurdle is None and cat == 'empirical_ev_gate':
+            hurdle = 0.040
+        if hurdle is not None and side_applies:
+            raw_ev = payload.get('expected_roi') if payload.get('expected_roi') is not None else payload.get('ev')
+            eff_ev = float(raw_ev) if raw_ev is not None else (p_cal * odds - 1.0)
+            if eff_ev < float(hurdle):
+                return None, False
+        return p_cal, True
+
+    # 1. Filter Gate Simulations (legacy + parameterized EV hurdles)
     if cat == 'filter_gate':
         context = payload.get('game_context', {})
         is_b2b = context.get('back_to_back') is True or context.get('rest_days') == 0
-        side = payload.get('side', '').lower()
         if 'b2b' in rule and is_b2b and 'under' in rule and side == 'under':
             return None, False  # Filtered out (bet avoided)
         if 'draw_protection' in rule or 'three_way' in rule or 'away_draw' in rule:
@@ -73,12 +170,21 @@ def apply_hypothesis_simulation(
             ev = float(payload.get('expected_roi') or payload.get('ev') or 0.0)
             if ev < 0.045:
                 return None, False
+        if 'ev_hurdle' in ai_params:
+            target_side = ai_params.get('target_side')
+            if target_side is None or side == target_side:
+                raw_ev = payload.get('expected_roi') if payload.get('expected_roi') is not None else payload.get('ev')
+                eff_ev = float(raw_ev) if raw_ev is not None else (p_orig * odds - 1.0)
+                if eff_ev < float(ai_params['ev_hurdle']):
+                    return None, False
 
         return p_orig, True
 
     # 2. Calibration Shrinkage Simulations
     elif cat == 'calibration_shrinkage':
-        # Pure independent Bayesian shrinkage toward uninformative prior (0.50), never bookmaker vig
+        if any(k in ai_params for k in ('temperature', 'alpha', 'damping', 'bias')):
+            return _apply_continuous_calibration(p_orig, ai_params), True
+        # Pure independent uninformative-prior shrinkage (0.50), never bookmaker vig
         p_prior = 0.50
         p_adjusted = 0.88 * p_orig + 0.12 * p_prior
         return round(p_adjusted, 4), True
@@ -424,6 +530,44 @@ def run_crucible_walk_forward(
             if delta_w < -3.0:
                 failures.append(f"Recent rolling window ({w_name}) degraded by {delta_w}% ROI")
 
+    # Chronological Expanding Walk-Forward Folds (strictly out-of-time fold stability check)
+    chronological_folds = {}
+    if len(decisions) >= 8:
+        n_dec = len(decisions)
+        f1_start, f1_end = max(2, int(n_dec * 0.40)), max(4, int(n_dec * 0.70))
+        fold_slices = (('oos_fold_1', decisions[f1_start:f1_end]), ('oos_fold_2', decisions[f1_end:]))
+        degraded_folds = 0
+        for f_name, f_dec in fold_slices:
+            if not f_dec:
+                continue
+            f_base_brier = sum((d['probability'] - (1.0 if d['status'] == 'won' else 0.0)) ** 2 for d in f_dec) / len(f_dec)
+            f_base_stk = sum(float(d['payload'].get('stake', 1.0)) for d in f_dec)
+            f_base_roi = (sum(d['pnl'] for d in f_dec) / f_base_stk * 100.0) if f_base_stk > 0 else 0.0
+
+            f_cand_brier_s, f_cand_pnl, f_cand_stk, f_cand_cnt = 0.0, 0.0, 0.0, 0
+            for d in f_dec:
+                p_c, inc = apply_hypothesis_simulation(d, record)
+                if inc and p_c is not None:
+                    f_cand_cnt += 1
+                    y_f = 1.0 if d['status'] == 'won' else 0.0
+                    f_cand_brier_s += (p_c - y_f) ** 2
+                    f_cand_pnl += d['pnl']
+                    f_cand_stk += float(d['payload'].get('stake', 1.0))
+            f_cand_brier = (f_cand_brier_s / f_cand_cnt) if f_cand_cnt > 0 else f_base_brier
+            f_cand_roi = (f_cand_pnl / f_cand_stk * 100.0) if f_cand_stk > 0 else f_base_roi
+            f_brier_imp = round(f_base_brier - f_cand_brier, 4)
+            f_roi_delta = round(f_cand_roi - f_base_roi, 2)
+            chronological_folds[f_name] = {
+                'fold_size': len(f_dec),
+                'retained_bets': f_cand_cnt,
+                'brier_improvement': f_brier_imp,
+                'roi_delta_pct': f_roi_delta,
+            }
+            if f_roi_delta < -3.0 and f_brier_imp < -0.002:
+                degraded_folds += 1
+        if len(decisions) >= 16 and degraded_folds >= 2:
+            failures.append("Candidate degraded both chronological out-of-time walk-forward folds")
+
     # Acceptance Gates
     is_quarantined = (
         record.league in ('CHALLENGER', 'ITF')
@@ -462,6 +606,7 @@ def run_crucible_walk_forward(
             'retained_bets_count': cand_count,
             'candidate_pnl': round(cand_pnl, 2),
             'baseline_pnl': round(base_pnl, 2),
-            'multi_window_rolling_evaluation': rolling_windows
+            'multi_window_rolling_evaluation': rolling_windows,
+            'chronological_walk_forward_folds': chronological_folds,
         }
     )

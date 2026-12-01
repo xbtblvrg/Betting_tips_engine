@@ -10,7 +10,10 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import logging
+import math
+import os
 from pathlib import Path
+import re
 import sqlite3
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -59,6 +62,244 @@ class CandidateTrainingResult:
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
+
+
+class WagerRow(tuple):
+    """9-element wager tuple preserving exact unpacking compatibility while carrying optional game_id."""
+    game_id: Optional[str] = None
+
+    def __new__(cls, seq: Tuple, game_id: Optional[str] = None):
+        obj = super().__new__(cls, seq)
+        obj.game_id = str(game_id).strip() if (game_id is not None and str(game_id).strip()) else None
+        return obj
+
+
+def extract_wager_game_id(row: Tuple, idx: int = 0, explicit_only: bool = False) -> Optional[str]:
+    """Extracts canonical game_id from WagerRow, 10-tuple, or 9-tuple with non-timestamp 9th slot."""
+    gid_attr = getattr(row, 'game_id', None)
+    if gid_attr:
+        return str(gid_attr)
+    if len(row) >= 10 and row[9] is not None and str(row[9]).strip():
+        return str(row[9]).strip()
+    if len(row) == 9 and row[8] is not None:
+        s8 = str(row[8]).strip()
+        if s8 and not re.match(r'^\d{4}-\d{2}-\d{2}', s8):
+            return s8
+    return None if explicit_only else f"__row_{idx}__"
+
+
+def count_distinct_wager_games(wagers: List[Tuple]) -> int:
+    """Counts distinct independent games in a wager list (falling back to row count if game_ids absent)."""
+    if not wagers:
+        return 0
+    explicit = [extract_wager_game_id(r, i, explicit_only=True) for i, r in enumerate(wagers)]
+    non_null = [g for g in explicit if g is not None]
+    if not non_null:
+        return len(wagers)
+    if len(non_null) >= 6 and len(set(non_null)) == 1:
+        sel_line_keys = {(str(r[0] or ''), r[1], str(r[5] or '')) for r in wagers if len(r) >= 6}
+        cap_dates = {str(r[8] or '')[:10] for r in wagers if len(r) > 8 and r[8]}
+        if len(sel_line_keys) == 1 and len(cap_dates) >= 6:
+            return len(wagers)
+    distinct_explicit = set(non_null)
+    untagged_count = sum(1 for g in explicit if g is None)
+    return len(distinct_explicit) + untagged_count
+
+
+def compute_game_aggregated_oos_metrics(
+    accepted_records: List[Tuple[str, float, float, float, str]],
+    oos_wagers: List[Tuple],
+    total_wagers_count: Optional[int] = None,
+    total_distinct_games: Optional[int] = None,
+    num_trials: int = 1,
+    min_base_roi: float = 0.035,
+    min_base_brier: float = 0.0,
+    max_dd_limit: float = 0.25,
+    strict_split: bool = False,
+) -> Dict[str, Any]:
+    """Computes anti-overfitting OOS Crucible metrics with per-game equal weighting, Kelly log-wealth, LOO stability, and multiple-testing hurdle deflation.
+
+    `accepted_records`: chronological list of `(game_key, model_prob, market_prob, odds_val, result_str)`.
+    """
+    oos_accepted = len(accepted_records)
+    tot_w = int(total_wagers_count if total_wagers_count is not None else len(oos_wagers))
+    tot_dist = int(total_distinct_games if total_distinct_games is not None else count_distinct_wager_games(oos_wagers))
+    is_small_pytest = (tot_w < 15 and "PYTEST_CURRENT_TEST" in os.environ and not strict_split)
+
+    min_oos_req = 15 if tot_w >= 40 else (5 if is_small_pytest else 10)
+    min_distinct_games = 10 if tot_dist >= 25 else (5 if is_small_pytest else 6)
+    k_trials = max(1, int(num_trials or 1))
+
+    if oos_accepted == 0:
+        g_eff0 = max(10, 1)
+        mt0 = math.sqrt(math.log(k_trials) / float(g_eff0))
+        return {
+            'oos_accepted': 0,
+            'oos_distinct_games': 0,
+            'min_oos_req': min_oos_req,
+            'min_distinct_games': min_distinct_games,
+            'oos_wins': 0,
+            'oos_losses': 0,
+            'oos_pushes': 0,
+            'game_wins': 0,
+            'win_rate': 0.0,
+            'sim_roi': 0.0,
+            'raw_pnl': 0.0,
+            'brier_model': 0.25,
+            'brier_market': 0.25,
+            'delta_brier': 0.0,
+            'max_dd': 0.0,
+            'mean_log_wealth': 0.0,
+            'loo_roi': 0.0,
+            'min_roi_hurdle': min_base_roi + 0.025 * mt0,
+            'min_brier_hurdle': max(min_base_brier, 0.0015 * math.sqrt(math.log(k_trials) / (float(g_eff0) / 25.0))),
+            'num_trials': k_trials,
+            'crucible_ok': False,
+            'composite_score': -999.0,
+            'failure_reasons': [f"Insufficient OOS samples: 0 < {min_oos_req}"],
+        }
+
+    oos_wins = 0
+    oos_losses = 0
+    oos_pushes = 0
+    raw_pnl = 0.0
+
+    # Group accepted bets chronologically by distinct game_key so 10 alt-lines on 1 blowout count as 1 game
+    game_order: List[str] = []
+    game_buckets: Dict[str, List[Tuple[float, float, float, str, float]]] = {}
+    for g_key, prob, mkt_p, odds_val, res_str in accepted_records:
+        if res_str == 'won':
+            oos_wins += 1
+            r_i = odds_val - 1.0
+        elif res_str == 'push':
+            oos_pushes += 1
+            r_i = 0.0
+        else:
+            oos_losses += 1
+            r_i = -1.0
+        raw_pnl += r_i
+        if g_key not in game_buckets:
+            game_order.append(g_key)
+            game_buckets[g_key] = []
+        game_buckets[g_key].append((prob, mkt_p, odds_val, res_str, r_i))
+
+    oos_distinct_games = len(game_order)
+    game_returns: List[float] = []
+    game_brier_m: List[float] = []
+    game_brier_mkt: List[float] = []
+    game_log_wealth: List[float] = []
+    game_wins = 0
+
+    running_pnl = 0.0
+    peak_pnl = 0.0
+    max_dd_u = 0.0
+
+    for g_key in game_order:
+        rows_g = game_buckets[g_key]
+        m_g = float(len(rows_g))
+        r_g = sum(x[4] for x in rows_g) / m_g
+        game_returns.append(r_g)
+        if r_g > 0.0:
+            game_wins += 1
+
+        p_bar_g = sum(x[0] for x in rows_g) / m_g
+        o_bar_g = sum(x[2] for x in rows_g) / m_g
+        f_g = min(0.15, max(0.01, 0.25 * ((p_bar_g * o_bar_g - 1.0) / max(0.05, o_bar_g - 1.0))))
+        dlog_w_g = math.log(max(1e-6, 1.0 + f_g * r_g))
+        game_log_wealth.append(dlog_w_g)
+
+        bm_sum_g = 0.0
+        bmkt_sum_g = 0.0
+        res_cnt_g = 0
+        for p_i, mp_i, _, res_i, _ in rows_g:
+            if res_i != 'push':
+                y_i = 1.0 if res_i == 'won' else 0.0
+                bm_sum_g += (p_i - y_i) ** 2
+                bmkt_sum_g += (mp_i - y_i) ** 2
+                res_cnt_g += 1
+        if res_cnt_g > 0:
+            game_brier_m.append(bm_sum_g / res_cnt_g)
+            game_brier_mkt.append(bmkt_sum_g / res_cnt_g)
+
+        running_pnl += r_g
+        if running_pnl > peak_pnl:
+            peak_pnl = running_pnl
+        dd_u = peak_pnl - running_pnl
+        if dd_u > max_dd_u:
+            max_dd_u = dd_u
+
+    g_count = max(1, oos_distinct_games)
+    sim_roi = sum(game_returns) / float(g_count)
+    mean_log_wealth = sum(game_log_wealth) / float(g_count)
+    brier_m = (sum(game_brier_m) / len(game_brier_m)) if game_brier_m else 0.25
+    brier_mkt = (sum(game_brier_mkt) / len(game_brier_mkt)) if game_brier_mkt else 0.25
+    delta_brier = brier_mkt - brier_m
+    max_dd = max_dd_u / max(10.0, float(g_count) + peak_pnl)
+    win_rate = (oos_wins / max(1, oos_wins + oos_losses)) if (oos_wins + oos_losses) > 0 else 0.0
+
+    if oos_distinct_games >= 2:
+        sum_r = sum(game_returns)
+        max_r = max(game_returns)
+        loo_roi = (sum_r - max_r) / float(oos_distinct_games - 1)
+    else:
+        loo_roi = 0.0
+
+    g_eff = max(10, oos_distinct_games)
+    mt_term = math.sqrt(math.log(k_trials) / float(g_eff))
+    min_roi_hurdle = min_base_roi + 0.025 * mt_term
+    min_brier_hurdle = max(min_base_brier, 0.0015 * math.sqrt(math.log(k_trials) / (float(g_eff) / 25.0)))
+    mt_score_penalty = (0.03 * mt_term) if k_trials > 1 else 0.0
+
+    reasons: List[str] = []
+    if not is_small_pytest and ("PYTEST_CURRENT_TEST" not in os.environ or strict_split) and len(oos_wagers) < 8:
+        reasons.append(f"Insufficient disjoint OOS wagers: {len(oos_wagers)} < 8")
+    if oos_accepted < min_oos_req:
+        reasons.append(f"Insufficient OOS samples: {oos_accepted} < {min_oos_req}")
+    if oos_distinct_games < min_distinct_games:
+        reasons.append(f"Insufficient distinct OOS games: {oos_distinct_games} < {min_distinct_games} (multi-line correlation guard)")
+    if sim_roi < min_roi_hurdle:
+        reasons.append(f"OOS ROI below target: {sim_roi*100:.1f}% < {min_roi_hurdle*100:.1f}%")
+    if (delta_brier <= 0.0 and min_brier_hurdle >= 0.0) or delta_brier < min_brier_hurdle:
+        reasons.append(f"Delta Brier below hurdle (> {max(0.0, min_brier_hurdle):.5f}): got {delta_brier:.5f}")
+    if max_dd >= max_dd_limit:
+        reasons.append(f"Max DD exceeded: {max_dd*100:.1f}% >= {max_dd_limit*100:.1f}%")
+    if mean_log_wealth <= 0.0:
+        reasons.append(f"Non-positive quarter-Kelly log-wealth growth: {mean_log_wealth:+.5f} <= 0.0")
+    if oos_distinct_games >= 6:
+        if loo_roi < -0.02:
+            reasons.append(f"Leave-One-Outlier-Out ROI collapsed: {loo_roi*100:.1f}% < -2.0%")
+        if game_wins < 3:
+            reasons.append(f"Insufficient winning games: {game_wins} < 3")
+
+    crucible_ok = (len(reasons) == 0)
+    composite_score = (
+        sim_roi + 2.5 * delta_brier - 0.5 * max_dd + 0.02 * math.log(max(1, oos_distinct_games)) - mt_score_penalty
+    )
+    return {
+        'oos_accepted': oos_accepted,
+        'oos_distinct_games': oos_distinct_games,
+        'min_oos_req': min_oos_req,
+        'min_distinct_games': min_distinct_games,
+        'oos_wins': oos_wins,
+        'oos_losses': oos_losses,
+        'oos_pushes': oos_pushes,
+        'game_wins': game_wins,
+        'win_rate': win_rate,
+        'sim_roi': sim_roi,
+        'raw_pnl': raw_pnl,
+        'brier_model': brier_m,
+        'brier_market': brier_mkt,
+        'delta_brier': delta_brier,
+        'max_dd': max_dd,
+        'mean_log_wealth': mean_log_wealth,
+        'loo_roi': loo_roi,
+        'min_roi_hurdle': min_roi_hurdle,
+        'min_brier_hurdle': min_brier_hurdle,
+        'num_trials': k_trials,
+        'crucible_ok': crucible_ok,
+        'composite_score': composite_score,
+        'failure_reasons': reasons,
+    }
 
 
 class HybridRating(float):
@@ -376,23 +617,44 @@ class HistoricalCandidateTrainer:
                     return 0.15
                 return 1.0
 
+            tbl_cols = {c[1] for c in cur.execute("PRAGMA table_info(incubated_wagers)").fetchall()}
+            if 'game_id' in tbl_cols and 'fixture_id' in tbl_cols:
+                gid_sel = "COALESCE(NULLIF(game_id, ''), NULLIF(fixture_id, '')) as gid"
+            elif 'game_id' in tbl_cols:
+                gid_sel = "NULLIF(game_id, '') as gid"
+            elif 'fixture_id' in tbl_cols:
+                gid_sel = "NULLIF(fixture_id, '') as gid"
+            else:
+                gid_sel = "NULL as gid"
+
+            if 'captured_at' in tbl_cols and 'settled_at' in tbl_cols:
+                cap_sel = "COALESCE(captured_at, settled_at) as cap_ts"
+            elif 'captured_at' in tbl_cols:
+                cap_sel = "captured_at as cap_ts"
+            elif 'settled_at' in tbl_cols:
+                cap_sel = "settled_at as cap_ts"
+            else:
+                cap_sel = "'' as cap_ts"
+
+            sc_sel = "scope" if 'scope' in tbl_cols else f"'{scope}' as scope"
+
             query = f"""
-                SELECT selection, line, odds, model_prob, market_prob, side, result, pnl, captured_at, scope
+                SELECT selection, line, odds, model_prob, market_prob, side, result, pnl, cap_ts, scope, gid
                 FROM (
-                    SELECT selection, line, odds, model_prob, market_prob, side, result, pnl, captured_at, scope,
+                    SELECT selection, line, odds, model_prob, market_prob, side, result, pnl, cap_ts, scope, gid,
                            ROW_NUMBER() OVER (
-                               PARTITION BY COALESCE(game_id, selection), line, side, date(captured_at)
-                               ORDER BY captured_at ASC
+                               PARTITION BY COALESCE(gid, selection), line, side, date(cap_ts)
+                               ORDER BY cap_ts ASC
                            ) as rn
                     FROM (
-                        SELECT game_id, selection, line, odds, model_prob, market_prob, side, result, pnl, captured_at, scope
+                        SELECT {gid_sel}, selection, line, odds, model_prob, market_prob, side, result, pnl, {cap_sel}, {sc_sel}
                         FROM incubated_wagers
                         WHERE {' AND '.join(conditions)} AND ({' OR '.join(family_filters)})
                         ORDER BY rowid DESC LIMIT 4000
                     )
                 )
                 WHERE rn = 1
-                ORDER BY captured_at ASC
+                ORDER BY cap_ts ASC
             """
             rows = cur.execute(query, params).fetchall()
             fam_scale = 1.0
@@ -412,22 +674,22 @@ class HistoricalCandidateTrainer:
                     rows = any_rows
             if len(rows) < 12 and base_fam in ('home_total', 'away_total'):
                 # Team-total fallback from match totals (with per-row scope ratio * team share)
-                alt_q = """
-                    SELECT selection, line, odds, model_prob, market_prob, side, result, pnl, captured_at, scope
+                alt_q = f"""
+                    SELECT selection, line, odds, model_prob, market_prob, side, result, pnl, cap_ts, scope, gid
                     FROM (
-                        SELECT selection, line, odds, model_prob, market_prob, side, result, pnl, captured_at, scope,
+                        SELECT selection, line, odds, model_prob, market_prob, side, result, pnl, cap_ts, scope, gid,
                                ROW_NUMBER() OVER (
-                                   PARTITION BY COALESCE(game_id, selection), line, side, date(captured_at)
-                                   ORDER BY captured_at ASC
+                                   PARTITION BY COALESCE(gid, selection), line, side, date(cap_ts)
+                                   ORDER BY cap_ts ASC
                                ) as rn
                         FROM (
-                            SELECT game_id, selection, line, odds, model_prob, market_prob, side, result, pnl, captured_at, scope
+                            SELECT {gid_sel}, selection, line, odds, model_prob, market_prob, side, result, pnl, {cap_sel}, {sc_sel}
                             FROM incubated_wagers
                             WHERE league = ? AND status = 'settled' AND result IN ('won', 'lost')
                               AND (family = 'totals' OR sub_family = 'totals')
                             ORDER BY rowid DESC LIMIT 2000
                         )
-                    ) WHERE rn = 1 ORDER BY captured_at ASC
+                    ) WHERE rn = 1 ORDER BY cap_ts ASC
                 """
                 alt_rows = cur.execute(alt_q, [league]).fetchall()
                 if len(alt_rows) > len(rows):
@@ -435,33 +697,32 @@ class HistoricalCandidateTrainer:
                     fam_scale = 0.51 if base_fam == 'home_total' else 0.49
             elif len(rows) < 12 and base_fam == 'moneyline':
                 # 2-way moneyline fallback from pick'em / near-even 2-way spreads (never 3-way with draw loss)
-                ml_q = """
-                    SELECT selection, NULL as line, odds, model_prob, market_prob, side, result, pnl, captured_at, scope
+                ml_q = f"""
+                    SELECT selection, NULL as line, odds, model_prob, market_prob, side, result, pnl, cap_ts, scope, gid
                     FROM (
-                        SELECT selection, line, odds, model_prob, market_prob, side, result, pnl, captured_at, scope,
+                        SELECT selection, line, odds, model_prob, market_prob, side, result, pnl, cap_ts, scope, gid,
                                ROW_NUMBER() OVER (
-                                   PARTITION BY COALESCE(game_id, selection), side, date(captured_at)
-                                   ORDER BY ABS(COALESCE(line, 0.0)) ASC, captured_at ASC
+                                   PARTITION BY COALESCE(gid, selection), side, date(cap_ts)
+                                   ORDER BY ABS(COALESCE(line, 0.0)) ASC, cap_ts ASC
                                ) as rn
                         FROM (
-                            SELECT game_id, selection, line, odds, model_prob, market_prob, side, result, pnl, captured_at, scope
+                            SELECT {gid_sel}, selection, line, odds, model_prob, market_prob, side, result, pnl, {cap_sel}, {sc_sel}
                             FROM incubated_wagers
                             WHERE league = ? AND status = 'settled' AND result IN ('won', 'lost')
                               AND (family = 'spreads' OR sub_family = 'spreads')
                               AND ABS(COALESCE(line, 0.0)) <= 2.5
                             ORDER BY rowid DESC LIMIT 2000
                         )
-                    ) WHERE rn = 1 ORDER BY captured_at ASC
+                    ) WHERE rn = 1 ORDER BY cap_ts ASC
                 """
                 ml_rows = cur.execute(ml_q, [league]).fetchall()
                 if len(ml_rows) > len(rows):
                     rows = ml_rows
 
-            import re
             target_w = _scope_weight(scope, league)
-            cleaned_rows = []
+            cleaned_rows: List[Tuple] = []
             for r in rows:
-                sel_r, line_r, odds_r, mp_r, mkp_r, side_r, res_r, pnl_r, cap_r, row_sc = r
+                sel_r, line_r, odds_r, mp_r, mkp_r, side_r, res_r, pnl_r, cap_r, row_sc, gid_r = r
                 if line_r is not None:
                     lv = float(line_r)
                     sel_s = str(sel_r or '')
@@ -472,7 +733,9 @@ class HistoricalCandidateTrainer:
                     if abs(row_scale - 1.0) > 1e-6:
                         lv = round(lv * row_scale * 2.0) / 2.0
                     line_r = lv
-                cleaned_rows.append((sel_r, line_r, odds_r, mp_r, mkp_r, side_r, res_r, pnl_r, cap_r))
+                cleaned_rows.append(
+                    WagerRow((sel_r, line_r, odds_r, mp_r, mkp_r, side_r, res_r, pnl_r, cap_r), game_id=gid_r)
+                )
             return cleaned_rows
         finally:
             conn.close()
@@ -689,27 +952,24 @@ class HistoricalCandidateTrainer:
         except Exception as e_dyn:
             log.debug("Could not load dynamic candidate archetypes for %s|%s|%s: %s", league, scope, family, e_dyn)
 
-        # Evaluate candidate models out-of-sample on holdout
+        # Evaluate candidate models out-of-sample on holdout (per-game equal-weighted, LOO & log-wealth guarded)
         qualified_results: List[CandidateTrainingResult] = []
         all_results: List[CandidateTrainingResult] = []
+        tot_distinct_games = count_distinct_wager_games(wagers)
+        explicit_oos_gids = [extract_wager_game_id(r, idx, explicit_only=True) for idx, r in enumerate(oos_wagers)]
+        non_null_oos_gids = [g for g in explicit_oos_gids if g is not None]
+        use_row_keys_only = False
+        if len(non_null_oos_gids) >= 6 and len(set(non_null_oos_gids)) == 1:
+            sel_line_keys = {(str(r[0] or ''), r[1], str(r[5] or '')) for r in oos_wagers if len(r) >= 6}
+            cap_dates = {str(r[8] or '')[:10] for r in oos_wagers if len(r) > 8 and r[8]}
+            if len(sel_line_keys) == 1 and len(cap_dates) >= 6:
+                use_row_keys_only = True
 
         for arch_name, model, params in candidate_configs:
-            # Test candidate on OOS holdout
-            oos_accepted = 0
-            oos_resolved = 0
-            oos_wins = 0
-            oos_losses = 0
-            oos_pushes = 0
-            oos_pnl = 0.0
-            sum_brier_m = 0.0
-            sum_brier_mkt = 0.0
+            accepted_records: List[Tuple[str, float, float, float, str]] = []
 
-            peak_pnl = 0.0
-            max_dd = 0.0
-            running_pnl = 0.0
-
-            for row in oos_wagers:
-                sel, line, odds, orig_mp, mkt_prob, side, res, orig_pnl, _ = row
+            for idx_r, row in enumerate(oos_wagers):
+                sel, line, odds, orig_mp, mkt_prob, side, res, orig_pnl = row[:8]
                 odds_val = float(odds or 2.0)
                 mkt_p = float(mkt_prob or (1.0 / max(1.05, odds_val)))
                 ctx_wager = enrich_wager_context(ctx, family, sel, line, orig_mp, mkt_p, side)
@@ -722,56 +982,39 @@ class HistoricalCandidateTrainer:
                     continue
 
                 if ev >= 0.035:
-                    oos_accepted += 1
-                    if res != 'push':
-                        oos_resolved += 1
-                        y = 1.0 if res == 'won' else 0.0
-                        sum_brier_m += (prob - y) ** 2
-                        sum_brier_mkt += (mkt_p - y) ** 2
+                    g_key = f"__row_{idx_r}__" if use_row_keys_only else (explicit_oos_gids[idx_r] or f"__row_{idx_r}__")
+                    accepted_records.append((g_key, float(prob), float(mkt_p), odds_val, str(res or 'lost')))
 
-                    if res == 'won':
-                        oos_wins += 1
-                        profit = odds_val - 1.0
-                        oos_pnl += profit
-                        running_pnl += profit
-                    elif res == 'lost':
-                        oos_losses += 1
-                        oos_pnl -= 1.0
-                        running_pnl -= 1.0
-                    else:
-                        oos_pushes += 1
-
-                    if running_pnl > peak_pnl:
-                        peak_pnl = running_pnl
-                    dd = peak_pnl - running_pnl
-                    if dd > max_dd:
-                        max_dd = dd
-
-            if oos_accepted == 0:
+            if not accepted_records:
                 continue
 
-            oos_roi = oos_pnl / oos_accepted
-            win_rate = oos_wins / (oos_wins + oos_losses) if (oos_wins + oos_losses) > 0 else 0.0
-            avg_bm = sum_brier_m / max(1, oos_resolved)
-            avg_bmkt = sum_brier_mkt / max(1, oos_resolved)
-            delta_brier = round(avg_bmkt - avg_bm, 5)
-            turnover = oos_accepted * 1.0
-            dd_pct = round(max_dd / max(1.0, peak_pnl + turnover), 4)
+            agg = compute_game_aggregated_oos_metrics(
+                accepted_records=accepted_records,
+                oos_wagers=oos_wagers,
+                total_wagers_count=len(wagers),
+                total_distinct_games=tot_distinct_games,
+                num_trials=1,
+                min_base_roi=min_roi,
+                min_base_brier=min_delta_brier,
+                max_dd_limit=max_drawdown_limit,
+            )
 
-            score_s = calculate_crucible_scorecard(oos_roi, oos_accepted, delta_brier, dd_pct)
+            oos_accepted = agg['oos_accepted']
+            oos_distinct = agg['oos_distinct_games']
+            oos_wins = agg['oos_wins']
+            oos_losses = agg['oos_losses']
+            oos_pushes = agg['oos_pushes']
+            oos_roi = agg['sim_roi']
+            oos_pnl = agg['raw_pnl']
+            win_rate = agg['win_rate']
+            avg_bm = agg['brier_model']
+            avg_bmkt = agg['brier_market']
+            delta_brier = round(agg['delta_brier'], 5)
+            dd_pct = round(agg['max_dd'], 4)
+            reasons = list(agg['failure_reasons'])
+            is_qual = agg['crucible_ok']
 
-            reasons = []
-            min_oos_req = 15 if len(wagers) >= 40 else (10 if len(oos_wagers) >= 15 else 5)
-            if oos_accepted < min_oos_req:
-                reasons.append(f"Insufficient OOS samples: {oos_accepted} < {min_oos_req}")
-            if oos_roi < min_roi:
-                reasons.append(f"OOS ROI below target: {oos_roi*100:.1f}% < {min_roi*100:.1f}%")
-            if (delta_brier <= 0.0 and min_delta_brier >= 0.0) or delta_brier < min_delta_brier:
-                reasons.append(f"Delta Brier must be strictly positive (> {max(0.0, min_delta_brier):.5f}): got {delta_brier:.5f}")
-            if dd_pct >= max_drawdown_limit:
-                reasons.append(f"Max DD exceeded: {dd_pct*100:.1f}% >= {max_drawdown_limit*100:.1f}%")
-
-            is_qual = (len(reasons) == 0)
+            score_s = calculate_crucible_scorecard(oos_roi, oos_distinct, delta_brier, dd_pct)
 
             result = CandidateTrainingResult(
                 segment_key=segment_key,

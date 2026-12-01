@@ -77,8 +77,19 @@ class MarketAutopsyAnalyzer:
             p = p / "shadow_incubator.sqlite3"
         self.db_path = p
 
-    def analyze_market(self, segment_key: str, max_records: int = 500) -> MarketAutopsy:
-        """Runs empirical forensic scan and residual feature attribution on settled wagers."""
+    def analyze_market(
+        self,
+        segment_key: str,
+        max_records: int = 500,
+        max_settled_at: Optional[str] = None,
+        wagers_override: Optional[List[Tuple]] = None,
+    ) -> MarketAutopsy:
+        """Runs empirical forensic scan and residual feature attribution on settled wagers.
+
+        When `wagers_override` or `max_settled_at` is supplied (e.g. chronological train-split
+        synthesis), strictly excludes post-split out-of-sample wagers and unbounded CLV tables
+        to guarantee 0.0 bits of lookahead leakage.
+        """
         parts = segment_key.split('|')
         league = parts[0] if len(parts) > 0 else 'UNKNOWN'
         scope = parts[1] if len(parts) > 1 else 'full_game'
@@ -99,59 +110,97 @@ class MarketAutopsyAnalyzer:
         )
 
         wagers: List[Tuple] = []
-        if self.db_path.exists():
-            try:
-                with closing(sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=15.0)) as conn:
-                    cur = conn.cursor()
-                    cur.execute("""
-                        SELECT selection, line, odds, model_prob, market_prob, side, result, pnl
-                        FROM incubated_wagers
-                        WHERE league = ? AND scope = ? AND (family IN (?, ?) OR sub_family IN (?, ?)) AND status = 'settled'
-                        ORDER BY rowid DESC
-                        LIMIT ?
-                    """, (league, scope, family, base_family, family, base_family, max_records))
-                    wagers.extend(cur.fetchall())
-            except Exception:
-                pass
+        strict_train_only = (wagers_override is not None) or (max_settled_at is not None)
+        if wagers_override is not None:
+            for r in wagers_override[:max_records]:
+                wagers.append(tuple(r[:8]))
+        else:
+            if self.db_path.exists():
+                try:
+                    with closing(sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=15.0)) as conn:
+                        cur = conn.cursor()
+                        if max_settled_at is not None:
+                            cols = {c[1] for c in cur.execute("PRAGMA table_info(incubated_wagers)").fetchall()}
+                            if 'settled_at' in cols and 'captured_at' in cols:
+                                ts_expr = "COALESCE(settled_at, captured_at, '')"
+                            elif 'settled_at' in cols:
+                                ts_expr = "COALESCE(settled_at, '')"
+                            elif 'captured_at' in cols:
+                                ts_expr = "COALESCE(captured_at, '')"
+                            else:
+                                ts_expr = "''"
+                            cur.execute(
+                                f"""
+                                SELECT selection, line, odds, model_prob, market_prob, side, result, pnl
+                                FROM incubated_wagers
+                                WHERE league = ? AND scope = ? AND (family IN (?, ?) OR sub_family IN (?, ?))
+                                  AND status = 'settled' AND {ts_expr} <= ?
+                                ORDER BY rowid DESC
+                                LIMIT ?
+                                """,
+                                (league, scope, family, base_family, family, base_family, max_settled_at, max_records),
+                            )
+                        else:
+                            cur.execute("""
+                                SELECT selection, line, odds, model_prob, market_prob, side, result, pnl
+                                FROM incubated_wagers
+                                WHERE league = ? AND scope = ? AND (family IN (?, ?) OR sub_family IN (?, ?)) AND status = 'settled'
+                                ORDER BY rowid DESC
+                                LIMIT ?
+                            """, (league, scope, family, base_family, family, base_family, max_records))
+                        wagers.extend(cur.fetchall())
+                except Exception:
+                    pass
 
-        # Enrich with live settled wagers from engine.sqlite3 if present
-        engine_db = self.db_path.parent / "engine.sqlite3"
-        if engine_db.exists():
-            try:
-                with closing(sqlite3.connect(f"file:{engine_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as e_conn:
-                    rows_live = e_conn.execute("""
-                        SELECT payload, status, pnl
-                        FROM system_decisions
-                        WHERE status IN ('won', 'lost', 'push')
-                          AND json_extract(payload, '$.league') = ?
-                        ORDER BY issued_at DESC
-                        LIMIT 200
-                    """, (league,)).fetchall()
-                    for p_raw, st_l, pnl_l in rows_live:
-                        p_obj = json.loads(p_raw) if isinstance(p_raw, str) else (p_raw or {})
-                        p_sc = str(p_obj.get('model_scope') or p_obj.get('scope') or 'full_game')
-                        p_mkt = str(p_obj.get('market') or '')
-                        p_base = p_mkt.split(':')[-1] if ':' in p_mkt else p_mkt
-                        if p_sc == scope and (p_mkt in (family, base_family) or p_base in (family, base_family)):
-                            od_l = float(p_obj.get('reference_odds') or p_obj.get('odds') or 2.0)
-                            mp_l = float(p_obj.get('probability') or 0.5)
-                            stk_l = max(0.5, float(p_obj.get('stake') or 1.0))
-                            norm_pnl = float(pnl_l or 0.0) / stk_l
-                            mkt_p_l = float((p_obj.get('market_anchor') or {}).get('market_probability') or (1.0 / max(1.05, od_l)))
-                            wagers.append((
-                                p_obj.get('selection'),
-                                p_obj.get('line'),
-                                od_l,
-                                mp_l,
-                                mkt_p_l,
-                                p_obj.get('side'),
-                                st_l,
-                                norm_pnl,
-                            ))
-            except Exception:
-                pass
+            # Enrich with live settled wagers from engine.sqlite3 if present (bounded by max_settled_at if set)
+            engine_db = self.db_path.parent / "engine.sqlite3"
+            if engine_db.exists():
+                try:
+                    with closing(sqlite3.connect(f"file:{engine_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as e_conn:
+                        if max_settled_at is not None:
+                            rows_live = e_conn.execute("""
+                                SELECT payload, status, pnl
+                                FROM system_decisions
+                                WHERE status IN ('won', 'lost', 'push')
+                                  AND json_extract(payload, '$.league') = ?
+                                  AND COALESCE(issued_at, '') <= ?
+                                ORDER BY issued_at DESC
+                                LIMIT 200
+                            """, (league, max_settled_at)).fetchall()
+                        else:
+                            rows_live = e_conn.execute("""
+                                SELECT payload, status, pnl
+                                FROM system_decisions
+                                WHERE status IN ('won', 'lost', 'push')
+                                  AND json_extract(payload, '$.league') = ?
+                                ORDER BY issued_at DESC
+                                LIMIT 200
+                            """, (league,)).fetchall()
+                        for p_raw, st_l, pnl_l in rows_live:
+                            p_obj = json.loads(p_raw) if isinstance(p_raw, str) else (p_raw or {})
+                            p_sc = str(p_obj.get('model_scope') or p_obj.get('scope') or 'full_game')
+                            p_mkt = str(p_obj.get('market') or '')
+                            p_base = p_mkt.split(':')[-1] if ':' in p_mkt else p_mkt
+                            if p_sc == scope and (p_mkt in (family, base_family) or p_base in (family, base_family)):
+                                od_l = float(p_obj.get('reference_odds') or p_obj.get('odds') or 2.0)
+                                mp_l = float(p_obj.get('probability') or 0.5)
+                                stk_l = max(0.5, float(p_obj.get('stake') or 1.0))
+                                norm_pnl = float(pnl_l or 0.0) / stk_l
+                                mkt_p_l = float((p_obj.get('market_anchor') or {}).get('market_probability') or (1.0 / max(1.05, od_l)))
+                                wagers.append((
+                                    p_obj.get('selection'),
+                                    p_obj.get('line'),
+                                    od_l,
+                                    mp_l,
+                                    mkt_p_l,
+                                    p_obj.get('side'),
+                                    st_l,
+                                    norm_pnl,
+                                ))
+                except Exception:
+                    pass
 
-        self._fill_heuristics(autopsy, wagers, h_exp, a_exp)
+        self._fill_heuristics(autopsy, wagers, h_exp, a_exp, allow_unbounded_clv=not strict_train_only)
         try:
             import logging
             from .verbose_logger import get_verbose_logger
@@ -180,7 +229,8 @@ class MarketAutopsyAnalyzer:
         autopsy: MarketAutopsy,
         wagers: List[Tuple],
         h_exp: float,
-        a_exp: float
+        a_exp: float,
+        allow_unbounded_clv: bool = True,
     ) -> None:
         """Computes empirical moments, residual correlations, regime breakdowns, and scientific hypotheses."""
         n = len(wagers)
@@ -362,25 +412,27 @@ class MarketAutopsyAnalyzer:
                 )
 
         # Cross-Module Synergy: Ingest Closing Line Value (CLV) signal from ExecutionMetaLearner
-        try:
-            from .execution_meta_learner import ExecutionMetaLearner
-            meta_l = ExecutionMetaLearner(data_dir=self.db_path.parent)
-            clv_sig = meta_l.evaluate_candidate_regime({
-                'league': autopsy.league,
-                'model_scope': autopsy.scope,
-                'market': autopsy.family,
-                'reference_odds': 2.0,
-            })
-            seg_clv = float(clv_sig.get('segment_clv', 0.0))
-            if abs(seg_clv) >= 0.005:
-                autopsy.residual_correlations['segment_clv'] = seg_clv
-                if seg_clv < 0.0:
-                    hypotheses.append(
-                        f"Negative Closing Line Value drift observed (mean price CLV = {seg_clv*100:+.2f}%): "
-                        f"pre-start market price movement moves against model selections."
-                    )
-        except Exception:
-            pass
+        # (disabled during strict chronological train-only autopsies to prevent post-split leakage)
+        if allow_unbounded_clv:
+            try:
+                from .execution_meta_learner import ExecutionMetaLearner
+                meta_l = ExecutionMetaLearner(data_dir=self.db_path.parent)
+                clv_sig = meta_l.evaluate_candidate_regime({
+                    'league': autopsy.league,
+                    'model_scope': autopsy.scope,
+                    'market': autopsy.family,
+                    'reference_odds': 2.0,
+                })
+                seg_clv = float(clv_sig.get('segment_clv', 0.0))
+                if abs(seg_clv) >= 0.005:
+                    autopsy.residual_correlations['segment_clv'] = seg_clv
+                    if seg_clv < 0.0:
+                        hypotheses.append(
+                            f"Negative Closing Line Value drift observed (mean price CLV = {seg_clv*100:+.2f}%): "
+                            f"pre-start market price movement moves against model selections."
+                        )
+            except Exception:
+                pass
 
         autopsy.scientific_hypotheses = hypotheses
 
@@ -426,6 +478,9 @@ class MarketAutopsyAnalyzer:
 
         autopsy.recommended_distributions = recs
         autopsy.pathology_summary = "; ".join(pathologies) if pathologies else "Standard out-of-sample edge deficit"
+
+
+TargetedMarketAutopsyAnalyzer = MarketAutopsyAnalyzer
 
 
 class TargetedSynthesisBriefBuilder:

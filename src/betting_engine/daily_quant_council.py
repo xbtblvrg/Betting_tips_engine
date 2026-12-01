@@ -274,37 +274,42 @@ def convene_daily_quant_council(
             except Exception:
                 pass
 
-    # Fallback domain syntheses if APIs are offline / on cadence wait
+    raw_claude = claude_text.strip() if claude_text and claude_text.strip() else None
+    raw_codex = codex_text.strip() if codex_text and codex_text.strip() else None
+    raw_grok = grok_text.strip() if grok_text and grok_text.strip() else None
+
+    # Honest offline indicators when external AI providers are disabled, offline, or circuit-open
     if not claude_text:
         claude_text = (
-            "Focus on rest advantage asymmetry: teams on 3+ rest days hosting back-to-back opponents "
-            "exhibit measurable efficiency premiums. Exercise caution on volatile late-period NHL totals."
+            "unavailable (provider offline or disabled) — apply verified situational rest and schedule telemetry from live feeds."
         )
     if not codex_text:
         codex_text = (
-            "Enforce strict fractional Kelly continuous sizing ($0.50-$8.00). Ensure probability distribution "
-            "parameter estimates maintain positive out-of-sample Brier skill and calibrated mathematical expectation."
+            "unavailable (provider offline or disabled) — enforce continuous fractional Kelly sizing ($0.50-$8.00) and out-of-sample Brier skill."
         )
     if not grok_text:
         grok_text = (
-            "Adversarial alert: Screen out heavy public money biases on home favorites with odds < 1.40. "
-            "Verify that demoted markets strictly maintain $0.00 quarantine stakes to prevent capital drag."
+            "unavailable (provider offline or disabled) — maintain $0.00 quarantine on demoted markets and odds >= 1.40 eligibility."
         )
 
     # 4. Gemini Antigravity (agy) Master Synthesis
-    # Synthesize actual insights from council members rather than static pre-written strings
+    # Synthesize actual insights from online council members without fabricating quotes when offline
     consensus_parts = []
-    if claude_text:
-        c_clause = claude_text.split('.')[0].strip()
+    if raw_claude:
+        c_clause = raw_claude.split('.')[0].strip()
         consensus_parts.append(f"Claude domain: {c_clause}")
-    if codex_text:
-        cd_clause = codex_text.split('.')[0].strip()
+    if raw_codex:
+        cd_clause = raw_codex.split('.')[0].strip()
         consensus_parts.append(f"Codex math: {cd_clause}")
-    if grok_text:
-        g_clause = grok_text.split('.')[0].strip()
+    if raw_grok:
+        g_clause = raw_grok.split('.')[0].strip()
         consensus_parts.append(f"Grok red-team: {g_clause}")
-    
-    council_consensus = " | ".join(consensus_parts) if consensus_parts else "Synthesized domain rest dynamics, empirical dispersion shrinkage, and adversarial vig defense."
+
+    council_consensus = (
+        " | ".join(consensus_parts)
+        if consensus_parts
+        else "External AI providers offline or disabled; executing deterministic constitutional portfolio policy."
+    )
 
     synthesis = (
         f"DAILY STRATEGIC DIRECTIVE ({date_str}):\n"
