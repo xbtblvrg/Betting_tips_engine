@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+import re
 
 log = logging.getLogger(__name__)
 import sqlite3
@@ -264,7 +265,8 @@ def convene_quant_council(
         ),
         "acceptance": (
             "Rule must be leak-free, out-of-time testable in the Quantitative Crucible, "
-            "strictly bounded ($0.50-$8.00 sizing, max 3.5% probability adjustment), and pass calibration (ΔBrier > 0) and profit (ΔROI >= 0) gates."
+            "enforce continuous risk-adjusted sizing ($0.50-$8.00) with zero hardcoded clamps, "
+            "and pass calibration (ΔBrier > 0) and profit (ΔROI >= 0) gates."
         )
     }
 
