@@ -723,17 +723,15 @@ def test_shared_circuit_breaker_blocks_quant_council_and_daily_council_when_open
     monkeypatch.setattr(quant_council, "DATA", tmp_path)
     monkeypatch.setattr(daily_quant_council, "DATA", tmp_path)
 
-    record_provider_cli_outcome("codex", "quota_exhausted", returncode=1, data_dir=tmp_path, enforce_in_pytest=True)
-    assert is_provider_circuit_open("codex", data_dir=tmp_path, enforce_in_pytest=True) is True
+    record_provider_cli_outcome("codex", "quota_exhausted", returncode=1, data_dir=tmp_path)
+    assert is_provider_circuit_open("codex", data_dir=tmp_path) is True
 
     policy = {"providers": {"codex": {"enabled": True, "model": "gpt-6-astra"}}}
-    monkeypatch.setattr("betting_engine.codex_model_synthesizer.is_provider_circuit_open",
-                        lambda prov, data_dir=tmp_path, **kw: is_provider_circuit_open(prov, data_dir=tmp_path, enforce_in_pytest=True))
 
     with patch.object(quant_council, "invoke") as m_qc_inv, \
          patch.object(daily_quant_council, "invoke") as m_dqc_inv:
         assert quant_council._query_council_member("codex", "quant_remedy", {"id": "b1"}, policy) is None
-        assert daily_quant_council._query_daily_member("codex", "quant_remedy", {"id": "b2"}, policy) is None
+        assert daily_quant_council._query_member_for_daily("codex", "quant_remedy", {"id": "b2"}, policy) is None
         assert not m_qc_inv.called
         assert not m_dqc_inv.called
 
