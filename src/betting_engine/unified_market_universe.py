@@ -310,6 +310,8 @@ class UnifiedMarketUniverse:
 
         sb_underperforming_map: Dict[str, Dict[str, Any]] = {}
         sb_alpha_map: Dict[str, Any] = {}
+        all_time_perf_map: Dict[str, Dict[str, Any]] = {}
+        last_live_ts_map: Dict[str, str] = {}
         if self.engine_db_path.exists():
             try:
                 from .segment_scoreboard import compute_segment_scoreboard
@@ -658,6 +660,8 @@ class UnifiedMarketUniverse:
                                 league_games_map[lg_u_g][gm_s_g] = str(st_g)
             except Exception as e_inc_g:
                 logger.debug("[UNIVERSE_INCUBATOR_GAMES_ERR] Failed to query settled games from incubator: %s", e_inc_g)
+        all_time_perf_map: Dict[str, Dict[str, Any]] = {}
+        last_live_ts_map: Dict[str, str] = {}
         if self.engine_db_path.exists():
             try:
                 with closing(sqlite3.connect(f"file:{self.engine_db_path}?mode=ro", uri=True, timeout=2.0)) as eng_conn:
@@ -1211,6 +1215,8 @@ class UnifiedMarketUniverse:
                     pass
 
         # 5. Ingest all distinct baseline production markets ever issued in system_decisions
+        all_time_perf_map: Dict[str, Dict[str, Any]] = {}
+        last_live_ts_map: Dict[str, str] = {}
         if self.engine_db_path.exists():
             try:
                 with closing(sqlite3.connect(f"file:{self.engine_db_path}?mode=ro", uri=True, timeout=2.0)) as eng_conn:
@@ -1460,6 +1466,8 @@ class UnifiedMarketUniverse:
         # Determine actively offered markets in current live schedule
         active_offered_keys: Set[str] = set()
         offered_by_league: Dict[str, int] = {}
+        all_time_perf_map: Dict[str, Dict[str, Any]] = {}
+        last_live_ts_map: Dict[str, str] = {}
         if self.engine_db_path.exists():
             try:
                 with closing(sqlite3.connect(f"file:{self.engine_db_path}?mode=ro", uri=True, timeout=15.0)) as eng_conn:

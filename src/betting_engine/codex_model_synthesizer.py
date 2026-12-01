@@ -843,7 +843,12 @@ class CodexModelSynthesizer:
                     FROM ai_synthesis_feedback_loop
                     WHERE segment_key IN (?, ?)
                       AND COALESCE(crucible_passed, 0) = 0
-                      AND LOWER(COALESCE(generator_provider, '')) IN ('algorithmic_codex_engine', 'evolutionary_crossover_engine')
+                      AND LOWER(COALESCE(generator_provider, '')) IN (
+                          'algorithmic_codex_engine',
+                          'evolutionary_crossover_engine',
+                          'algorithmic_fallback',
+                          'distilled_ai_fast_lane'
+                      )
                     ORDER BY created_at DESC
                     LIMIT 20
                     """,

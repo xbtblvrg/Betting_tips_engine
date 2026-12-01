@@ -407,7 +407,11 @@ class PolymarketAutonomousExecutor:
                 if not ts_val:
                     return 0.0
                 try:
-                    return parse_time(str(ts_val)).timestamp()
+                    s_ts = str(ts_val).strip().replace("Z", "+00:00")
+                    dt_ts = datetime.fromisoformat(s_ts)
+                    if dt_ts.tzinfo is None:
+                        dt_ts = dt_ts.replace(tzinfo=timezone.utc)
+                    return dt_ts.timestamp()
                 except Exception:
                     return 0.0
 
