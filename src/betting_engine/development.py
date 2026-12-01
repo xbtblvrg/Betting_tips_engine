@@ -184,6 +184,22 @@ def _claude_lock_busy(root):
     return False
 
 
+def _run_last_completed_provider(run):
+    """Provider of the latest completed AI step in this run, if any."""
+    latest = None
+    try:
+        for path in Path(run).glob('*.providers.json'):
+            loaded = json.loads(path.read_text(encoding='utf-8'))
+            for row in loaded if isinstance(loaded, list) else []:
+                if isinstance(row, dict) and row.get('state') == 'completed' and row.get('provider'):
+                    stamp = row.get('finished_at_epoch') or 0
+                    if latest is None or stamp >= latest[0]:
+                        latest = (stamp, row['provider'])
+    except (OSError, ValueError, TypeError):
+        return None
+    return latest[1] if latest else None
+
+
 def failure_class(error, phase=None):
     """Classify controller observations, never infer provider health from task prose."""
     error = str(error or '')
@@ -1738,6 +1754,9 @@ class DevelopmentWorker:
                 # existing attempts continue. Task failures don't stall peers.
                 if str(result.get('error') or '').startswith('Claude capacity is in use'):
                     self.state['claude_capacity_wait_at'] = utcnow().isoformat()
+                completed_provider = _run_last_completed_provider(run)
+                if completed_provider:
+                    self.state['last_ai_provider'] = completed_provider
                 if result.get('failure_class') == 'provider_failure' or (
                         result.get('state') != 'candidate_ready' and _run_observed_quota(run)):
                     # An exhausted provider quota must pause all admissions; otherwise
@@ -1934,6 +1953,11 @@ PREVIOUS CANDIDATE (read-only repair evidence if present): {self.folder/'runs'/s
                                     wait_at = self.state.get('claude_capacity_wait_at')
                                     if (wait_at and (utcnow() - parse_time(wait_at)).total_seconds() < CLAUDE_CAPACITY_DEFER_SECONDS
                                             and _claude_lock_busy(self.root)):
+                                        break
+                                    # Claude has a single slot: while it is the provider actually
+                                    # serving, extra lanes only copy workspaces and capacity-wait.
+                                    # A completed Codex/agy step restores full parallelism.
+                                    if self.state.get('last_ai_provider') == 'claude' and futures:
                                         break
                                     occupied = set(futures.values())
                                     effective = {**plan, 'tasks': [t for t in plan['tasks'] if t['id'] not in occupied]}
