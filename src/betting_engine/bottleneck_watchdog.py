@@ -501,7 +501,11 @@ class BottleneckWatchdog:
                     FROM demoted_markets dm
                     JOIN ai_synthesis_feedback_loop fb ON dm.segment_key = fb.segment_key
                     WHERE dm.incubation_phase = 'research_training'
-                      AND fb.oos_sample_size >= 5 AND fb.oos_simulated_roi >= 0.035
+                      AND COALESCE(fb.oos_sample_size, 0) >= 10
+                      AND COALESCE(fb.oos_simulated_roi, 0.0) >= 0.035
+                      AND COALESCE(fb.oos_delta_brier, 0.0) > 0.0
+                      AND COALESCE(fb.oos_max_drawdown, 0.0) < 0.25
+                      AND COALESCE(fb.graduation_status, '') != 'evicted_tier2'
                     ORDER BY fb.oos_simulated_roi DESC, fb.oos_sample_size DESC
                 """)
                 unadmitted_rows = cur.fetchall()

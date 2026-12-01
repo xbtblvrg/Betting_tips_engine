@@ -1522,8 +1522,8 @@ class ShadowMarketIncubator:
                 p = float(c.get('probability', 0.0))
                 ev = float(c.get('expected_roi', 0.0))
                 odds = float(c.get('reference_odds', 0.0))
-                # Anti-Constant Mandate (Commandment 3): Unlocks high-odds underdogs (odds up to 50.0)
-                if odds < 1.10 or odds > 50.00:
+                # Anti-Constant Mandate (Commandment 3): Allow any finite odds > 1.05 (bounding only corrupt > 500.0 glitches)
+                if not math.isfinite(odds) or odds <= 1.05 or odds > 500.00:
                     continue
                 if p <= 0.05 or p >= 0.99:
                     continue
@@ -1673,14 +1673,17 @@ class ShadowMarketIncubator:
                     ctx['away'] = {'attack': HybridRating(a_m, goals=a_e), 'defense': HybridRating(2.0 - h_m, goals=h_e), 'attack_multiplier': round(a_m, 4), 'defense_multiplier': round(2.0 - h_m, 4)}
                     for cand in t_candidates:
                         mkt_ident = f"{family}:{sub_family}" if (sub_family and sub_family != family) else (sub_family or family or c.get('market', ''))
-                        cand_prob, cand_ev = cand.evaluate_market(
-                            mkt_ident,
-                            str(selection),
-                            line,
-                            odds,
-                            ctx,
-                            side=str(side) if side else None
-                        )
+                        try:
+                            cand_prob, cand_ev = cand.evaluate_market(
+                                mkt_ident,
+                                str(selection),
+                                line,
+                                odds,
+                                ctx,
+                                side=str(side) if side else None
+                            )
+                        except Exception:
+                            continue
                         if cand_ev > 0.0:
                             c_key = f"{key}:{cand.model_id}"
                             c_wager_id = hashlib.sha256(c_key.encode()).hexdigest()[:24]
@@ -1697,6 +1700,7 @@ class ShadowMarketIncubator:
                                 str(selection), str(side), line, odds, cand_prob, 0.0,
                                 market_p, cand_ev, sample_req, now_iso, meta_json, cand.model_id, cand.version
                             ))
+                    conn.commit()
                 except Exception:
                     pass
 
@@ -3175,6 +3179,8 @@ class ShadowMarketIncubator:
                             demoted_reason_map[ak] = str(rsn or "")
                             if mid:
                                 demoted_model_map[ak] = mid
+                            else:
+                                demoted_model_map.pop(ak, None)
             except Exception:
                 pass
 
@@ -4216,6 +4222,8 @@ class ShadowMarketIncubator:
                             demoted_reason_map[ak] = str(rsn or "")
                             if mid:
                                 demoted_model_map[ak] = mid
+                            else:
+                                demoted_model_map.pop(ak, None)
             except Exception:
                 pass
 

@@ -876,7 +876,8 @@ class LearningWorker:
                             return 'skipped_recent_synthesis_cooldown'
                 except Exception:
                     pass
-            if CodexModelSynthesizer(self.data)._is_segment_llm_on_cooldown(canon_seg, now=now_dt):
+            synth_chk = CodexModelSynthesizer(self.data)
+            if synth_chk._is_segment_llm_on_cooldown(canon_seg, now=now_dt) or synth_chk._check_segment_deterministic_cooldown(canon_seg, now=now_dt)[0]:
                 return 'skipped_recent_synthesis_cooldown'
         except Exception:
             pass

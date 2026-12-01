@@ -482,7 +482,7 @@ class HistoricalCandidateTrainer:
         segment_key: str,
         min_samples: int = 8,
         min_roi: float = 0.035,
-        min_delta_brier: float = -0.010,
+        min_delta_brier: float = 0.0,
         max_drawdown_limit: float = 0.25,
         train_split: float = 0.60,
         max_window_samples: int = 500,
@@ -761,14 +761,15 @@ class HistoricalCandidateTrainer:
             score_s = calculate_crucible_scorecard(oos_roi, oos_accepted, delta_brier, dd_pct)
 
             reasons = []
-            if oos_accepted < 5:
-                reasons.append(f"Insufficient OOS samples: {oos_accepted} < 5")
+            min_oos_req = 15 if len(wagers) >= 40 else (10 if len(oos_wagers) >= 15 else 5)
+            if oos_accepted < min_oos_req:
+                reasons.append(f"Insufficient OOS samples: {oos_accepted} < {min_oos_req}")
             if oos_roi < min_roi:
                 reasons.append(f"OOS ROI below target: {oos_roi*100:.1f}% < {min_roi*100:.1f}%")
-            if delta_brier < min_delta_brier:
-                reasons.append(f"Delta Brier below threshold: {delta_brier:.5f} < {min_delta_brier:.5f}")
-            if dd_pct > max_drawdown_limit:
-                reasons.append(f"Max DD exceeded: {dd_pct*100:.1f}% > {max_drawdown_limit*100:.1f}%")
+            if (delta_brier <= 0.0 and min_delta_brier >= 0.0) or delta_brier < min_delta_brier:
+                reasons.append(f"Delta Brier must be strictly positive (> {max(0.0, min_delta_brier):.5f}): got {delta_brier:.5f}")
+            if dd_pct >= max_drawdown_limit:
+                reasons.append(f"Max DD exceeded: {dd_pct*100:.1f}% >= {max_drawdown_limit*100:.1f}%")
 
             is_qual = (len(reasons) == 0)
 

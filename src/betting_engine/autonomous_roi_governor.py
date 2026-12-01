@@ -62,7 +62,7 @@ class AutonomousROIGovernor:
         self.data_dir = data_dir
         self.db_path = db_path or (data_dir / 'engine.sqlite3')
 
-    def analyze_weekly_performance(self, days: int = 7) -> Dict[str, Any]:
+    def analyze_weekly_performance(self, days: int = 7, persist: bool = True) -> Dict[str, Any]:
         """Analyzes all settled bets in the trailing rolling window."""
         if not self.db_path.exists():
             return {'status': 'error', 'reason': 'database_missing'}
@@ -467,26 +467,27 @@ class AutonomousROIGovernor:
             )
         }
 
-        # Atomically persist governor status
-        status_target = (Path(self.data_dir) / 'roi_governor_status.json') if self.data_dir else STATUS_PATH
-        atomic_json(status_target, report)
-        try:
-            get_verbose_logger(self.data_dir).log_event(
-                'autonomous_roi_governor',
-                'roi_governor_cycle_completed',
-                f"ROI Governor cycle: 7d_roi={portfolio_roi:+.2f}% | super_alpha={len(super_alpha)} | solid_alpha={len(solid_alpha)} | defense={len(capital_defense)} | quarantine={len(toxic_quarantine)}",
-                data=report.get('summary', {}),
-                level=logging.DEBUG,
-            )
-        except Exception:
-            pass
+        if persist:
+            # Atomically persist governor status
+            status_target = (Path(self.data_dir) / 'roi_governor_status.json') if self.data_dir else STATUS_PATH
+            atomic_json(status_target, report)
+            try:
+                get_verbose_logger(self.data_dir).log_event(
+                    'autonomous_roi_governor',
+                    'roi_governor_cycle_completed',
+                    f"ROI Governor cycle: 7d_roi={portfolio_roi:+.2f}% | super_alpha={len(super_alpha)} | solid_alpha={len(solid_alpha)} | defense={len(capital_defense)} | quarantine={len(toxic_quarantine)}",
+                    data=report.get('summary', {}),
+                    level=logging.DEBUG,
+                )
+            except Exception:
+                pass
         return report
 
 
-def run_governor_cycle(data_dir: Path = DATA) -> Dict[str, Any]:
+def run_governor_cycle(data_dir: Path = DATA, persist: bool = True) -> Dict[str, Any]:
     """Runs a complete ROI governor audit and adjustment cycle."""
     governor = AutonomousROIGovernor(data_dir=data_dir)
-    return governor.analyze_weekly_performance(days=7)
+    return governor.analyze_weekly_performance(days=7, persist=persist)
 
 
 import time
@@ -494,7 +495,7 @@ import time
 _REPORT_CACHE: Dict[str, Any] = {'ts': 0.0, 'mtime': 0.0, 'data': None}
 
 
-def get_latest_governor_report(data_dir: Path = DATA) -> Dict[str, Any]:
+def get_latest_governor_report(data_dir: Path = DATA, persist: bool = True) -> Dict[str, Any]:
     """Returns the cached governor report or runs an on-demand audit."""
     target_status = Path(data_dir) / 'roi_governor_status.json' if data_dir else STATUS_PATH
     if target_status.exists():
@@ -510,4 +511,4 @@ def get_latest_governor_report(data_dir: Path = DATA) -> Dict[str, Any]:
             return data
         except Exception:
             pass
-    return run_governor_cycle(data_dir)
+    return run_governor_cycle(data_dir, persist=persist)

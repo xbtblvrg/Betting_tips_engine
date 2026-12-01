@@ -1204,3 +1204,332 @@ def test_ws7_passive_wal_checkpoint_preserves_100_percent_of_ledger_rows(tmp_pat
     with sqlite3.connect(str(inc_db)) as conn:
         remaining = conn.execute("SELECT COUNT(*) FROM incubated_wagers").fetchone()[0]
     assert remaining == 10
+
+
+def test_ws2_european_club_identity_aliases_and_stake_dict_category_normalization():
+    """All live Stake-vs-ESPN La Liga, Bundesliga, and Serie A club names match without same-city rival collisions."""
+    from betting_engine.stake_api import tournaments
+    from betting_engine.team_identity import exact_team_name_match
+
+    live_stake_to_espn_pairs = [
+        # La Liga
+        ("Athletic Bilbao", "Athletic Club"),
+        ("Deportivo Alaves", "Alavés"),
+        ("Deportivo La Coruna", "Deportivo"),
+        ("Real Sociedad San Sebastian", "Real Sociedad"),
+        ("Villareal", "Villarreal"),
+        ("Atletico Madrid", "Atlético Madrid"),
+        ("Malaga", "Málaga"),
+        # Bundesliga
+        ("Augsburg", "FC Augsburg"),
+        ("Elversberg", "SV Elversberg"),
+        ("Freiburg", "SC Freiburg"),
+        ("Hamburger SV", "Hamburg SV"),
+        ("Hoffenheim", "TSG Hoffenheim"),
+        ("Koln", "FC Cologne"),
+        ("1. FC Köln", "FC Cologne"),
+        ("Paderborn", "SC Paderborn 07"),
+        ("Union Berlin", "1. FC Union Berlin"),
+        ("FC Bayern München", "Bayern Munich"),
+        # Serie A
+        ("Inter", "Internazionale"),
+        ("Inter Milan", "Internazionale"),
+        ("Venezia FC", "Venezia"),
+        ("Roma", "AS Roma"),
+        ("SSC Napoli", "Napoli"),
+    ]
+    for stake_name, espn_name in live_stake_to_espn_pairs:
+        assert exact_team_name_match(stake_name, espn_name), f"Failed club identity match: {stake_name!r} vs {espn_name!r}"
+
+    # Rival same-city clubs MUST NEVER collide
+    rival_pairs = [
+        ("Real Madrid", "Atlético Madrid"),
+        ("AC Milan", "Inter"),
+        ("AC Milan", "Internazionale"),
+        ("AS Roma", "Lazio"),
+        ("Barcelona", "Espanyol"),
+        ("Real Betis", "Sevilla"),
+        ("1. FC Union Berlin", "Hertha Berlin"),
+        ("Hamburg SV", "St. Pauli"),
+        ("Juventus", "Torino"),
+    ]
+    for left, right in rival_pairs:
+        assert not exact_team_name_match(left, right), f"Rival clubs collided: {left!r} vs {right!r}"
+
+    # Dict category normalization in stake_api.tournaments()
+    class _DictCategoryFetcher:
+        def json(self, url, ttl):
+            if "/soccer/" in url and url.endswith("/tournaments"):
+                return {
+                    "tournaments": [
+                        {"slug": "la-liga", "name": "LaLiga", "enabled": True, "category": {"slug": "spain", "name": "Spain"}}
+                    ]
+                }, {"url": url, "fetched_at": utcnow().isoformat(), "sha256": "b" * 64}
+            if url.endswith("/categories"):
+                return {"categories": [{"slug": "usa", "enabled": True}]}, {"url": url, "fetched_at": utcnow().isoformat(), "sha256": "c" * 64}
+            return {"tournaments": []}, {"url": url, "fetched_at": utcnow().isoformat(), "sha256": "d" * 64}
+
+    reg_map, _, _, _ = tournaments(_DictCategoryFetcher())
+    assert len(reg_map["LALIGA"]) == 1
+    assert reg_map["LALIGA"][0]["category"] == "spain"
+    assert reg_map["LALIGA"][0]["league_path"] == "soccer/spain/la-liga"
+
+
+def test_ws3_bridge_trainer_and_incubator_block_negative_brier_and_isolate_sibling_candidate_crash(tmp_path: Path):
+    """DemotedMarketIncubationBridge & HistoricalCandidateTrainer reject delta_brier <= 0, and sibling crashes never block bound Tier 2 models."""
+    from betting_engine.demoted_market_bridge import DemotedMarketIncubationBridge
+    from betting_engine.historical_trainer import HistoricalCandidateTrainer
+    from betting_engine.sandbox_models.base import BaseCandidateModel, DiscreteDistribution
+
+    inc = ShadowMarketIncubator(data_dir=tmp_path)
+    inc_db = inc.db_path
+    synth = CodexModelSynthesizer(data_dir=tmp_path, db_path=inc_db)
+    now_iso = utcnow().isoformat()
+
+    # 1. Insert a demoted market in Tier 1 research_training + a negative-Brier row in ai_synthesis_feedback_loop
+    fake_mod_id = "test_neg_brier_bridge_probe"
+    gen_dir = ROOT / "src" / "betting_engine" / "sandbox_models" / "generated"
+    gen_file = gen_dir / f"{fake_mod_id}.py"
+    try:
+        gen_file.write_text(
+            "from betting_engine.sandbox_models.base import BaseCandidateModel, DiscreteDistribution\n"
+            "class NegBrierProbeModel(BaseCandidateModel):\n"
+            "    def predict_distribution(self, game_context):\n"
+            "        return DiscreteDistribution.from_scores({(2, 1): 0.6, (1, 1): 0.4})\n",
+            encoding="utf-8",
+        )
+        with sqlite3.connect(str(inc_db)) as conn:
+            conn.execute(
+                """
+                INSERT INTO demoted_markets
+                (id, segment_key, league, scope, family, sub_family, demoted_at, rolling_roi, rolling_pnl,
+                 games, reason, stats, incubation_phase)
+                VALUES ('dm_neg_br', 'NHL|full_game|totals', 'NHL', 'full_game', 'totals', 'totals',
+                        ?, -0.12, -4.0, 20, 'leak', '{}', 'research_training')
+                """,
+                (now_iso,),
+            )
+            conn.execute(
+                """
+                INSERT INTO ai_synthesis_feedback_loop
+                (id, segment_key, league, scope, family, model_id, class_name, generator_provider,
+                 source_file_path, oos_sample_size, oos_win_rate, oos_simulated_roi, oos_delta_brier,
+                 oos_max_drawdown, crucible_passed, graduation_status, created_at, updated_at)
+                VALUES ('fb_neg_1', 'NHL|full_game|totals', 'NHL', 'full_game', 'totals', ?, 'NegBrierProbeModel',
+                        'codex', ?, 18, 0.61, 0.14, -0.004, 0.08, 1, 'incubating', ?, ?)
+                """,
+                (fake_mod_id, str(gen_file), now_iso, now_iso),
+            )
+            conn.commit()
+
+        bridge = DemotedMarketIncubationBridge(data_dir=tmp_path, db_path=inc_db)
+        adm_res = bridge.admit_unadmitted_candidates()
+        assert adm_res["admitted_count"] == 0, "Negative delta_brier (-0.004) must NEVER be admitted into Tier 2!"
+    finally:
+        if gen_file.exists():
+            gen_file.unlink()
+
+    # 2. Verify HistoricalCandidateTrainer default min_delta_brier rejects negative Brier skill
+    trainer = HistoricalCandidateTrainer(db_path=inc_db)
+    assert trainer.train_and_screen_demoted_market.__defaults__[2] >= 0.0
+
+    # 3. Sibling candidate exception isolation in ShadowMarketIncubator.incubate_fixture_gap_markets
+    class CrashingSiblingModel(BaseCandidateModel):
+        def __init__(self, model_id="cand_crash_01", version="1.0", league="NBA", scope="full_game", family="totals", metadata=None):
+            super().__init__(model_id=model_id, version=version, league=league, scope=scope, family=family, metadata=metadata)
+
+        def predict_distribution(self, game_context):
+            if game_context.get("home_team") == "Lakers":
+                raise RuntimeError("Simulated sibling candidate evaluation failure on live fixture")
+            return DiscreteDistribution.from_scores({(112, 108): 0.6, (108, 112): 0.4})
+
+    class HealthyBoundTotalsModel(BaseCandidateModel):
+        def __init__(self, model_id="cand_healthy_02", version="1.0", league="NBA", scope="full_game", family="totals", metadata=None):
+            super().__init__(model_id=model_id, version=version, league=league, scope=scope, family=family, metadata=metadata)
+
+        def predict_distribution(self, game_context):
+            return DiscreteDistribution.from_scores({(122, 118): 0.75, (104, 102): 0.25})
+
+    te = inc._get_tournament_engine()
+    assert te.register_candidate("NBA|full_game|totals", CrashingSiblingModel())[0]
+    assert te.register_candidate("NBA|full_game|totals", HealthyBoundTotalsModel())[0]
+
+    game = _make_game("NBA:sib_crash_1", "NBA", utcnow() + timedelta(hours=5), "Lakers", "Clippers")
+    raw_mkts = [
+        {
+            "id": "m_tot_sib",
+            "name": "Total",
+            "specifiers": "total=225.5",
+            "status": "active",
+            "outcomes": [
+                {"id": "o_ov", "name": "Over 225.5", "odds": 1.95, "active": True},
+                {"id": "o_un", "name": "Under 225.5", "odds": 1.87, "active": True},
+            ],
+        }
+    ]
+    inc.incubate_fixture_gap_markets(raw_markets=raw_mkts, game=game, league="NBA", forecast=None)
+    with sqlite3.connect(str(inc_db)) as conn:
+        mids = [
+            r[0]
+            for r in conn.execute(
+                "SELECT model_id FROM incubated_wagers WHERE game_id = 'NBA:sib_crash_1'"
+            ).fetchall()
+        ]
+    assert "cand_healthy_02" in mids, f"Crashing sibling candidate aborted healthy Tier 2 candidate evaluation: {mids}"
+
+
+def test_ws4_draw_no_bet_demotion_does_not_poison_moneyline_and_universe_tier3_overrides_stale_demoted_row(tmp_path: Path):
+    """Demoted EPL draw_no_bet must NOT poison EPL moneyline, and active Universe Tier 3/4 overrides stale demoted_markets rows."""
+    from betting_engine.shadow_market_incubator import get_demoted_segments
+
+    inc = ShadowMarketIncubator(data_dir=tmp_path)
+    inc_db = inc.db_path
+    with sqlite3.connect(str(inc_db)) as conn:
+        # Real production pathology: EPL|full_game|draw_no_bet demoted AFTER EPL|full_game|moneyline graduated
+        conn.execute(
+            """
+            INSERT INTO graduated_markets
+            (id, segment_key, league, scope, family, sub_family, graduated_at, sample_size, roi, delta_brier, max_drawdown, win_rate, stats)
+            VALUES ('gm_epl_ml', 'EPL|full_game|moneyline', 'EPL', 'full_game', 'american_derivatives', 'moneyline',
+                    '2026-11-10T20:44:41+00:00', 30, 0.12, 0.02, 0.10, 0.58, '{}')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO demoted_markets
+            (id, segment_key, league, scope, family, sub_family, demoted_at, rolling_roi, rolling_pnl, games, reason, stats)
+            VALUES ('dm_epl_dnb', 'EPL|full_game|draw_no_bet', 'EPL', 'full_game', 'draw_no_bet', 'draw_no_bet',
+                    '2026-11-15T00:17:23+00:00', -0.10, -4.0, 15, 'dnb_leak', '{}')
+            """
+        )
+        # Stale demoted_markets row with no graduated_markets row, but active Tier 3 in UnifiedMarketUniverse
+        conn.execute(
+            """
+            INSERT INTO demoted_markets
+            (id, segment_key, league, scope, family, sub_family, demoted_at, rolling_roi, rolling_pnl, games, reason, stats)
+            VALUES ('dm_mls_stale', 'MLS|full_game|totals', 'MLS', 'full_game', 'totals', 'totals',
+                    '2026-10-25T00:00:00+00:00', -0.05, -2.0, 12, 'ancient_wobble', '{}')
+            """
+        )
+        # Re-graduated market in get_demoted_segments() check
+        conn.execute(
+            """
+            INSERT INTO demoted_markets
+            (id, segment_key, league, scope, family, sub_family, demoted_at, rolling_roi, rolling_pnl, games, reason, stats)
+            VALUES ('dm_nhl_regrad', 'NHL|full_game|spreads', 'NHL', 'full_game', 'american_derivatives', 'spreads',
+                    '2026-11-10T00:00:00+00:00', -0.08, -3.0, 15, 'old', '{}')
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO graduated_markets
+            (id, segment_key, league, scope, family, sub_family, graduated_at, sample_size, roi, delta_brier, max_drawdown, win_rate, stats)
+            VALUES ('gm_nhl_regrad', 'NHL|full_game|spreads', 'NHL', 'full_game', 'american_derivatives', 'spreads',
+                    '2026-11-28T00:00:00+00:00', 28, 0.09, 0.02, 0.11, 0.57, '{}')
+            """
+        )
+        conn.commit()
+
+    dem_segs_local = get_demoted_segments(tmp_path)
+    assert "NHL|full_game|spreads" not in dem_segs_local
+    assert "EPL|full_game|moneyline" not in dem_segs_local
+    assert "EPL|full_game|draw_no_bet" in dem_segs_local
+
+    scoreboard = {
+        "alpha_segments": [
+            {"segment": "EPL|full_game|moneyline", "games": 13, "roi_pct": 20.62, "pnl": 5.61, "wins": 7, "losses": 2, "rolling_roi_pct": 20.62, "rolling_units": 2.68, "rolling_pnl": 5.61, "rolling_games": 13},
+            {"segment": "MLS|full_game|totals", "games": 14, "roi_pct": 12.0, "pnl": 4.80, "wins": 9, "losses": 5, "rolling_roi_pct": 12.0, "rolling_units": 2.40, "rolling_pnl": 4.80, "rolling_games": 14},
+        ],
+        "exploration_segments": [],
+        "underperforming_segments": [],
+    }
+    fake_roster = {
+        "EPL|full_game|moneyline": SimpleNamespace(tier=3, tier_name="PRODUCTION_GRADUATED", stake_cap=3.5),
+        "MLS|full_game|totals": SimpleNamespace(tier=4, tier_name="LIVE_PROVEN_ALPHA", stake_cap=5.0),
+    }
+
+    executor = PolymarketAutonomousExecutor(db_path=tmp_path / "engine.sqlite3", dry_run=True)
+
+    def _mock_refresh():
+        PolymarketAutonomousExecutor._cached_scoreboard = scoreboard
+        return scoreboard
+
+    with patch.object(executor, "_get_or_refresh_scoreboard", side_effect=_mock_refresh), patch(
+        "betting_engine.decisions._get_demoted_segments",
+        return_value={"EPL|full_game|draw_no_bet"},
+    ), patch(
+        "betting_engine.decisions._get_graduated_segments",
+        return_value={"EPL|full_game|moneyline", "MLS|full_game|totals"},
+    ), patch(
+        "betting_engine.unified_market_universe.UnifiedMarketUniverse.get_roster",
+        return_value=fake_roster,
+    ):
+        ok_epl, rsn_epl, _ = executor.is_market_eligible("EPL", "full_game", "moneyline", require_tier_4=True)
+        assert ok_epl is True, f"EPL|full_game|moneyline poisoned by draw_no_bet: {rsn_epl}"
+        ok_mls, rsn_mls, _ = executor.is_market_eligible("MLS", "full_game", "totals", require_tier_4=True)
+        assert ok_mls is True, f"MLS|full_game|totals blocked by stale demoted_markets row despite active Tier 4 Universe: {rsn_mls}"
+
+
+def test_ws7_server_get_route_handlers_enforce_r38_read_purity(tmp_path: Path):
+    """FastAPI GET route handlers in server.py must execute with zero DB job inserts and zero status JSON file writes."""
+    import betting_engine.server as srv
+
+    eng_db = tmp_path / "engine.sqlite3"
+    ShadowMarketIncubator(data_dir=tmp_path)
+    with sqlite3.connect(str(eng_db)) as conn:
+        conn.execute(
+            "CREATE TABLE bets (id INTEGER PRIMARY KEY, status TEXT, pnl REAL, stake REAL, payload TEXT, created_at TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE system_decisions (id TEXT PRIMARY KEY, payload TEXT, status TEXT, pnl REAL, issued_at TEXT)"
+        )
+        conn.execute(
+            "CREATE TABLE learning_jobs (job_id TEXT PRIMARY KEY, job_type TEXT, league TEXT, status TEXT, details_json TEXT, created_at TEXT, updated_at TEXT)"
+        )
+        conn.commit()
+
+    with patch("betting_engine.providers.DATA", tmp_path), patch(
+        "betting_engine.polymarket_rd_prioritizer.DATA", tmp_path
+    ), patch(
+        "betting_engine.autonomous_roi_governor.DATA", tmp_path
+    ), patch(
+        "betting_engine.autonomous_roi_governor.STATUS_PATH", tmp_path / "roi_governor_status.json"
+    ), patch(
+        "betting_engine.system_resource_governor.RESOURCE_STATUS_PATH", tmp_path / "resource_governor_status.json"
+    ), patch(
+        "betting_engine.supreme_autonomous_governor.STATUS_PATH", tmp_path / "supreme_autonomous_status.json"
+    ), patch(
+        "betting_engine.supreme_system_auditor.load_supreme_system_audit", return_value=None
+    ), patch(
+        "betting_engine.executive_inquisitor.load_executive_inquisitor_status", return_value=None
+    ), patch(
+        "betting_engine.superintelligent_profit_engine.load_superintelligent_profit_status", return_value=None
+    ), patch(
+        "betting_engine.polymarket_rd_prioritizer.PolymarketService.get_open_events", return_value=[]
+    ):
+        PolymarketRDPrioritizer._cached_report = None
+        assert isinstance(srv.funnel_supervision_status(), dict)
+        assert isinstance(srv.roi_governor_status(), dict)
+        assert isinstance(srv.resource_governor_status(), dict)
+        assert isinstance(srv.supreme_governor_status(), dict)
+        assert isinstance(srv.supreme_system_audit_status(), dict)
+        assert isinstance(srv.executive_inquiry_status(), dict)
+        assert isinstance(srv.profit_engine_status(), dict)
+        assert isinstance(srv.data_integrity_status_route(), dict)
+        rd_res = srv.polymarket_rd_priorities()
+        assert isinstance(rd_res, dict)
+
+    for forbidden_file in (
+        "funnel_proportionality_status.json",
+        "roi_governor_status.json",
+        "resource_governor_status.json",
+        "supreme_autonomous_status.json",
+        "supreme_system_audit.json",
+        "executive_inquisitor_status.json",
+        "superintelligent_profit_status.json",
+        "data_integrity_status.json",
+    ):
+        assert not (tmp_path / forbidden_file).exists(), f"GET route mutated disk file: {forbidden_file}"
+
+    with sqlite3.connect(str(eng_db)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM learning_jobs").fetchone()[0] == 0

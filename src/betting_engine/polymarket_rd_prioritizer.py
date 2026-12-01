@@ -277,7 +277,8 @@ class PolymarketRDPrioritizer:
                         clean_f = f_name.split(":")[-1]
                         if (
                             clean_m == clean_f
-                            or (clean_m in ("moneyline", "winner", "h2h", "draw_no_bet") and clean_f in ("moneyline", "winner", "h2h", "draw_no_bet"))
+                            or (clean_m in ("moneyline", "winner", "h2h") and clean_f in ("moneyline", "winner", "h2h"))
+                            or (clean_m in ("draw_no_bet", "dnb") and clean_f in ("draw_no_bet", "dnb"))
                             or (clean_m in ("three_way", "1x2") and clean_f in ("three_way", "1x2"))
                             or (clean_m in ("spreads", "handicap", "asian_handicap") and clean_f in ("spreads", "handicap", "asian_handicap"))
                             or (clean_m in ("totals", "asian_total", "asian_totals") and clean_f in ("totals", "asian_total", "asian_totals"))

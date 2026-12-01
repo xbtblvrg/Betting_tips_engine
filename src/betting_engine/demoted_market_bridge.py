@@ -182,11 +182,21 @@ class DemotedMarketIncubationBridge:
                     # Check persistent AI feedback loop memory for pre-synthesized champion
                     try:
                         with closing(sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=5.0)) as fb_conn:
-                            fb_row = fb_conn.execute("""
+                            fb_cols = {c[1] for c in fb_conn.execute("PRAGMA table_info(ai_synthesis_feedback_loop)").fetchall()}
+                            grad_excl = (
+                                "AND COALESCE(graduation_status, '') != 'evicted_tier2' "
+                                "AND model_id NOT IN (SELECT model_id FROM ai_synthesis_feedback_loop WHERE COALESCE(graduation_status, '') = 'evicted_tier2')"
+                                if "graduation_status" in fb_cols else ""
+                            )
+                            fb_row = fb_conn.execute(f"""
                                 SELECT model_id, class_name, oos_sample_size, oos_win_rate, oos_simulated_roi, oos_delta_brier, oos_max_drawdown
                                 FROM ai_synthesis_feedback_loop
-                                WHERE segment_key = ? 
-                                  AND (crucible_passed = 1 OR (oos_sample_size >= 5 AND oos_simulated_roi >= 0.035 AND oos_delta_brier >= -0.005 AND oos_max_drawdown < 0.25))
+                                WHERE segment_key = ?
+                                  AND COALESCE(oos_delta_brier, 0.0) > 0.0
+                                  AND COALESCE(oos_simulated_roi, 0.0) >= 0.035
+                                  AND COALESCE(oos_max_drawdown, 0.0) < 0.25
+                                  AND (crucible_passed = 1 OR COALESCE(oos_sample_size, 0) >= 10)
+                                  {grad_excl}
                                 ORDER BY oos_sample_size DESC, oos_simulated_roi DESC
                                 LIMIT 1
                             """, (seg_key,)).fetchone()
@@ -260,7 +270,11 @@ class DemotedMarketIncubationBridge:
 
                 preferred_unresolved.sort(key=_strategic_priority_key)
                 fresh_preferred = [r for r in preferred_unresolved if not probe_synth._is_segment_llm_on_cooldown(r[1])]
-                pool_for_ai = fresh_preferred if fresh_preferred else preferred_unresolved
+                non_det_cd = [
+                    r for r in preferred_unresolved
+                    if not probe_synth._check_segment_deterministic_cooldown(r[1])[0]
+                ]
+                pool_for_ai = fresh_preferred if fresh_preferred else non_det_cd
                 max_ai_syntheses = min(2, max(1, max_train_per_run - len(newly_admitted)), len(pool_for_ai))
 
                 has_any_settled = False
@@ -673,7 +687,13 @@ class DemotedMarketIncubationBridge:
         try:
             with closing(sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
                 cur = conn.cursor()
-                cur.execute("""
+                fb_cols = {c[1] for c in cur.execute("PRAGMA table_info(ai_synthesis_feedback_loop)").fetchall()}
+                grad_excl = (
+                    "AND COALESCE(fb.graduation_status, '') != 'evicted_tier2' "
+                    "AND fb.model_id NOT IN (SELECT model_id FROM ai_synthesis_feedback_loop WHERE COALESCE(graduation_status, '') = 'evicted_tier2')"
+                    if "graduation_status" in fb_cols else ""
+                )
+                cur.execute(f"""
                     SELECT dm.id, dm.segment_key, fb.model_id, fb.class_name,
                            fb.oos_sample_size, fb.oos_win_rate, fb.oos_simulated_roi,
                            fb.oos_delta_brier, fb.oos_max_drawdown
@@ -682,7 +702,11 @@ class DemotedMarketIncubationBridge:
                       ON fb.segment_key = dm.segment_key
                       OR fb.segment_key = (dm.league || '|' || dm.scope || '|' || COALESCE(dm.sub_family, dm.family))
                     WHERE dm.incubation_phase = 'research_training'
-                      AND (fb.crucible_passed = 1 OR (fb.oos_sample_size >= 5 AND fb.oos_simulated_roi >= 0.035 AND fb.oos_delta_brier >= -0.005))
+                      AND COALESCE(fb.oos_delta_brier, 0.0) > 0.0
+                      AND COALESCE(fb.oos_simulated_roi, 0.0) >= 0.035
+                      AND COALESCE(fb.oos_max_drawdown, 0.0) < 0.25
+                      AND (fb.crucible_passed = 1 OR COALESCE(fb.oos_sample_size, 0) >= 10)
+                      {grad_excl}
                     ORDER BY fb.crucible_passed DESC, fb.oos_simulated_roi DESC
                     LIMIT 50
                 """)

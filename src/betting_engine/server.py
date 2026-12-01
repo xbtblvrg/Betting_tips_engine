@@ -307,7 +307,7 @@ def canonical_system_inventory_status():
 def roi_governor_status():
     from .autonomous_roi_governor import get_latest_governor_report
     from .providers import DATA
-    return english_payload(get_latest_governor_report(DATA))
+    return english_payload(get_latest_governor_report(DATA, persist=False))
 
 @app.get('/api/resource-governor')
 def resource_governor_status():
