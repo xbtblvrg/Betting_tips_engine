@@ -978,4 +978,101 @@ def test_stale_log_tracebacks_older_than_24h_ignored_and_nofile_limit_raised(tmp
     assert tbs[0]["exception"] == "ValueError: fifteen minutes old"
 
 
+def test_ast_complete_window_and_closed_loop_pytest_self_correction(tmp_path):
+    root = _write_minimal_test_repo(tmp_path)
+    # 1. Verify AST-complete function boundary + module_imports_header extraction on a large file
+    large_mod = root / "src/betting_engine/large_quant.py"
+    header = ["import math", "from typing import Tuple", ""]
+    filler_before = [f"PAD_A_{i} = {i}" for i in range(1, 380)]
+    func_lines = [
+        "def multi_line_kelly_helper(prob: float, odds: float) -> float:",
+        "    b = odds - 1.0",
+        "    if b <= 0.0:",
+        "        return 0.0",
+    ] + [f"    step_{k} = prob * {k}" for k in range(1, 45)] + [
+        "    return (prob * odds - 1.0) / b",  # crash/target near bottom of 50-line function!
+    ]
+    filler_after = [f"PAD_B_{j} = {j}" for j in range(1, 200)]
+    all_lines = header + filler_before + func_lines + filler_after
+    large_mod.write_text("\n".join(all_lines) + "\n", encoding="utf-8")
+    crash_line = len(header) + len(filler_before) + len(func_lines)
+
+    eng_ast = AutonomousRSIEngine(root)
+    wins = eng_ast._collect_source_windows(
+        ["src/betting_engine/large_quant.py"],
+        max_lines_per_file=80,
+        finding={"target_lines": {"src/betting_engine/large_quant.py": [crash_line]}},
+    )
+    assert len(wins) == 1
+    # Complete function signature AND return line AND top imports header are all preserved!
+    assert "def multi_line_kelly_helper(prob: float, odds: float) -> float:" in wins[0]["content"]
+    assert "return (prob * odds - 1.0) / b" in wins[0]["content"]
+    assert "import math" in wins[0].get("module_imports_header", "")
+
+    # 2. Verify Closed-Loop Self-Correction: Attempt 1 fails pytest (-1.5 instead of -1.0),
+    # RSI feeds exact pytest failure back to Attempt 2 (still zero-anchored!), which fixes it to -1.0!
+    (root / "config").mkdir(parents=True, exist_ok=True)
+    atomic_json(
+        root / "config/ai_delegation.json",
+        {"enabled": True, "providers": {"claude": {"enabled": True, "binary": "claude"}}},
+    )
+    eng_db = root / "data/engine.sqlite3"
+    eng_db.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(str(eng_db)) as conn:
+        conn.execute("CREATE TABLE publications (id INTEGER PRIMARY KEY, created_at TEXT, payload TEXT)")
+        pub = {
+            "generated_at": datetime.now(timezone.utc).isoformat(),
+            "status": {"model_load_errors": {"SAMPLE": "edge offset"}},
+        }
+        conn.execute("INSERT INTO publications (created_at, payload) VALUES (?, ?)", (pub["generated_at"], json.dumps(pub)))
+        conn.commit()
+
+    seen_prompts = []
+
+    def self_correcting_runner(provider, cfg, prompt, timeout=240):
+        seen_prompts.append(prompt)
+        ok_z, viol_z = verify_zero_prompt_anchoring(prompt)
+        assert ok_z and not viol_z
+        if '"prior_attempt_feedback": {' not in prompt:
+            # First attempt proposes an imperfect formula (-1.5) that will fail test_expected_value_axiom!
+            bad_try = json.dumps({
+                "causal_mechanism": "Initial offset hypothesis",
+                "invariant_check": "Pending test verification",
+                "root_cause": "Wrong subtraction constant",
+                "edits": [{
+                    "path": "src/betting_engine/sample_calc.py",
+                    "target_code": "return prob * odds - 2.0",
+                    "replacement_code": "return prob * odds - 1.5",
+                }],
+                "target_tests": ["tests/test_sample_calc.py"],
+            })
+            return {"returncode": 0, "state": None, "stdout": json.dumps({"result": bad_try}), "stderr": ""}
+        # Second attempt inspects prior_attempt_feedback (real pytest AssertionError!) and deduces -1.0!
+        assert "pytest_failed" in prompt
+        good_try = json.dumps({
+            "causal_mechanism": "Pytest feedback showed EV(0.55, 2.0) must equal 0.10 -> P*O - 1.0",
+            "invariant_check": "Satisfies EV = P*O - 1.0 unit stake identity",
+            "root_cause": "Unit stake subtraction must be 1.0",
+            "edits": [{
+                "path": "src/betting_engine/sample_calc.py",
+                "target_code": "return prob * odds - 2.0",
+                "replacement_code": "return prob * odds - 1.0",
+            }],
+            "target_tests": ["tests/test_sample_calc.py"],
+        })
+        return {"returncode": 0, "state": None, "stdout": json.dumps({"result": good_try}), "stderr": ""}
+
+    eng_loop = AutonomousRSIEngine(root, ai_runner=self_correcting_runner)
+    res = eng_loop.run_daily_cycle(force=True, open_ai_discovery=False)
+    assert res["promoted_patch_count"] == 1
+    assert res["rolled_back_patch_count"] == 0
+    assert len(seen_prompts) == 2
+    assert "self_correction_retry" in res["synthesis_results"][0]
+    assert b"prob * odds - 1.0" in (root / "src/betting_engine/sample_calc.py").read_bytes()
+    assert (root / "src/betting_engine/sample_calc.py").read_bytes() == (
+        root / "data/development/accepted/src/betting_engine/sample_calc.py"
+    ).read_bytes()
+
+
+
 

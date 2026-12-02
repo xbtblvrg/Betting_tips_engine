@@ -49,7 +49,7 @@ DEFAULT_MINUTE_BP = 15
 WAL_CHECKPOINT_THRESHOLD_BYTES = 32 * 1024 * 1024  # 32 MiB
 MAX_LOG_TAIL_BYTES = 256 * 1024
 MAX_SYNTHESIS_ATTEMPTS_PER_RUN = 4
-PROVIDER_WATERFALL: Tuple[str, ...] = ("agy", "codex", "claude")
+PROVIDER_WATERFALL: Tuple[str, ...] = ("agy", "codex", "claude", "grok")
 
 MANDATORY_REGRESSION_TESTS: Tuple[str, ...] = (
     "tests/test_native_test_protocol.py",
@@ -105,6 +105,7 @@ _TRANSIENT_JOB_MARKERS: Tuple[str, ...] = (
     "timed out",
     "timeout",
     "source generation changed",
+    "worker restarted",
 )
 
 _PAYLOAD_MARKER = "\nTELEMETRY_AND_SOURCE_PAYLOAD:\n"
@@ -146,10 +147,16 @@ def _strip_verbatim_source_and_logs_for_anchor_check(prompt: str) -> str:
             for win in top_v:
                 if isinstance(win, dict):
                     clean_wins.append({
-                        k: ("<verbatim_source_window>" if k in ("content", "path") else v)
+                        k: (
+                            "<verbatim_source_window>"
+                            if k in ("content", "path", "module_imports_header")
+                            else v
+                        )
                         for k, v in win.items()
                     })
             sanitized[top_k] = clean_wins
+        elif top_k in ("prior_attempt_feedback", "recent_rsi_history"):
+            sanitized[top_k] = "<verbatim_runtime_telemetry>"
         elif top_k == "empirical_finding" and isinstance(top_v, dict):
             sanitized[top_k] = {
                 k: ("<verbatim_runtime_telemetry>" if k in _VERBATIM_TELEMETRY_KEYS else v)
@@ -201,8 +208,11 @@ def build_first_principles_rsi_prompt(
     finding: Dict[str, Any],
     source_windows: List[Dict[str, Any]],
     invariants: Optional[Dict[str, Any]] = None,
+    *,
+    prior_attempt_feedback: Optional[Dict[str, Any]] = None,
+    recent_rsi_history: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
-    """Constructs a pure empirical telemetry + source-window prompt with zero solution anchoring."""
+    """Constructs a pure empirical telemetry + AST source-window prompt with zero solution anchoring."""
     default_invariants = {
         "stake_bounds_usd": [0.50, 8.00],
         "daily_risk_limit": None,
@@ -219,15 +229,25 @@ def build_first_principles_rsi_prompt(
         "allowed_new_test_glob": "tests/test_rsi_auto_*.py",
     }
     merged_invariants = {**default_invariants, **(invariants or {})}
-    payload = {
+    payload: Dict[str, Any] = {
         "empirical_finding": finding,
         "source_windows": source_windows,
         "hard_system_invariants": merged_invariants,
     }
+    if prior_attempt_feedback:
+        payload["prior_attempt_feedback"] = prior_attempt_feedback
+    if recent_rsi_history:
+        payload["recent_rsi_history"] = recent_rsi_history
+
     prompt = (
         "ROLE: Autonomous First-Principles Systems & Quantitative Repair Synthesizer.\n"
-        "TASK: Diagnose the root cause from the observed telemetry and exact source windows below, "
-        "and deduce a minimal deterministic code patch from first principles.\n"
+        "TASK: Deduce the exact causal root cause from empirical_finding and source_windows, "
+        "and synthesize a minimal deterministic code repair from first principles.\n"
+        "REASONING PROTOCOL:\n"
+        "1. Trace the exact execution path, data types, and mathematical invariants from input state to observed failure.\n"
+        "2. Inspect module_imports_header and full enclosing function/class bodies in source_windows to preserve all caller contracts.\n"
+        "3. If prior_attempt_feedback is present, diagnose why the previous candidate failed validation and resolve that exact failure.\n"
+        "4. Include an independent, non-tautological regression test under tests/test_rsi_auto_<name>.py when testable invariants apply.\n"
         "CONSTRAINTS:\n"
         "1. Respect every constraint in hard_system_invariants.\n"
         "2. Never modify off_limits_paths, SQLite databases, or any existing file under tests/.\n"
@@ -236,7 +256,9 @@ def build_first_principles_rsi_prompt(
         "4. Every edit to an existing file must specify exact contiguous target_code present in source_windows "
         "and its complete drop-in replacement_code.\n"
         "OUTPUT SCHEMA: Return ONLY a single valid JSON object with exact keys:\n"
-        '{"root_cause": "<concise factual root cause>", '
+        '{"causal_mechanism": "<step-by-step execution trace causing the anomaly>", '
+        '"invariant_check": "<verification of boundary conditions, callers, and system invariants>", '
+        '"root_cause": "<concise factual root cause>", '
         '"edits": [{"path": "<repo-relative path>", "target_code": "<exact target>", "replacement_code": "<replacement>"}], '
         '"target_tests": ["<repo-relative pytest file path>"]}\n'
         "TELEMETRY_AND_SOURCE_PAYLOAD:\n"
@@ -1488,7 +1510,7 @@ class AutonomousRSIEngine:
     def _collect_source_windows(
         self,
         paths: List[str],
-        max_lines_per_file: int = 180,
+        max_lines_per_file: int = 320,
         *,
         finding: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
@@ -1521,7 +1543,8 @@ class AutonomousRSIEngine:
             if not full.is_relative_to(self.root) or not full.is_file():
                 continue
             try:
-                lines = full.read_text(encoding="utf-8").splitlines()
+                raw_text = full.read_text(encoding="utf-8")
+                lines = raw_text.splitlines()
                 total = len(lines)
                 if total <= max_lines_per_file:
                     windows.append({
@@ -1542,26 +1565,82 @@ class AutonomousRSIEngine:
                         center_line = None
 
                 if center_line is None and search_tokens:
+                    # Prefer def/class definition matching search_tokens before arbitrary mention
                     for idx_ln, raw_ln in enumerate(lines, start=1):
-                        if any(tok in raw_ln for tok in search_tokens):
+                        s_ln = raw_ln.lstrip()
+                        if s_ln.startswith(("def ", "async def ", "class ")) and any(tok in s_ln for tok in search_tokens):
                             center_line = idx_ln
                             break
+                    if center_line is None:
+                        for idx_ln, raw_ln in enumerate(lines, start=1):
+                            if any(tok in raw_ln for tok in search_tokens):
+                                center_line = idx_ln
+                                break
+
+                imports_header = ""
+                ast_span: Optional[Tuple[int, int]] = None
+                if rel.endswith(".py"):
+                    try:
+                        mod_tree = ast.parse(raw_text)
+                        imp_end = 0
+                        for top_node in mod_tree.body:
+                            if isinstance(top_node, (ast.Import, ast.ImportFrom)) or (
+                                isinstance(top_node, ast.Expr)
+                                and isinstance(getattr(top_node, "value", None), ast.Constant)
+                            ):
+                                imp_end = max(imp_end, getattr(top_node, "end_lineno", top_node.lineno))
+                            elif imp_end > 0:
+                                break
+                        if imp_end > 0:
+                            imports_header = "\n".join(lines[: min(imp_end, 45)])
+
+                        if center_line is not None and center_line > 0:
+                            enclosing_funcs: List[Tuple[int, int, int]] = []
+                            for node in ast.walk(mod_tree):
+                                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                                    n_start = getattr(node, "lineno", 0)
+                                    n_end = getattr(node, "end_lineno", 0)
+                                    if n_start <= center_line <= n_end:
+                                        enclosing_funcs.append((n_end - n_start, n_start, n_end))
+                            if enclosing_funcs:
+                                # Pick innermost enclosing function/method/class that fits, else tightest span
+                                fitting = [sp for sp in enclosing_funcs if sp[0] + 1 <= max_lines_per_file]
+                                chosen = max(fitting, key=lambda x: x[0]) if fitting else min(enclosing_funcs, key=lambda x: x[0])
+                                ast_span = (chosen[1], chosen[2])
+                    except SyntaxError:
+                        pass
 
                 if center_line is not None and center_line > 0:
-                    half = max_lines_per_file // 2
-                    start_idx = max(0, min(center_line - 1 - half, total - max_lines_per_file))
-                    end_idx = min(total, start_idx + max_lines_per_file)
+                    if ast_span is not None:
+                        fn_start, fn_end = ast_span
+                        fn_len = fn_end - fn_start + 1
+                        if fn_len <= max_lines_per_file:
+                            pad = (max_lines_per_file - fn_len) // 2
+                            start_idx = max(0, min(fn_start - 1 - pad, total - max_lines_per_file))
+                            end_idx = min(total, start_idx + max_lines_per_file)
+                        else:
+                            # Function exceeds max_lines_per_file: include signature + region around center_line
+                            half = max_lines_per_file // 2
+                            start_idx = max(fn_start - 1, min(center_line - 1 - half, total - max_lines_per_file))
+                            end_idx = min(total, start_idx + max_lines_per_file)
+                    else:
+                        half = max_lines_per_file // 2
+                        start_idx = max(0, min(center_line - 1 - half, total - max_lines_per_file))
+                        end_idx = min(total, start_idx + max_lines_per_file)
                 else:
                     start_idx = 0
                     end_idx = min(total, max_lines_per_file)
 
-                windows.append({
+                win_entry: Dict[str, Any] = {
                     "path": rel,
                     "start_line": start_idx + 1,
                     "end_line": end_idx,
                     "total_lines": total,
                     "content": "\n".join(lines[start_idx:end_idx]),
-                })
+                }
+                if imports_header and start_idx > 0:
+                    win_entry["module_imports_header"] = imports_header
+                windows.append(win_entry)
             except OSError:
                 continue
         return windows
@@ -1701,7 +1780,13 @@ class AutonomousRSIEngine:
                     continue
 
                 try:
-                    raw = runner(provider, {**cfg, "_protected_root": str(self.root)}, prompt, timeout=90)
+                    invoke_cfg = {
+                        **cfg,
+                        "_protected_root": str(self.root),
+                        "idle_timeout": float(cfg.get("idle_timeout", 240.0)),
+                        "max_hard_ceiling": float(cfg.get("max_hard_ceiling", 300.0)),
+                    }
+                    raw = runner(provider, invoke_cfg, prompt, timeout=240)
                     state, answer = decode(provider, raw, cfg.get("reported_model", cfg.get("model")))
                 except Exception as exc:
                     if track_real_cb:
@@ -1823,20 +1908,46 @@ class AutonomousRSIEngine:
             "provider_trace": res.get("provider_trace", []),
         }
 
+    def _summarize_recent_journal_memory(self, limit: int = 5) -> List[Dict[str, Any]]:
+        """Extracts compact episodic memory of recent RSI promotions and rollback reasons."""
+        entries = _read_tail_jsonl(self.journal_path, limit=limit)
+        memory: List[Dict[str, Any]] = []
+        for entry in entries:
+            for srec in entry.get("synthesis_results") or []:
+                if not isinstance(srec, dict) or not srec.get("synthesized"):
+                    continue
+                promo = srec.get("promotion") or {}
+                memory.append({
+                    "cycle_id": entry.get("cycle_id"),
+                    "finding_code": srec.get("finding_code"),
+                    "promoted": bool(promo.get("promoted")),
+                    "rolled_back": bool(promo.get("rolled_back")),
+                    "reason": str(promo.get("reason") or "")[:220] if not promo.get("promoted") else None,
+                })
+        return memory[-8:]
+
     def synthesize_patch_for_finding(
         self,
         finding: Dict[str, Any],
         *,
         attempt_budget_remaining: int = MAX_SYNTHESIS_ATTEMPTS_PER_RUN,
+        prior_attempt_feedback: Optional[Dict[str, Any]] = None,
+        recent_rsi_history: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
-        """Invokes configured AI waterfall (agy -> codex -> claude) using a zero-anchoring prompt."""
+        """Invokes configured AI waterfall (agy -> codex -> claude -> grok) using a zero-anchoring prompt."""
         if attempt_budget_remaining <= 0:
             return {"synthesized": False, "reason": "attempt_budget_exhausted", "attempts_used": 0}
         if not self._ai_calls_allowed():
             return {"synthesized": False, "reason": "skipped_unmocked_cli_in_pytest", "attempts_used": 0}
 
         windows = self._collect_source_windows(finding.get("target_paths") or [], finding=finding)
-        prompt = build_first_principles_rsi_prompt(finding, windows)
+        history = recent_rsi_history if recent_rsi_history is not None else self._summarize_recent_journal_memory()
+        prompt = build_first_principles_rsi_prompt(
+            finding,
+            windows,
+            prior_attempt_feedback=prior_attempt_feedback,
+            recent_rsi_history=history or None,
+        )
         ok, violations = verify_zero_prompt_anchoring(prompt)
         if not ok:
             return {"synthesized": False, "reason": f"prompt_anchoring_rejected:{violations}", "attempts_used": 0}
@@ -1958,6 +2069,11 @@ class AutonomousRSIEngine:
                         target.unlink()
                     except OSError:
                         pass
+                if target.suffix == ".py":
+                    pycache = target.parent / "__pycache__"
+                    if pycache.is_dir():
+                        for pyc in pycache.glob(f"{target.stem}.*.pyc"):
+                            pyc.unlink(missing_ok=True)
 
     def validate_and_promote_patch(
         self,
@@ -2040,7 +2156,11 @@ class AutonomousRSIEngine:
         touched_trees: List[Path] = [self.root]
         try:
             for rel_posix, new_bytes in proposed_contents.items():
-                atomic_bytes(self.root / rel_posix, new_bytes)
+                dst_p = self.root / rel_posix
+                atomic_bytes(dst_p, new_bytes)
+                if dst_p.suffix == ".py" and (dst_p.parent / "__pycache__").is_dir():
+                    for pyc in (dst_p.parent / "__pycache__").glob(f"{dst_p.stem}.*.pyc"):
+                        pyc.unlink(missing_ok=True)
 
             # Assemble pytest suite: target_tests + new auto tests + mandatory regression gates
             tests_root = (self.root / "tests").resolve()
@@ -2065,7 +2185,7 @@ class AutonomousRSIEngine:
 
             venv_py = self.root / ".venv" / "bin" / "python"
             python_bin = str(venv_py) if venv_py.is_file() else sys.executable
-            env = {**os.environ, "PYTHONPATH": str(self.root / "src")}
+            env = {**os.environ, "PYTHONPATH": str(self.root / "src"), "PYTHONDONTWRITEBYTECODE": "1"}
             proc = subprocess.run(
                 [python_bin, "-m", "pytest", "-q", *candidate_test_paths],
                 cwd=str(self.root),
@@ -2262,14 +2382,51 @@ class AutonomousRSIEngine:
                         })
                         continue
 
-                    promo = self.validate_and_promote_patch(cycle_id, syn["patch"])
-                    rec = {
+                    promo = self.validate_and_promote_patch(f"{cycle_id}-a1", syn["patch"])
+                    rec: Dict[str, Any] = {
                         "finding_code": finding.get("code"),
                         "synthesized": True,
                         "provider": syn.get("provider"),
                         "root_cause": syn["patch"].get("root_cause"),
                         "promotion": promo,
                     }
+
+                    # Closed-loop empirical self-correction: if candidate failed pytest/syntax/target_code
+                    # (not a security boundary block) and budget remains, feed exact failure diagnostic back once.
+                    fail_reason = str(promo.get("reason") or "")
+                    boundary_violation = fail_reason.startswith((
+                        "protected_file_forbidden",
+                        "database_or_data_mutation_forbidden",
+                        "existing_test_modification_forbidden",
+                        "path_traversal_forbidden",
+                        "outside_repo_root",
+                        "symlink_target_forbidden",
+                        "environment_hook_forbidden",
+                    ))
+                    if not promo.get("promoted") and not boundary_violation and attempts_remaining > 0:
+                        feedback = {
+                            "previous_root_cause": syn["patch"].get("root_cause"),
+                            "previous_edits": syn["patch"].get("edits"),
+                            "validation_failure_reason": fail_reason,
+                        }
+                        syn_retry = self.synthesize_patch_for_finding(
+                            finding,
+                            attempt_budget_remaining=attempts_remaining,
+                            prior_attempt_feedback=feedback,
+                        )
+                        attempts_remaining -= int(syn_retry.get("attempts_used") or 0)
+                        if syn_retry.get("synthesized"):
+                            promo_retry = self.validate_and_promote_patch(f"{cycle_id}-a2", syn_retry["patch"])
+                            rec["self_correction_retry"] = {
+                                "provider": syn_retry.get("provider"),
+                                "root_cause": syn_retry["patch"].get("root_cause"),
+                                "promotion": promo_retry,
+                            }
+                            if promo_retry.get("promoted"):
+                                promo = promo_retry
+                                rec["promotion"] = promo_retry
+                                rec["root_cause"] = syn_retry["patch"].get("root_cause")
+
                     synthesis_results.append(rec)
                     if promo.get("promoted"):
                         promotions.append(rec)
