@@ -15,6 +15,7 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import re
+import resource
 import sqlite3
 import sys
 import threading
@@ -655,8 +656,22 @@ def get_verbose_logger(data_dir: Optional[Path] = None) -> QuantVerboseLogger:
         return _VERBOSE_LOGGER
 
 
+def ensure_adequate_nofile_limit(target_soft: int = 16384) -> Tuple[int, int]:
+    """Raises soft RLIMIT_NOFILE toward target_soft so multi-threaded SQLite/HTTP workers never hit Errno 24."""
+    try:
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        effective_cap = target_soft if hard == resource.RLIM_INFINITY else min(int(hard), int(target_soft))
+        if soft != resource.RLIM_INFINITY and soft < effective_cap:
+            resource.setrlimit(resource.RLIMIT_NOFILE, (effective_cap, hard))
+            soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        return int(soft), int(hard)
+    except Exception:
+        return -1, -1
+
+
 def setup_verbose_logging(data_dir: Optional[Path] = None) -> QuantVerboseLogger:
     """Ensures verbose logging is initialized and active."""
+    ensure_adequate_nofile_limit()
     if data_dir is None and (
         "--development" in sys.argv
         or any("dashboard_worker" in str(a) or "dashboard_process" in str(a) for a in sys.argv)

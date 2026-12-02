@@ -35,7 +35,7 @@ class codex_synth_nfl_quarter_2_1127_012054(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_nfl_quarter_4_1201_124702",
+        model_id: str = "codex_synth_nfl_quarter_4_ot_1202_114404",
         version: str = "1.0.0",
         league: str = "NFL",
         scope: str = "quarter_2",

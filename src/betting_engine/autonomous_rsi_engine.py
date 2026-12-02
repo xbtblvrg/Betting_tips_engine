@@ -34,11 +34,12 @@ from zoneinfo import ZoneInfo
 
 from . import ai_delegation as _ai_delegation_mod
 from .ai_delegation import decode, file_lock, invoke, read as read_json_safe
-from .codex_model_synthesizer import is_provider_circuit_open
+from .codex_model_synthesizer import is_provider_circuit_open, record_provider_cli_outcome
 from .domain import parse_time, utcnow
 from .io_utils import atomic_bytes, atomic_json
 from .native_test_protocol import COPY_SOURCE, PINNED, PROTECTED_ADDITIONS, _bindings
 from .providers import DATA
+from .verbose_logger import ensure_adequate_nofile_limit
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +48,7 @@ DEFAULT_HOUR_BP = 4
 DEFAULT_MINUTE_BP = 15
 WAL_CHECKPOINT_THRESHOLD_BYTES = 32 * 1024 * 1024  # 32 MiB
 MAX_LOG_TAIL_BYTES = 256 * 1024
-MAX_SYNTHESIS_ATTEMPTS_PER_RUN = 3
+MAX_SYNTHESIS_ATTEMPTS_PER_RUN = 4
 PROVIDER_WATERFALL: Tuple[str, ...] = ("agy", "codex", "claude")
 
 MANDATORY_REGRESSION_TESTS: Tuple[str, ...] = (
@@ -154,6 +155,25 @@ def _strip_verbatim_source_and_logs_for_anchor_check(prompt: str) -> str:
                 k: ("<verbatim_runtime_telemetry>" if k in _VERBATIM_TELEMETRY_KEYS else v)
                 for k, v in top_v.items()
             }
+        elif top_k == "editable_module_catalog" and isinstance(top_v, list):
+            sanitized[top_k] = [
+                {
+                    k: ("<verbatim_module_doc>" if k in ("docstring_head", "path") else v)
+                    for k, v in item.items()
+                }
+                if isinstance(item, dict)
+                else item
+                for item in top_v
+            ]
+        elif top_k == "holistic_telemetry" and isinstance(top_v, dict):
+            sanitized[top_k] = {
+                k: (
+                    "<verbatim_runtime_telemetry>"
+                    if k in ("degraded_components", "guard_failure_clusters", "ledger_replay_audit", "already_detected_codes")
+                    else v
+                )
+                for k, v in top_v.items()
+            }
         elif top_k == "hard_system_invariants" and isinstance(top_v, dict):
             sanitized[top_k] = {
                 k: ("<verbatim_paths>" if k == "off_limits_paths" else v)
@@ -225,6 +245,49 @@ def build_first_principles_rsi_prompt(
     ok, violations = verify_zero_prompt_anchoring(prompt)
     if not ok:
         raise ValueError(f"Constructed RSI prompt violated zero-anchoring policy: {violations}")
+    return prompt
+
+
+def build_open_ended_discovery_prompt(
+    holistic_telemetry: Dict[str, Any],
+    editable_module_catalog: List[Dict[str, Any]],
+    invariants: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Constructs a zero-anchoring first-principles telemetry-to-code anomaly discovery prompt."""
+    default_invariants = {
+        "stake_bounds_usd": [0.50, 8.00],
+        "daily_risk_limit": None,
+        "minimum_daily_funded_picks_budapest": 100,
+        "minimum_weekly_portfolio_roi_pct": 10.0,
+        "off_limits_paths": sorted(OFF_LIMITS_PATHS),
+    }
+    merged_invariants = {**default_invariants, **(invariants or {})}
+    payload = {
+        "holistic_telemetry": holistic_telemetry,
+        "editable_module_catalog": editable_module_catalog,
+        "hard_system_invariants": merged_invariants,
+    }
+    prompt = (
+        "ROLE: Autonomous First-Principles System Anomaly & Bottleneck Investigator.\n"
+        "TASK: Inspect holistic_telemetry and editable_module_catalog from first principles. "
+        "Identify latent code defects, silent funnel drops, mathematical inconsistencies, congestions, "
+        "or stalls that are NOT already listed in holistic_telemetry.already_detected_codes and ARE "
+        "resolvable by deterministic code edits inside editable_module_catalog.\n"
+        "CONSTRAINTS:\n"
+        "1. Report at most 2 distinct, empirically grounded anomalies backed by numbers in holistic_telemetry.\n"
+        "2. Do not propose edits to off_limits_paths or upstream external network outages.\n"
+        "3. If no unaddressed code-resolvable anomaly is evidenced by holistic_telemetry, return an empty anomalies list.\n"
+        "OUTPUT SCHEMA: Return ONLY a single valid JSON object with exact keys:\n"
+        '{"anomalies": [{"code": "<short_snake_case_id>", "observed_evidence": "<factual metrics>", '
+        '"hypothesis": "<first-principles root cause hypothesis>", '
+        '"target_paths": ["<repo-relative path from editable_module_catalog>"], '
+        '"search_tokens": ["<symbol_or_function_token>"]}]}\n'
+        "TELEMETRY_AND_SOURCE_PAYLOAD:\n"
+        + json.dumps(payload, indent=2, sort_keys=True)
+    )
+    ok, violations = verify_zero_prompt_anchoring(prompt)
+    if not ok:
+        raise ValueError(f"Constructed open-ended RSI discovery prompt violated zero-anchoring policy: {violations}")
     return prompt
 
 
@@ -368,6 +431,7 @@ class AutonomousRSIEngine:
         self.target_hour_bp = int(target_hour_bp)
         self.target_minute_bp = int(target_minute_bp)
         self.ai_runner = ai_runner
+        ensure_adequate_nofile_limit()
 
     def _read_status(self) -> Dict[str, Any]:
         if not self.status_path.is_file():
@@ -480,7 +544,31 @@ class AutonomousRSIEngine:
                 if "Traceback (most recent call last):" not in tail:
                     continue
                 chunks = tail.split("Traceback (most recent call last):")
+                latest_seen_ts: Optional[datetime] = None
+                ts_pattern = re.compile(
+                    r"(20\d{2}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?)"
+                )
+
+                def _advance_ts(segment_txt: str, prev_ts: Optional[datetime]) -> Optional[datetime]:
+                    found = ts_pattern.findall(segment_txt)
+                    if not found:
+                        return prev_ts
+                    raw_last = found[-1].strip()
+                    if " " in raw_last and "T" not in raw_last:
+                        raw_last = raw_last.replace(" ", "T", 1)
+                    if not raw_last.endswith("Z") and "+" not in raw_last[10:] and "-" not in raw_last[10:]:
+                        raw_last += "Z"
+                    try:
+                        return parse_time(raw_last)
+                    except Exception:
+                        return prev_ts
+
+                latest_seen_ts = _advance_ts(chunks[0], latest_seen_ts)
                 for chunk in chunks[1:]:
+                    tb_ts = latest_seen_ts
+                    latest_seen_ts = _advance_ts(chunk, latest_seen_ts)
+                    if tb_ts is not None and tb_ts < cutoff_24h:
+                        continue
                     frame_lines: List[str] = []
                     exc_line = ""
                     for raw_ln in chunk.splitlines():
@@ -758,6 +846,51 @@ class AutonomousRSIEngine:
                 "target_paths": ["src/betting_engine/learning.py"],
             })
 
+        ledger_replay_audit: Dict[str, Any] = {"checked": 0, "failed": 0, "failures": []}
+        if eng_db.is_file() and (self.root / "src/betting_engine/instructions.py").is_file():
+            try:
+                from .instructions import _original_budget
+                with closing(sqlite3.connect(f"file:{eng_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
+                    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "bets" in tables:
+                        bet_rows = conn.execute("SELECT id, payload FROM bets ORDER BY rowid DESC LIMIT 30").fetchall()
+                        for bid, b_raw in bet_rows:
+                            if not b_raw:
+                                continue
+                            try:
+                                b_doc = json.loads(b_raw) if isinstance(b_raw, str) else b_raw
+                            except ValueError:
+                                continue
+                            if not isinstance(b_doc, dict) or "sizing" not in b_doc:
+                                continue
+                            ledger_replay_audit["checked"] += 1
+                            try:
+                                _original_budget(b_doc)
+                            except Exception as rep_exc:
+                                ledger_replay_audit["failed"] += 1
+                                if len(ledger_replay_audit["failures"]) < 5:
+                                    ledger_replay_audit["failures"].append({
+                                        "bet_id": str(bid),
+                                        "league": b_doc.get("league"),
+                                        "market": b_doc.get("market"),
+                                        "error": f"{type(rep_exc).__name__}: {str(rep_exc)[:200]}",
+                                    })
+            except Exception as exc:
+                log.debug("Ledger replay audit warning: %s", exc)
+
+        if ledger_replay_audit["failed"] > 0:
+            findings.append({
+                "pillar": "errors",
+                "code": "ledger_replay_drift",
+                "checked": ledger_replay_audit["checked"],
+                "failed": ledger_replay_audit["failed"],
+                "samples": ledger_replay_audit["failures"],
+                "target_paths": [
+                    "src/betting_engine/instructions.py",
+                    "src/betting_engine/outcome_sizing.py",
+                ],
+            })
+
         report = {
             "log_tracebacks": log_tracebacks[:25],
             "guard_failure_clusters": [
@@ -769,12 +902,14 @@ class AutonomousRSIEngine:
             "segment_errors": segment_errors,
             "degraded_components": degraded_components,
             "learning_job_exceptions": learning_job_exceptions[:20],
+            "ledger_replay_audit": ledger_replay_audit,
             "issue_count": (
                 len(log_tracebacks)
                 + len(forecast_errors)
                 + len(model_load_errors)
                 + len(segment_errors)
                 + len(learning_job_exceptions)
+                + int(ledger_replay_audit["failed"] > 0)
             ),
         }
         return report, findings
@@ -839,6 +974,51 @@ class AutonomousRSIEngine:
                     "target_paths": ["src/betting_engine/markets.py", "src/betting_engine/stake_api.py"],
                 })
 
+        # Detect silent mid-funnel chokes where candidates exist on graduated leagues yet 0 survive guard
+        exec_recs = pub.get("current_executable") or pub.get("recommendations") or []
+        funded_by_lg = Counter(
+            r.get("league")
+            for r in exec_recs
+            if isinstance(r, dict) and r.get("league") and float(r.get("stake") or r.get("amount") or 0.0) > 0.0
+        )
+        guard_failures = ((status.get("governance") or {}).get("guard") or {}).get("failures") or []
+        guard_fail_by_lg = Counter(
+            f.get("league") for f in guard_failures if isinstance(f, dict) and f.get("league")
+        )
+        silent_mid_funnel_chokes: List[Dict[str, Any]] = []
+        for lg, c_cnt in sorted(cand_counts.items()):
+            g_n = int(league_games.get(lg) or 0)
+            lg_cov = league_coverage.get(lg) if isinstance(league_coverage.get(lg), dict) else {}
+            mkts_n = int(lg_cov.get("markets") or 0)
+            if (
+                lg not in EXPANSION_INCUBATING_LEAGUES
+                and graduated_by_league.get(lg, 0) > 0
+                and g_n >= 4
+                and mkts_n >= 12
+                and int(c_cnt) >= 15
+                and funded_by_lg.get(lg, 0) == 0
+                and guard_fail_by_lg.get(lg, 0) >= 5
+            ):
+                choke_entry = {
+                    "league": lg,
+                    "upcoming_games_72h": g_n,
+                    "discovered_markets": mkts_n,
+                    "evaluated_candidates": int(c_cnt),
+                    "guard_rejections": int(guard_fail_by_lg.get(lg, 0)),
+                    "funded_executable_now": 0,
+                }
+                silent_mid_funnel_chokes.append(choke_entry)
+                findings.append({
+                    "pillar": "holes",
+                    "code": f"silent_mid_funnel_choke:{lg}",
+                    "detail": choke_entry,
+                    "target_paths": [
+                        "src/betting_engine/decisions.py",
+                        "src/betting_engine/presentation.py",
+                        "src/betting_engine/governance.py",
+                    ],
+                })
+
         # Daily volume progress vs 100 picks/day (Commandment 2)
         ops_progress = (status.get("operations") or {}).get("daily_progress") or status.get("daily_progress") or {}
         today_bp = now_dt.astimezone(BUDAPEST_TZ).strftime("%Y-%m-%d")
@@ -886,6 +1066,7 @@ class AutonomousRSIEngine:
                                     f"""
                                     SELECT dm.segment_key, dm.league, dm.scope, dm.family, {sub_sel}, dm.incubated_model_id,
                                            COUNT(iw.id) AS n_settled,
+                                           COUNT(DISTINCT COALESCE(NULLIF(iw.game_id, ''), NULLIF(iw.fixture_id, ''), iw.id)) AS n_distinct_games,
                                            COALESCE(SUM(iw.pnl), 0.0) AS net_pnl,
                                            COALESCE(AVG(iw.brier_market - iw.brier_model), 0.0) AS delta_brier
                                     FROM demoted_markets dm
@@ -900,11 +1081,11 @@ class AutonomousRSIEngine:
                                       AND dm.incubated_model_id IS NOT NULL
                                       AND dm.incubated_model_id != ''
                                     GROUP BY dm.segment_key, dm.league, dm.scope, dm.family, {sub_sel}, dm.incubated_model_id
-                                    HAVING COUNT(iw.id) >= 25
+                                    HAVING COUNT(DISTINCT COALESCE(NULLIF(iw.game_id, ''), NULLIF(iw.fixture_id, ''), iw.id)) >= 25
                                     """
                                 ).fetchall()
                                 from .contracts import canonical_segment_aliases
-                                for seg_key, lg_v, sc_v, fam_v, sub_v, mid_v, n_set, net_pnl, d_brier in rows:
+                                for seg_key, lg_v, sc_v, fam_v, sub_v, mid_v, n_set, n_games, net_pnl, d_brier in rows:
                                     # Virtual wagers use $1.00 unit stake when stake column is absent
                                     roi = float(net_pnl) / float(n_set) if n_set else 0.0
                                     base_tok = str(sub_v or fam_v or "").split(":")[-1]
@@ -919,6 +1100,7 @@ class AutonomousRSIEngine:
                                             "sub_family": sub_v or None,
                                             "model_id": mid_v,
                                             "n_settled": int(n_set),
+                                            "n_distinct_games": int(n_games),
                                             "roi": round(roi, 4),
                                             "delta_brier": round(float(d_brier), 6),
                                         })
@@ -952,8 +1134,10 @@ class AutonomousRSIEngine:
 
         report = {
             "zero_candidate_leagues": zero_candidate_leagues,
-            "unexpected_hole_count": sum(
-                1 for x in zero_candidate_leagues if x["classification"] == "unexpected_zero_candidate_drop"
+            "silent_mid_funnel_chokes": silent_mid_funnel_chokes,
+            "unexpected_hole_count": (
+                sum(1 for x in zero_candidate_leagues if x["classification"] == "unexpected_zero_candidate_drop")
+                + len(silent_mid_funnel_chokes)
             ),
             "daily_volume": daily_volume,
             "tier_funnel_by_league": tier_funnel_by_league,
@@ -1324,6 +1508,11 @@ class AutonomousRSIEngine:
                 tok = code_v.split(":", 1)[1].strip()
                 if len(tok) >= 3:
                     search_tokens.append(tok)
+            extra_tokens = finding.get("search_tokens")
+            if isinstance(extra_tokens, list):
+                for tok in extra_tokens:
+                    if isinstance(tok, str) and len(tok.strip()) >= 3:
+                        search_tokens.append(tok.strip())
 
         for rel in paths[:4]:
             if rel in OFF_LIMITS_PATHS:
@@ -1384,6 +1573,256 @@ class AutonomousRSIEngine:
             return True
         return "PYTEST_CURRENT_TEST" not in os.environ
 
+    def _build_editable_module_catalog(self) -> List[Dict[str, Any]]:
+        """Builds a compact inventory of editable repository Python modules (excluding OFF_LIMITS_PATHS)."""
+        catalog: List[Dict[str, Any]] = []
+        for sub_dir in ("src/betting_engine", "scripts"):
+            base = self.root / sub_dir
+            if not base.is_dir():
+                continue
+            for py_file in sorted(base.glob("*.py")):
+                rel = py_file.relative_to(self.root).as_posix()
+                if rel in OFF_LIMITS_PATHS:
+                    continue
+                try:
+                    src = py_file.read_text(encoding="utf-8")
+                    lines_cnt = len(src.splitlines())
+                    doc_head = ""
+                    try:
+                        mod_ast = ast.parse(src)
+                        doc = ast.get_docstring(mod_ast)
+                        if doc:
+                            doc_head = doc.strip().splitlines()[0][:140]
+                    except SyntaxError:
+                        doc_head = "syntax_error_present"
+                    catalog.append({"path": rel, "lines": lines_cnt, "docstring_head": doc_head})
+                except OSError:
+                    continue
+        return catalog
+
+    def _build_holistic_telemetry_snapshot(
+        self,
+        pub: Dict[str, Any],
+        sweep: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Constructs an end-to-end empirical telemetry matrix across all leagues, tiers, and queues."""
+        status = pub.get("status") if isinstance(pub.get("status"), dict) else {}
+        league_games = dict(status.get("league_games") or {})
+        league_cov = dict(status.get("league_coverage") or {})
+        sched_counts = dict((pub.get("opportunity_inventory") or {}).get("schedule_counts") or {})
+        eval_cands = pub.get("evaluated_candidates") or []
+        cand_by_lg = Counter(c.get("league") for c in eval_cands if isinstance(c, dict) and c.get("league"))
+        exec_recs = pub.get("current_executable") or pub.get("recommendations") or []
+        exec_by_lg = Counter(
+            r.get("league")
+            for r in exec_recs
+            if isinstance(r, dict) and r.get("league") and float(r.get("stake") or r.get("amount") or 0.0) > 0.0
+        )
+
+        tier_funnel = ((sweep.get("pillars") or {}).get("holes") or {}).get("tier_funnel_by_league") or {}
+        all_leagues = sorted(set(league_games) | set(league_cov) | set(cand_by_lg) | set(tier_funnel))
+        funnel_by_league: Dict[str, Dict[str, Any]] = {}
+        for lg in all_leagues:
+            cov_row = league_cov.get(lg) if isinstance(league_cov.get(lg), dict) else {}
+            tf_row = tier_funnel.get(lg) if isinstance(tier_funnel.get(lg), dict) else {}
+            funnel_by_league[lg] = {
+                "upcoming_games_72h": int(league_games.get(lg) or 0),
+                "stake_schedule_count": sched_counts.get(lg),
+                "discovered_markets": int(cov_row.get("markets") or 0),
+                "evaluated_candidates": int(cand_by_lg.get(lg, 0)),
+                "funded_executable_now": int(exec_by_lg.get(lg, 0)),
+                "tier1_research": int(tf_row.get("tier1_research") or 0),
+                "tier2_incubating": int(tf_row.get("tier2_incubating") or 0),
+                "tier3_graduated": int(tf_row.get("tier3_graduated") or 0),
+                "tier4_proven_alpha": int(tf_row.get("tier4_proven_alpha") or 0),
+            }
+
+        pillars = sweep.get("pillars") or {}
+        err_p = pillars.get("errors") or {}
+        hole_p = pillars.get("holes") or {}
+        cong_p = pillars.get("congestions") or {}
+        stall_p = pillars.get("stalls") or {}
+
+        return {
+            "funnel_by_league": funnel_by_league,
+            "daily_volume": hole_p.get("daily_volume") or {},
+            "publication_age_seconds": cong_p.get("publication_age_seconds"),
+            "learning_jobs_queue": cong_p.get("learning_jobs_queue") or {},
+            "overdue_unsettled": stall_p.get("overdue_unsettled") or {},
+            "degraded_components": err_p.get("degraded_components") or [],
+            "guard_failure_clusters": (err_p.get("guard_failure_clusters") or [])[:10],
+            "ledger_replay_audit": err_p.get("ledger_replay_audit") or {},
+            "already_detected_codes": [
+                str(f.get("code"))
+                for f in (sweep.get("actionable_findings") or [])
+                if isinstance(f, dict) and f.get("code")
+            ],
+        }
+
+    def _invoke_waterfall_json(
+        self,
+        prompt: str,
+        *,
+        attempt_budget_remaining: int,
+        schema_validator: Callable[[Dict[str, Any]], bool],
+        invalid_schema_tag: str,
+    ) -> Dict[str, Any]:
+        """Executes provider waterfall, recording CLI health outcomes and counting only answered evaluations."""
+        policy = read_json_safe(self.root / "config/ai_delegation.json", {})
+        providers_cfg = (policy.get("providers") or {}) if isinstance(policy, dict) else {}
+        locks_dir = self.data_dir / "development" / "ai-locks"
+        runner = self.ai_runner or invoke
+        track_real_cb = self.ai_runner is None and invoke is _ORIGINAL_INVOKE
+
+        attempts_used = 0
+        provider_trace: List[Dict[str, Any]] = []
+
+        for provider in PROVIDER_WATERFALL:
+            if attempts_used >= attempt_budget_remaining:
+                break
+            cfg = providers_cfg.get(provider)
+            if providers_cfg:
+                if not isinstance(cfg, dict) or not cfg.get("enabled"):
+                    provider_trace.append({"provider": provider, "state": "disabled"})
+                    continue
+            elif not isinstance(cfg, dict) or not cfg.get("enabled", True):
+                if track_real_cb:
+                    provider_trace.append({"provider": provider, "state": "disabled"})
+                    continue
+                cfg = {"binary": provider, "enabled": True}
+
+            if is_provider_circuit_open(provider, data_dir=self.data_dir):
+                provider_trace.append({"provider": provider, "state": "circuit_open"})
+                continue
+
+            with file_lock(locks_dir / f"{provider}.lock", blocking=False) as acquired:
+                if not acquired:
+                    provider_trace.append({"provider": provider, "state": "lock_busy"})
+                    continue
+
+                try:
+                    raw = runner(provider, {**cfg, "_protected_root": str(self.root)}, prompt, timeout=90)
+                    state, answer = decode(provider, raw, cfg.get("reported_model", cfg.get("model")))
+                except Exception as exc:
+                    if track_real_cb:
+                        record_provider_cli_outcome(provider, f"exception:{type(exc).__name__}", None, data_dir=self.data_dir)
+                    provider_trace.append({"provider": provider, "state": f"exception:{type(exc).__name__}"})
+                    continue
+
+                rc = raw.get("returncode") if isinstance(raw, dict) else None
+                if not answer:
+                    if track_real_cb:
+                        record_provider_cli_outcome(provider, str(state or "cli_empty"), rc, data_dir=self.data_dir)
+                    provider_trace.append({"provider": provider, "state": state})
+                    continue
+
+                if track_real_cb:
+                    record_provider_cli_outcome(provider, "received_unreviewed", rc, data_dir=self.data_dir)
+                attempts_used += 1
+
+                parsed = _extract_json_object(answer)
+                if not isinstance(parsed, dict) or not schema_validator(parsed):
+                    provider_trace.append({"provider": provider, "state": invalid_schema_tag})
+                    continue
+
+                return {
+                    "ok": True,
+                    "provider": provider,
+                    "attempts_used": attempts_used,
+                    "prompt_sha256": _ai_delegation_mod.digest(prompt),
+                    "parsed": parsed,
+                    "provider_trace": provider_trace,
+                }
+
+        return {
+            "ok": False,
+            "attempts_used": attempts_used,
+            "provider_trace": provider_trace,
+        }
+
+    def discover_open_ended_anomalies_via_ai(
+        self,
+        sweep: Dict[str, Any],
+        *,
+        pub: Optional[Dict[str, Any]] = None,
+        attempt_budget_remaining: int = 1,
+    ) -> Dict[str, Any]:
+        """Phase 1.5: Unanchored first-principles AI anomaly discovery across telemetry & full module catalog."""
+        if attempt_budget_remaining <= 0:
+            return {"discovered": [], "reason": "attempt_budget_exhausted", "attempts_used": 0}
+        if not self._ai_calls_allowed():
+            return {"discovered": [], "reason": "skipped_unmocked_cli_in_pytest", "attempts_used": 0}
+
+        pub_doc = pub if isinstance(pub, dict) else self._load_latest_publication_offline(allow_http_fallback=False)
+        catalog = self._build_editable_module_catalog()
+        if not catalog:
+            return {"discovered": [], "reason": "empty_editable_catalog", "attempts_used": 0}
+
+        editable_set = {item["path"] for item in catalog}
+        holistic = self._build_holistic_telemetry_snapshot(pub_doc, sweep)
+        prompt = build_open_ended_discovery_prompt(holistic, catalog)
+        ok, violations = verify_zero_prompt_anchoring(prompt)
+        if not ok:
+            return {"discovered": [], "reason": f"prompt_anchoring_rejected:{violations}", "attempts_used": 0}
+
+        res = self._invoke_waterfall_json(
+            prompt,
+            attempt_budget_remaining=min(1, attempt_budget_remaining),
+            schema_validator=lambda d: isinstance(d.get("anomalies"), list),
+            invalid_schema_tag="invalid_discovery_schema",
+        )
+        if not res.get("ok"):
+            return {
+                "discovered": [],
+                "reason": "no_provider_returned_valid_discovery",
+                "attempts_used": res.get("attempts_used", 0),
+                "provider_trace": res.get("provider_trace", []),
+            }
+
+        already = set(holistic.get("already_detected_codes") or [])
+        discovered_findings: List[Dict[str, Any]] = []
+        for raw_item in (res["parsed"].get("anomalies") or [])[:2]:
+            if not isinstance(raw_item, dict):
+                continue
+            raw_code = str(raw_item.get("code") or "").strip()
+            raw_paths = raw_item.get("target_paths")
+            if not raw_code or not isinstance(raw_paths, list):
+                continue
+            valid_paths = [
+                Path(str(p).strip().lstrip("/")).as_posix()
+                for p in raw_paths
+                if isinstance(p, str) and Path(str(p).strip().lstrip("/")).as_posix() in editable_set
+            ]
+            if not valid_paths:
+                continue
+            norm_code = raw_code if raw_code.startswith("open_discovery:") else f"open_discovery:{raw_code}"
+            if norm_code in already or raw_code in already:
+                continue
+            tokens = [
+                str(t).strip()
+                for t in (raw_item.get("search_tokens") or [])
+                if isinstance(t, str) and len(str(t).strip()) >= 3
+            ][:6]
+            discovered_findings.append({
+                "pillar": "open_discovery",
+                "code": norm_code,
+                "detail": {
+                    "observed_evidence": str(raw_item.get("observed_evidence") or "")[:400],
+                    "hypothesis": str(raw_item.get("hypothesis") or "")[:400],
+                },
+                "target_paths": valid_paths[:3],
+                "search_tokens": tokens,
+                "discovered_by_provider": res.get("provider"),
+            })
+            already.add(norm_code)
+
+        return {
+            "discovered": discovered_findings,
+            "provider": res.get("provider"),
+            "attempts_used": res.get("attempts_used", 0),
+            "provider_trace": res.get("provider_trace", []),
+        }
+
     def synthesize_patch_for_finding(
         self,
         finding: Dict[str, Any],
@@ -1402,74 +1841,32 @@ class AutonomousRSIEngine:
         if not ok:
             return {"synthesized": False, "reason": f"prompt_anchoring_rejected:{violations}", "attempts_used": 0}
 
-        policy = read_json_safe(self.root / "config/ai_delegation.json", {})
-        providers_cfg = (policy.get("providers") or {}) if isinstance(policy, dict) else {}
-        locks_dir = self.data_dir / "development" / "ai-locks"
-        runner = self.ai_runner or invoke
-
-        attempts_used = 0
-        provider_trace: List[Dict[str, Any]] = []
-
-        for provider in PROVIDER_WATERFALL:
-            if attempts_used >= attempt_budget_remaining:
-                break
-            cfg = providers_cfg.get(provider)
-            if providers_cfg:
-                if not isinstance(cfg, dict) or not cfg.get("enabled"):
-                    provider_trace.append({"provider": provider, "state": "disabled"})
-                    continue
-            elif not isinstance(cfg, dict) or not cfg.get("enabled", True):
-                if self.ai_runner is None and invoke is _ORIGINAL_INVOKE:
-                    provider_trace.append({"provider": provider, "state": "disabled"})
-                    continue
-                cfg = {"binary": provider, "enabled": True}
-
-            if is_provider_circuit_open(provider, data_dir=self.data_dir):
-                provider_trace.append({"provider": provider, "state": "circuit_open"})
-                continue
-
-            with file_lock(locks_dir / f"{provider}.lock", blocking=False) as acquired:
-                if not acquired:
-                    provider_trace.append({"provider": provider, "state": "lock_busy"})
-                    continue
-
-                attempts_used += 1
-                try:
-                    raw = runner(provider, {**cfg, "_protected_root": str(self.root)}, prompt, timeout=90)
-                    state, answer = decode(provider, raw, cfg.get("reported_model", cfg.get("model")))
-                except Exception as exc:
-                    provider_trace.append({"provider": provider, "state": f"exception:{type(exc).__name__}"})
-                    continue
-
-                if not answer:
-                    provider_trace.append({"provider": provider, "state": state})
-                    continue
-
-                parsed = _extract_json_object(answer)
-                if (
-                    not isinstance(parsed, dict)
-                    or not isinstance(parsed.get("root_cause"), str)
-                    or not isinstance(parsed.get("edits"), list)
-                    or not parsed["edits"]
-                    or not isinstance(parsed.get("target_tests"), list)
-                ):
-                    provider_trace.append({"provider": provider, "state": "invalid_patch_schema"})
-                    continue
-
-                return {
-                    "synthesized": True,
-                    "provider": provider,
-                    "attempts_used": attempts_used,
-                    "prompt_sha256": _ai_delegation_mod.digest(prompt),
-                    "patch": parsed,
-                    "provider_trace": provider_trace,
-                }
+        res = self._invoke_waterfall_json(
+            prompt,
+            attempt_budget_remaining=attempt_budget_remaining,
+            schema_validator=lambda parsed: (
+                isinstance(parsed.get("root_cause"), str)
+                and isinstance(parsed.get("edits"), list)
+                and bool(parsed["edits"])
+                and isinstance(parsed.get("target_tests"), list)
+            ),
+            invalid_schema_tag="invalid_patch_schema",
+        )
+        if res.get("ok"):
+            return {
+                "synthesized": True,
+                "provider": res["provider"],
+                "attempts_used": res["attempts_used"],
+                "prompt_sha256": res["prompt_sha256"],
+                "patch": res["parsed"],
+                "provider_trace": res["provider_trace"],
+            }
 
         return {
             "synthesized": False,
             "reason": "no_provider_returned_valid_patch",
-            "attempts_used": attempts_used,
-            "provider_trace": provider_trace,
+            "attempts_used": res.get("attempts_used", 0),
+            "provider_trace": res.get("provider_trace", []),
         }
 
     def _validate_edit_boundaries(self, edits: List[Dict[str, Any]]) -> Tuple[bool, Optional[str], List[Dict[str, Any]]]:
@@ -1783,6 +2180,7 @@ class AutonomousRSIEngine:
         force: bool = False,
         audit_only: bool = False,
         remediate_only: bool = False,
+        open_ai_discovery: Optional[bool] = None,
         now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """Executes the daily RSI cycle under non-blocking flock concurrency protection."""
@@ -1833,47 +2231,72 @@ class AutonomousRSIEngine:
             synthesis_results: List[Dict[str, Any]] = []
             promotions: List[Dict[str, Any]] = []
             rollbacks: List[Dict[str, Any]] = []
+            open_discovery_result: Dict[str, Any] = {"discovered": [], "attempts_used": 0}
             attempts_remaining = 0 if remediate_only else MAX_SYNTHESIS_ATTEMPTS_PER_RUN
 
-            for finding in sweep.get("actionable_findings") or []:
-                if attempts_remaining <= 0:
-                    break
-                try:
-                    syn = self.synthesize_patch_for_finding(
-                        finding,
-                        attempt_budget_remaining=attempts_remaining,
-                    )
-                except Exception as syn_exc:
-                    synthesis_results.append({
-                        "finding_code": finding.get("code"),
-                        "synthesized": False,
-                        "reason": f"synthesis_exception:{type(syn_exc).__name__}:{str(syn_exc)[:200]}",
-                        "attempts_used": 0,
-                    })
-                    continue
-                attempts_remaining -= int(syn.get("attempts_used") or 0)
-                if not syn.get("synthesized"):
-                    synthesis_results.append({
-                        "finding_code": finding.get("code"),
-                        "synthesized": False,
-                        "reason": syn.get("reason"),
-                        "attempts_used": syn.get("attempts_used", 0),
-                    })
-                    continue
+            def _execute_findings_queue(findings_list: List[Dict[str, Any]]) -> None:
+                nonlocal attempts_remaining
+                for finding in findings_list:
+                    if attempts_remaining <= 0:
+                        break
+                    try:
+                        syn = self.synthesize_patch_for_finding(
+                            finding,
+                            attempt_budget_remaining=attempts_remaining,
+                        )
+                    except Exception as syn_exc:
+                        synthesis_results.append({
+                            "finding_code": finding.get("code"),
+                            "synthesized": False,
+                            "reason": f"synthesis_exception:{type(syn_exc).__name__}:{str(syn_exc)[:200]}",
+                            "attempts_used": 0,
+                        })
+                        continue
+                    attempts_remaining -= int(syn.get("attempts_used") or 0)
+                    if not syn.get("synthesized"):
+                        synthesis_results.append({
+                            "finding_code": finding.get("code"),
+                            "synthesized": False,
+                            "reason": syn.get("reason"),
+                            "attempts_used": syn.get("attempts_used", 0),
+                        })
+                        continue
 
-                promo = self.validate_and_promote_patch(cycle_id, syn["patch"])
-                rec = {
-                    "finding_code": finding.get("code"),
-                    "synthesized": True,
-                    "provider": syn.get("provider"),
-                    "root_cause": syn["patch"].get("root_cause"),
-                    "promotion": promo,
-                }
-                synthesis_results.append(rec)
-                if promo.get("promoted"):
-                    promotions.append(rec)
-                elif promo.get("rolled_back"):
-                    rollbacks.append(rec)
+                    promo = self.validate_and_promote_patch(cycle_id, syn["patch"])
+                    rec = {
+                        "finding_code": finding.get("code"),
+                        "synthesized": True,
+                        "provider": syn.get("provider"),
+                        "root_cause": syn["patch"].get("root_cause"),
+                        "promotion": promo,
+                    }
+                    synthesis_results.append(rec)
+                    if promo.get("promoted"):
+                        promotions.append(rec)
+                    elif promo.get("rolled_back"):
+                        rollbacks.append(rec)
+
+            det_findings = list(sweep.get("actionable_findings") or [])
+            _execute_findings_queue(det_findings)
+
+            # Phase 1.5: Open-Ended Zero-Anchoring AI Anomaly Explorer for novel/unscripted defects
+            if not remediate_only and attempts_remaining >= 2:
+                should_open_discover = (
+                    open_ai_discovery
+                    if open_ai_discovery is not None
+                    else (not det_findings or len(self._build_editable_module_catalog()) >= 5)
+                )
+                if should_open_discover:
+                    open_discovery_result = self.discover_open_ended_anomalies_via_ai(
+                        sweep,
+                        attempt_budget_remaining=1,
+                    )
+                    attempts_remaining -= int(open_discovery_result.get("attempts_used") or 0)
+                    ai_findings = list(open_discovery_result.get("discovered") or [])
+                    if ai_findings:
+                        sweep["actionable_findings"] = [*det_findings, *ai_findings]
+                        sweep["summary"]["actionable_finding_count"] = len(sweep["actionable_findings"])
+                        _execute_findings_queue(ai_findings)
 
             finished_dt = utcnow()
             completed_bp_date = (
@@ -1892,6 +2315,12 @@ class AutonomousRSIEngine:
                 "target_minute_bp": self.target_minute_bp,
                 "summary": sweep["summary"],
                 "remediations_executed": sweep["remediations_executed"],
+                "open_ended_ai_discovery": {
+                    "discovered_count": len(open_discovery_result.get("discovered") or []),
+                    "provider": open_discovery_result.get("provider"),
+                    "attempts_used": int(open_discovery_result.get("attempts_used") or 0),
+                    "codes": [f.get("code") for f in (open_discovery_result.get("discovered") or [])],
+                },
                 "synthesis_attempts_used": (0 if remediate_only else MAX_SYNTHESIS_ATTEMPTS_PER_RUN - attempts_remaining),
                 "promoted_patch_count": len(promotions),
                 "rolled_back_patch_count": len(rollbacks),

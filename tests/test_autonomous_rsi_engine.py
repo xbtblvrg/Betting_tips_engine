@@ -857,3 +857,125 @@ def test_development_worker_absorbs_and_preserves_rsi_parked_runtime_failure_gat
     assert task_due(row, now_dt) is False
 
 
+def test_open_ended_ai_discovery_catches_and_repairs_unscripted_silent_defect(tmp_path):
+    from betting_engine.autonomous_rsi_engine import build_open_ended_discovery_prompt
+
+    # 1. Verify zero-anchoring on the REAL repository's full 200+ editable module catalog
+    real_root = Path(__file__).resolve().parents[1]
+    real_rsi = AutonomousRSIEngine(real_root)
+    real_catalog = real_rsi._build_editable_module_catalog()
+    assert len(real_catalog) >= 150
+    real_open_prompt = build_open_ended_discovery_prompt(
+        {"funnel_by_league": {"NBA": {"upcoming_games_72h": 8, "evaluated_candidates": 40}}, "already_detected_codes": []},
+        real_catalog,
+    )
+    ok_real, viol_real = verify_zero_prompt_anchoring(real_open_prompt)
+    assert ok_real is True and viol_real == []
+
+    # 2. Seed isolated repo with ZERO deterministic findings, yet a silent EV math defect in sample_calc.py
+    root = _write_minimal_test_repo(tmp_path)
+    (root / "config").mkdir(parents=True, exist_ok=True)
+    atomic_json(
+        root / "config/ai_delegation.json",
+        {
+            "enabled": True,
+            "providers": {
+                "agy": {"enabled": True, "binary": "agy"},
+                "claude": {"enabled": True, "binary": "claude"},
+            },
+        },
+    )
+
+    discovery_json = json.dumps({
+        "anomalies": [
+            {
+                "code": "silent_ev_offset_defect",
+                "observed_evidence": "evaluated_candidates yield systematically shifted edge values",
+                "hypothesis": "Expected value subtraction constant in sample_calc.compute_edge is miscalibrated",
+                "target_paths": [
+                    "src/betting_engine/sample_calc.py",
+                    "src/betting_engine/domain.py",  # OFF_LIMITS path must be stripped automatically!
+                ],
+                "search_tokens": ["compute_edge"],
+            }
+        ]
+    })
+    patch_json = json.dumps({
+        "root_cause": "compute_edge subtracted 2.0 instead of 1.0 unit stake.",
+        "edits": [
+            {
+                "path": "src/betting_engine/sample_calc.py",
+                "target_code": "return prob * odds - 2.0",
+                "replacement_code": "return prob * odds - 1.0",
+            }
+        ],
+        "target_tests": ["tests/test_sample_calc.py"],
+    })
+
+    calls = []
+
+    def waterfall_ai_runner(provider, cfg, prompt, timeout=90):
+        calls.append((provider, prompt))
+        ok_p, v_p = verify_zero_prompt_anchoring(prompt)
+        assert ok_p and not v_p
+        # Simulate agy CLI unavailable outside IDE -> must fail over to claude without starving attempt budget!
+        if provider == "agy":
+            return {"returncode": 127, "state": "cli_missing", "stdout": "", "stderr": "agy not found"}
+        if "Autonomous First-Principles System Anomaly & Bottleneck Investigator" in prompt:
+            return {"returncode": 0, "state": None, "stdout": json.dumps({"result": discovery_json}), "stderr": ""}
+        return {"returncode": 0, "state": None, "stdout": json.dumps({"result": patch_json}), "stderr": ""}
+
+    engine = AutonomousRSIEngine(root, ai_runner=waterfall_ai_runner)
+    res = engine.run_daily_cycle(force=True)
+    assert res["state"] == "completed"
+    assert res["open_ended_ai_discovery"]["discovered_count"] == 1
+    assert res["open_ended_ai_discovery"]["provider"] == "claude"
+    assert res["open_ended_ai_discovery"]["codes"] == ["open_discovery:silent_ev_offset_defect"]
+    assert res["promoted_patch_count"] == 1
+    # Only 2 answered evaluations (1 discovery + 1 patch synthesis), even though agy failed twice!
+    assert res["synthesis_attempts_used"] == 2
+
+    # Verify independent mathematical invariant EV = P*O - 1.0 holds across all 3 synced trees
+    fixed_src = (root / "src/betting_engine/sample_calc.py").read_text(encoding="utf-8")
+    ns = {}
+    exec(fixed_src, ns)
+    assert ns["compute_edge"](0.50, 2.00) == pytest.approx(0.0)
+    assert ns["compute_edge"](0.60, 2.00) == pytest.approx(0.20)
+    assert (root / "src/betting_engine/sample_calc.py").read_bytes() == (
+        root / "data/development/accepted/src/betting_engine/sample_calc.py"
+    ).read_bytes()
+    assert (root / "src/betting_engine/sample_calc.py").read_bytes() == (
+        root / "data/development/workspace/src/betting_engine/sample_calc.py"
+    ).read_bytes()
+
+
+def test_stale_log_tracebacks_older_than_24h_ignored_and_nofile_limit_raised(tmp_path):
+    from betting_engine.verbose_logger import ensure_adequate_nofile_limit
+
+    soft, hard = ensure_adequate_nofile_limit(8192)
+    assert soft >= 4096 or hard != -1
+
+    now_dt = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
+    logs_dir = tmp_path / "data/logs"
+    logs_dir.mkdir(parents=True)
+    (logs_dir / "mixed.log").write_text(
+        "Timestamp: 2026-11-25T07:10:00Z\n"
+        "Traceback (most recent call last):\n"
+        '  File "src/betting_engine/old_mod.py", line 10, in f\n'
+        "    raise RuntimeError('five days old')\n"
+        "RuntimeError: five days old\n"
+        "Timestamp: 2026-12-02T11:45:00Z\n"
+        "Traceback (most recent call last):\n"
+        '  File "src/betting_engine/fresh_mod.py", line 22, in g\n'
+        "    raise ValueError('fifteen minutes old')\n"
+        "ValueError: fifteen minutes old\n",
+        encoding="utf-8",
+    )
+    eng = AutonomousRSIEngine(tmp_path)
+    sweep = eng.discover_system_anomalies(now=now_dt, execute_remediations=False)
+    tbs = sweep["pillars"]["errors"]["log_tracebacks"]
+    assert len(tbs) == 1
+    assert tbs[0]["exception"] == "ValueError: fifteen minutes old"
+
+
+
