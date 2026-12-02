@@ -9,7 +9,7 @@ class AsymmetricLaplaceSpreadModel_WNBA_quarter_4_ot(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_ncaaw_quarter_1_1202_020853",
+        model_id: str = "codex_synth_ncaaw_quarter_4_ot_1202_071627",
         version: str = "1.0.0",
         league: str = "WNBA",
         scope: str = "quarter_4_ot",
