@@ -1074,5 +1074,98 @@ def test_ast_complete_window_and_closed_loop_pytest_self_correction(tmp_path):
     ).read_bytes()
 
 
+def test_durable_wip_dossier_persists_failed_work_and_resumes_across_continuation_cycles(tmp_path):
+    root = _write_minimal_test_repo(tmp_path)
+    (root / "config").mkdir(parents=True, exist_ok=True)
+    atomic_json(
+        root / "config/ai_delegation.json",
+        {"enabled": True, "providers": {"claude": {"enabled": True, "binary": "claude"}}},
+    )
+    eng_db = root / "data/engine.sqlite3"
+    eng_db.parent.mkdir(parents=True, exist_ok=True)
+    t_0415 = datetime(2026, 12, 2, 4, 15, tzinfo=BUDAPEST_TZ).astimezone(timezone.utc)
+    with sqlite3.connect(str(eng_db)) as conn:
+        conn.execute("CREATE TABLE publications (id INTEGER PRIMARY KEY, created_at TEXT, payload TEXT)")
+        pub = {
+            "generated_at": t_0415.isoformat(),
+            "status": {"model_load_errors": {"SAMPLE": "edge offset"}},
+        }
+        conn.execute("INSERT INTO publications (created_at, payload) VALUES (?, ?)", (pub["generated_at"], json.dumps(pub)))
+        conn.commit()
+
+    call_idx = {"n": 0}
+    continuation_prompts = []
+
+    def multi_cycle_runner(provider, cfg, prompt, timeout=240):
+        call_idx["n"] += 1
+        ok_z, viol_z = verify_zero_prompt_anchoring(prompt)
+        assert ok_z and not viol_z
+        n = call_idx["n"]
+        if n == 1:
+            cand = "-1.8"
+        elif n == 2:
+            assert "retained_wip_dossier" in prompt
+            cand = "-1.6"
+        elif n == 3:
+            assert "retained_wip_dossier" in prompt
+            assert "-1.8" in prompt and "-1.6" in prompt
+            cand = "-1.4"
+        else:
+            continuation_prompts.append(prompt)
+            assert "retained_wip_dossier" in prompt
+            assert "-1.8" in prompt and "-1.6" in prompt and "-1.4" in prompt
+            cand = "-1.0"
+        body = json.dumps({
+            "causal_mechanism": f"Step {n} deduction",
+            "invariant_check": "Checking unit stake axiom",
+            "root_cause": f"Candidate offset {cand}",
+            "edits": [{
+                "path": "src/betting_engine/sample_calc.py",
+                "target_code": "return prob * odds - 2.0",
+                "replacement_code": f"return prob * odds {cand.replace('-', '- ')}",
+            }],
+            "target_tests": ["tests/test_sample_calc.py"],
+        })
+        return {"returncode": 0, "state": None, "stdout": json.dumps({"result": body}), "stderr": ""}
+
+    eng = AutonomousRSIEngine(root, ai_runner=multi_cycle_runner)
+
+    # Cycle 1 at 04:15 Budapest: both in-run attempts (-1.8 and -1.4) fail pytest!
+    r1 = eng.run_daily_cycle(force=False, open_ai_discovery=False, now=t_0415)
+    assert r1["promoted_patch_count"] == 0
+    assert r1["rolled_back_patch_count"] == 1
+    assert r1["pending_continuation"] is not None
+    assert r1["pending_continuation"]["unresolved_codes"] == ["model_load_errors"]
+
+    # Production stays 100% clean (-2.0 untouched), while WIP dossier preserves BOTH failed candidates!
+    assert b"prob * odds - 2.0" in (root / "src/betting_engine/sample_calc.py").read_bytes()
+    wip_files = list((root / "data/rsi/wip_candidates").glob("*.json"))
+    assert len(wip_files) == 1
+    wip_doc = json.loads(wip_files[0].read_text(encoding="utf-8"))
+    assert wip_doc["state"] == "unresolved_wip"
+    assert wip_doc["total_attempts"] == 3
+    assert len(wip_doc["attempts"]) == 3
+
+    # 2 hours later (06:15 Budapest < 4h backoff): NOT due yet (zero spin!)
+    t_0615 = t_0415 + timedelta(hours=2)
+    assert eng.is_due_today(now=t_0615) is False
+
+    # 4h05m later (08:20 Budapest >= 4h backoff): automatically due for continuation!
+    t_0820 = t_0415 + timedelta(hours=4, minutes=5)
+    assert eng.is_due_today(now=t_0820) is True
+    r2 = eng.run_daily_cycle(force=False, open_ai_discovery=False, now=t_0820)
+    assert r2["mode"] == "continuation_retry"
+    assert r2["promoted_patch_count"] == 1
+    assert r2["pending_continuation"] is None
+    assert len(continuation_prompts) == 1
+
+    # WIP dossier transitions to resolved_and_promoted while retaining full R&D history
+    wip_after = json.loads(wip_files[0].read_text(encoding="utf-8"))
+    assert wip_after["state"] == "resolved_and_promoted"
+    assert wip_after["total_attempts"] == 3
+    assert b"prob * odds - 1.0" in (root / "src/betting_engine/sample_calc.py").read_bytes()
+
+
+
 
 

@@ -48,7 +48,9 @@ DEFAULT_HOUR_BP = 4
 DEFAULT_MINUTE_BP = 15
 WAL_CHECKPOINT_THRESHOLD_BYTES = 32 * 1024 * 1024  # 32 MiB
 MAX_LOG_TAIL_BYTES = 256 * 1024
-MAX_SYNTHESIS_ATTEMPTS_PER_RUN = 4
+MAX_SYNTHESIS_ATTEMPTS_PER_RUN = 10
+MIN_SELF_CORRECTION_ROUNDS_PER_FINDING = 2  # 1 initial + at least 2 self-correction rounds = 3 tries/finding
+MAX_INTRADAY_CONTINUATIONS = 2
 PROVIDER_WATERFALL: Tuple[str, ...] = ("agy", "codex", "claude", "grok")
 
 MANDATORY_REGRESSION_TESTS: Tuple[str, ...] = (
@@ -450,6 +452,7 @@ class AutonomousRSIEngine:
         self.journal_path = self.rsi_dir / "daily_rsi_journal.jsonl"
         self.lock_path = self.rsi_dir / "daily_rsi.lock"
         self.backups_dir = self.rsi_dir / "backups"
+        self.wip_dir = self.rsi_dir / "wip_candidates"
         self.target_hour_bp = int(target_hour_bp)
         self.target_minute_bp = int(target_minute_bp)
         self.ai_runner = ai_runner
@@ -496,8 +499,74 @@ class AutonomousRSIEngine:
                 except OSError:
                     pass
 
+    def _wip_path_for_finding(self, finding_code: str) -> Path:
+        raw = str(finding_code or "unknown").strip()
+        slug = re.sub(r"[^a-zA-Z0-9_.-]+", "_", raw).strip("_")[:72] or "finding"
+        short_hash = _ai_delegation_mod.digest(raw)[:8]
+        return self.wip_dir / f"{slug}_{short_hash}.json"
+
+    def _load_wip_dossier(self, finding_code: str) -> Optional[Dict[str, Any]]:
+        if not finding_code:
+            return None
+        path = self._wip_path_for_finding(finding_code)
+        if not path.is_file():
+            return None
+        doc = read_json_safe(path, {})
+        if isinstance(doc, dict) and doc.get("state") == "unresolved_wip" and doc.get("attempts"):
+            return doc
+        return None
+
+    def _save_wip_attempt(
+        self,
+        finding_code: str,
+        cycle_id: str,
+        provider: Optional[str],
+        patch: Dict[str, Any],
+        failure_reason: str,
+    ) -> str:
+        """Persists failed candidate code, causal diagnosis, and test output so R&D work is never lost."""
+        self.wip_dir.mkdir(parents=True, exist_ok=True)
+        path = self._wip_path_for_finding(finding_code)
+        existing = read_json_safe(path, {})
+        prev_attempts = list(existing.get("attempts") or []) if isinstance(existing, dict) else []
+        attempt_entry = {
+            "attempt_index": int(existing.get("total_attempts") or len(prev_attempts)) + 1,
+            "cycle_id": cycle_id,
+            "saved_at": utcnow().isoformat(),
+            "provider": provider,
+            "causal_mechanism": patch.get("causal_mechanism"),
+            "invariant_check": patch.get("invariant_check"),
+            "root_cause": patch.get("root_cause"),
+            "edits": patch.get("edits"),
+            "target_tests": patch.get("target_tests"),
+            "validation_failure_reason": str(failure_reason or "")[:2000],
+        }
+        updated = {
+            "finding_code": finding_code,
+            "state": "unresolved_wip",
+            "total_attempts": attempt_entry["attempt_index"],
+            "updated_at": attempt_entry["saved_at"],
+            "attempts": [*prev_attempts[-3:], attempt_entry],
+        }
+        atomic_json(path, updated)
+        return str(path)
+
+    def _mark_wip_resolved(self, finding_code: str, cycle_id: str, modified_files: List[str]) -> None:
+        if not finding_code:
+            return
+        path = self._wip_path_for_finding(finding_code)
+        if not path.is_file():
+            return
+        existing = read_json_safe(path, {})
+        if isinstance(existing, dict):
+            existing["state"] = "resolved_and_promoted"
+            existing["resolved_in_cycle"] = cycle_id
+            existing["resolved_at"] = utcnow().isoformat()
+            existing["promoted_files"] = modified_files
+            atomic_json(path, existing)
+
     def is_due_today(self, now: Optional[datetime] = None, *, force: bool = False) -> bool:
-        """Checks whether today's Europe/Budapest daily RSI sweep is due."""
+        """Checks whether today's Europe/Budapest daily RSI sweep or bounded WIP continuation is due."""
         if force:
             return True
         now_dt = now or utcnow()
@@ -507,6 +576,19 @@ class AutonomousRSIEngine:
         today_bp_str = now_bp.strftime("%Y-%m-%d")
         status = self._read_status()
         if status.get("last_completed_budapest_date") == today_bp_str:
+            cont = status.get("pending_continuation")
+            if (
+                isinstance(cont, dict)
+                and cont.get("budapest_date") == today_bp_str
+                and cont.get("unresolved_codes")
+                and int(cont.get("continuation_count_today") or 0) < MAX_INTRADAY_CONTINUATIONS
+                and cont.get("next_continuation_at")
+            ):
+                try:
+                    if now_dt >= parse_time(str(cont["next_continuation_at"])):
+                        return True
+                except (TypeError, ValueError):
+                    return False
             return False
         return (now_bp.hour, now_bp.minute) >= (self.target_hour_bp, self.target_minute_bp)
 
@@ -1942,10 +2024,15 @@ class AutonomousRSIEngine:
 
         windows = self._collect_source_windows(finding.get("target_paths") or [], finding=finding)
         history = recent_rsi_history if recent_rsi_history is not None else self._summarize_recent_journal_memory()
+        effective_feedback = prior_attempt_feedback
+        if effective_feedback is None:
+            wip_doc = self._load_wip_dossier(str(finding.get("code") or ""))
+            if wip_doc is not None:
+                effective_feedback = {"retained_wip_dossier": wip_doc}
         prompt = build_first_principles_rsi_prompt(
             finding,
             windows,
-            prior_attempt_feedback=prior_attempt_feedback,
+            prior_attempt_feedback=effective_feedback,
             recent_rsi_history=history or None,
         )
         ok, violations = verify_zero_prompt_anchoring(prompt)
@@ -2354,10 +2441,22 @@ class AutonomousRSIEngine:
             open_discovery_result: Dict[str, Any] = {"discovered": [], "attempts_used": 0}
             attempts_remaining = 0 if remediate_only else MAX_SYNTHESIS_ATTEMPTS_PER_RUN
 
+            def _is_boundary_block(reason_txt: str) -> bool:
+                return reason_txt.startswith((
+                    "protected_file_forbidden",
+                    "database_or_data_mutation_forbidden",
+                    "existing_test_modification_forbidden",
+                    "path_traversal_forbidden",
+                    "outside_repo_root",
+                    "symlink_target_forbidden",
+                    "environment_hook_forbidden",
+                ))
+
             def _execute_findings_queue(findings_list: List[Dict[str, Any]]) -> None:
                 nonlocal attempts_remaining
+                min_needed = 1 + MIN_SELF_CORRECTION_ROUNDS_PER_FINDING
                 for finding in findings_list:
-                    if attempts_remaining <= 0:
+                    if attempts_remaining < min_needed:
                         break
                     try:
                         syn = self.synthesize_patch_for_finding(
@@ -2382,50 +2481,70 @@ class AutonomousRSIEngine:
                         })
                         continue
 
+                    f_code = str(finding.get("code") or "finding")
                     promo = self.validate_and_promote_patch(f"{cycle_id}-a1", syn["patch"])
                     rec: Dict[str, Any] = {
-                        "finding_code": finding.get("code"),
+                        "finding_code": f_code,
                         "synthesized": True,
                         "provider": syn.get("provider"),
                         "root_cause": syn["patch"].get("root_cause"),
                         "promotion": promo,
                     }
 
-                    # Closed-loop empirical self-correction: if candidate failed pytest/syntax/target_code
-                    # (not a security boundary block) and budget remains, feed exact failure diagnostic back once.
                     fail_reason = str(promo.get("reason") or "")
-                    boundary_violation = fail_reason.startswith((
-                        "protected_file_forbidden",
-                        "database_or_data_mutation_forbidden",
-                        "existing_test_modification_forbidden",
-                        "path_traversal_forbidden",
-                        "outside_repo_root",
-                        "symlink_target_forbidden",
-                        "environment_hook_forbidden",
-                    ))
-                    if not promo.get("promoted") and not boundary_violation and attempts_remaining > 0:
-                        feedback = {
-                            "previous_root_cause": syn["patch"].get("root_cause"),
-                            "previous_edits": syn["patch"].get("edits"),
-                            "validation_failure_reason": fail_reason,
-                        }
+                    boundary_violation = _is_boundary_block(fail_reason)
+                    if promo.get("promoted"):
+                        self._mark_wip_resolved(f_code, f"{cycle_id}-a1", promo.get("modified_files") or [])
+                    elif not boundary_violation:
+                        rec["retained_wip_path"] = self._save_wip_attempt(
+                            f_code,
+                            f"{cycle_id}-a1",
+                            syn.get("provider"),
+                            syn["patch"],
+                            fail_reason,
+                        )
+
+                    # Guaranteed >= 2 closed-loop self-correction rounds (-a2, -a3) feeding saved WIP + pytest errors
+                    correction_rounds: List[Dict[str, Any]] = []
+                    for corr_idx in range(1, MIN_SELF_CORRECTION_ROUNDS_PER_FINDING + 1):
+                        if promo.get("promoted") or boundary_violation or attempts_remaining <= 0:
+                            break
+                        attempt_tag = f"{cycle_id}-a{corr_idx + 1}"
                         syn_retry = self.synthesize_patch_for_finding(
                             finding,
                             attempt_budget_remaining=attempts_remaining,
-                            prior_attempt_feedback=feedback,
                         )
                         attempts_remaining -= int(syn_retry.get("attempts_used") or 0)
-                        if syn_retry.get("synthesized"):
-                            promo_retry = self.validate_and_promote_patch(f"{cycle_id}-a2", syn_retry["patch"])
-                            rec["self_correction_retry"] = {
-                                "provider": syn_retry.get("provider"),
-                                "root_cause": syn_retry["patch"].get("root_cause"),
-                                "promotion": promo_retry,
-                            }
-                            if promo_retry.get("promoted"):
-                                promo = promo_retry
-                                rec["promotion"] = promo_retry
-                                rec["root_cause"] = syn_retry["patch"].get("root_cause")
+                        if not syn_retry.get("synthesized"):
+                            break
+                        promo_retry = self.validate_and_promote_patch(attempt_tag, syn_retry["patch"])
+                        round_rec = {
+                            "round": corr_idx,
+                            "provider": syn_retry.get("provider"),
+                            "root_cause": syn_retry["patch"].get("root_cause"),
+                            "promotion": promo_retry,
+                        }
+                        correction_rounds.append(round_rec)
+                        rec["self_correction_retry"] = round_rec
+                        if promo_retry.get("promoted"):
+                            promo = promo_retry
+                            rec["promotion"] = promo_retry
+                            rec["root_cause"] = syn_retry["patch"].get("root_cause")
+                            self._mark_wip_resolved(f_code, attempt_tag, promo_retry.get("modified_files") or [])
+                            break
+                        retry_reason = str(promo_retry.get("reason") or "")
+                        if _is_boundary_block(retry_reason):
+                            boundary_violation = True
+                            break
+                        rec["retained_wip_path"] = self._save_wip_attempt(
+                            f_code,
+                            attempt_tag,
+                            syn_retry.get("provider"),
+                            syn_retry["patch"],
+                            retry_reason,
+                        )
+                    if correction_rounds:
+                        rec["self_correction_rounds"] = correction_rounds
 
                     synthesis_results.append(rec)
                     if promo.get("promoted"):
@@ -2436,8 +2555,8 @@ class AutonomousRSIEngine:
             det_findings = list(sweep.get("actionable_findings") or [])
             _execute_findings_queue(det_findings)
 
-            # Phase 1.5: Open-Ended Zero-Anchoring AI Anomaly Explorer for novel/unscripted defects
-            if not remediate_only and attempts_remaining >= 2:
+            # Phase 1.5: Open-Ended Zero-Anchoring AI Anomaly Explorer (requires 1 discovery + 3 solve/retry budget)
+            if not remediate_only and attempts_remaining >= (2 + MIN_SELF_CORRECTION_ROUNDS_PER_FINDING):
                 should_open_discover = (
                     open_ai_discovery
                     if open_ai_discovery is not None
@@ -2455,15 +2574,66 @@ class AutonomousRSIEngine:
                         sweep["summary"]["actionable_finding_count"] = len(sweep["actionable_findings"])
                         _execute_findings_queue(ai_findings)
 
-            finished_dt = utcnow()
+            finished_dt = now_dt if now is not None else utcnow()
             completed_bp_date = (
                 prev_status.get("last_completed_budapest_date")
                 if remediate_only
                 else today_bp
             )
+
+            unresolved_codes = [
+                str(r.get("finding_code"))
+                for r in synthesis_results
+                if isinstance(r, dict)
+                and r.get("finding_code")
+                and not ((r.get("promotion") or {}).get("promoted"))
+                and str(r.get("reason") or "") != "skipped_unmocked_cli_in_pytest"
+                and not str(((r.get("promotion") or {}).get("reason") or "")).startswith((
+                    "protected_file_forbidden",
+                    "database_or_data_mutation_forbidden",
+                    "existing_test_modification_forbidden",
+                    "path_traversal_forbidden",
+                ))
+            ]
+
+            prev_cont = prev_status.get("pending_continuation") if isinstance(prev_status.get("pending_continuation"), dict) else {}
+            was_same_day_cont = (
+                not force
+                and not remediate_only
+                and prev_status.get("last_completed_budapest_date") == today_bp
+                and prev_cont.get("budapest_date") == today_bp
+            )
+            cont_count_today = (
+                int(prev_cont.get("continuation_count_today") or 0) + (1 if was_same_day_cont else 0)
+                if prev_cont.get("budapest_date") == today_bp
+                else 0
+            )
+            pending_continuation: Optional[Dict[str, Any]] = None
+            if not remediate_only and unresolved_codes:
+                if cont_count_today < MAX_INTRADAY_CONTINUATIONS:
+                    backoff_hours = 4 * (2 ** cont_count_today)  # 4h, then 8h
+                    pending_continuation = {
+                        "budapest_date": today_bp,
+                        "unresolved_codes": unresolved_codes,
+                        "continuation_count_today": cont_count_today,
+                        "next_continuation_at": (finished_dt + timedelta(hours=backoff_hours)).isoformat(),
+                    }
+                else:
+                    pending_continuation = {
+                        "budapest_date": today_bp,
+                        "unresolved_codes": unresolved_codes,
+                        "continuation_count_today": cont_count_today,
+                        "next_continuation_at": None,
+                    }
+
+            mode_label = (
+                "remediate_only"
+                if remediate_only
+                else ("forced" if force else ("continuation_retry" if was_same_day_cont else "scheduled_daily"))
+            )
             receipt = {
                 "state": "completed",
-                "mode": "remediate_only" if remediate_only else ("forced" if force else "scheduled_daily"),
+                "mode": mode_label,
                 "cycle_id": cycle_id,
                 "started_at": now_dt.isoformat(),
                 "last_run_at": finished_dt.isoformat(),
@@ -2478,6 +2648,7 @@ class AutonomousRSIEngine:
                     "attempts_used": int(open_discovery_result.get("attempts_used") or 0),
                     "codes": [f.get("code") for f in (open_discovery_result.get("discovered") or [])],
                 },
+                "pending_continuation": pending_continuation,
                 "synthesis_attempts_used": (0 if remediate_only else MAX_SYNTHESIS_ATTEMPTS_PER_RUN - attempts_remaining),
                 "promoted_patch_count": len(promotions),
                 "rolled_back_patch_count": len(rollbacks),
@@ -2497,6 +2668,7 @@ class AutonomousRSIEngine:
                 "remediations_executed": sweep["remediations_executed"],
                 "promoted_patch_count": len(promotions),
                 "rolled_back_patch_count": len(rollbacks),
+                "pending_continuation": pending_continuation,
             })
             self._append_journal(receipt)
             return receipt
