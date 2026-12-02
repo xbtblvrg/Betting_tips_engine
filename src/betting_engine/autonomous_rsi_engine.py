@@ -1481,9 +1481,12 @@ class AutonomousRSIEngine:
             except Exception as exc:
                 log.debug("Overdue ledger check warning: %s", exc)
 
+        overdue_incubated_78h = 0
         inc_db = self.data_dir / "shadow_incubator.sqlite3"
         if inc_db.is_file():
-            try:
+            def _count_overdue_incubated() -> Tuple[int, int]:
+                over_6 = 0
+                over_78 = 0
                 game_starts: Dict[str, datetime] = {}
                 games_json = self.data_dir / "games.json"
                 if games_json.is_file():
@@ -1508,13 +1511,50 @@ class AutonomousRSIEngine:
                                 g_start = game_starts.get(str(gid_v)) if gid_v else None
                                 if g_start is not None:
                                     if g_start < overdue_cutoff:
-                                        overdue_incubated_wagers += 1
+                                        over_6 += 1
+                                    if g_start < cutoff_capture:
+                                        over_78 += 1
                                 elif cap_v:
                                     try:
                                         if parse_time(str(cap_v)) < cutoff_capture:
-                                            overdue_incubated_wagers += 1
+                                            over_6 += 1
+                                            over_78 += 1
                                     except Exception:
                                         continue
+                return over_6, over_78
+
+            try:
+                overdue_incubated_wagers, overdue_incubated_78h = _count_overdue_incubated()
+                if overdue_incubated_wagers > 0 and execute_remediations and "PYTEST_CURRENT_TEST" not in os.environ:
+                    try:
+                        from .domain import Game
+                        from .tennis_results import recover_pending_tennis
+                        from .shadow_market_incubator import ShadowMarketIncubator
+                        games_path = self.data_dir / "games.json"
+                        game_objs: List[Game] = []
+                        if games_path.is_file():
+                            raw_list = read_json_safe(games_path, [])
+                            if isinstance(raw_list, list):
+                                game_objs = [Game.from_dict(r) for r in raw_list if isinstance(r, dict) and r.get("id")]
+                        if game_objs:
+                            updated_games, t_stat = recover_pending_tennis(game_objs, [], [], data_dir=self.data_dir)
+                        else:
+                            updated_games, t_stat = [], {"recovered_games": 0}
+                        rec_res = ShadowMarketIncubator(data_dir=self.data_dir, db_path=inc_db).reconcile_aged_and_completed_wagers(
+                            games=updated_games or None,
+                            as_of=now_iso,
+                        )
+                        before_6 = overdue_incubated_wagers
+                        overdue_incubated_wagers, overdue_incubated_78h = _count_overdue_incubated()
+                        remediations.append({
+                            "action": "reconcile_overdue_incubated_wagers",
+                            "overdue_before": before_6,
+                            "overdue_after": overdue_incubated_wagers,
+                            "tennis_recovered": t_stat.get("recovered_games", 0),
+                            "reconcile_summary": rec_res,
+                        })
+                    except Exception as rem_exc:
+                        log.debug("Overdue incubated_wagers remediation warning: %s", rem_exc)
             except Exception as exc:
                 log.debug("Overdue incubated_wagers check warning: %s", exc)
 
@@ -1531,7 +1571,7 @@ class AutonomousRSIEngine:
                 "bets_over_6h": overdue_bets,
                 "system_decisions_over_6h": overdue_decisions,
                 "incubated_wagers_over_6h": overdue_incubated_wagers,
-                "incubated_wagers_over_78h": overdue_incubated_wagers,
+                "incubated_wagers_over_78h": overdue_incubated_78h,
             },
             "stall_count": stall_count,
         }

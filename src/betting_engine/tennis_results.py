@@ -360,6 +360,44 @@ def recover_pending_tennis(
                 'source_url': tip.get('source_url', ''),
             }
 
+    # 1b. Also include open Tier 2 tennis incubated_wagers from shadow_incubator.sqlite3
+    if data_dir is not None:
+        from pathlib import Path
+        import sqlite3
+        from contextlib import closing
+        inc_db = Path(data_dir) / 'shadow_incubator.sqlite3'
+        if inc_db.is_file():
+            games_lookup = {g.id: g for g in games}
+            try:
+                with closing(sqlite3.connect(f'file:{inc_db.resolve()}?mode=ro', uri=True, timeout=5.0)) as conn:
+                    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if 'incubated_wagers' in tables:
+                        for gid_raw, lg_raw in conn.execute(
+                            "SELECT DISTINCT game_id, league FROM incubated_wagers "
+                            "WHERE status = 'open' AND league IN ('ATP', 'WTA', 'CHALLENGER') AND game_id IS NOT NULL"
+                        ).fetchall():
+                            gid_s = str(gid_raw or '')
+                            if not gid_s or gid_s in pending_games:
+                                continue
+                            g_obj = games_lookup.get(gid_s)
+                            if g_obj is None or g_obj.state in ('final', 'walkover'):
+                                continue
+                            try:
+                                if parse_time(g_obj.start) >= now:
+                                    continue
+                            except (TypeError, ValueError):
+                                continue
+                            pending_games[gid_s] = {
+                                'game_id': gid_s,
+                                'league': str(lg_raw or g_obj.league),
+                                'home': g_obj.home,
+                                'away': g_obj.away,
+                                'start': g_obj.start,
+                                'source_url': g_obj.source,
+                            }
+            except Exception as exc:
+                log.debug('Incubator tennis pending lookup warning: %s', exc)
+
     if not pending_games:
         return games, {'checked_at': now.isoformat(), 'state': 'ok', 'recovered_games': 0, 'pending_count': 0}
 
