@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-02T18:27:26.651268+00:00
+Checked: 2026-12-02T18:48:07.524592+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -9,7 +9,7 @@ Observed feed titles; not proof of complete Stake website coverage. Funding supp
 | NFL | 79 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | NHL | 56 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 2 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| NBA | 198 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 16 |
+| NBA | 198 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 17 |
 | WNBA | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 Current stages require outcome-level evidence; original issuance, settlement and feedback are explicitly historical. 10/10 records observed execution, not proven profitability or automatic model promotion.
@@ -17,7 +17,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | League | Exact Stake title | Provider section | Scope | Inventory | Progress | Data | Parsing | Model | Pricing | Guard | Selection | Sizing | Issuance / tracking | Settlement | Learning | Issued today |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | NBA | 1st Half - 1x2 | standard | half_1 | catalogue_only | 0/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | 1st Half - Asian Handicap | standard | half_1 | catalogue_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 20/20 | verified 13/13 | awaiting_measurement 13/14 | 8 |
+| NBA | 1st Half - Asian Handicap | standard | half_1 | catalogue_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 21/21 | verified 13/13 | awaiting_measurement 13/14 | 9 |
 | NBA | 1st Half - Asian Total | standard | half_1 | catalogue_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 22/22 | verified 22/22 | awaiting_measurement 22/23 | 0 |
 | NBA | 1st Half - Atlanta Hawks Total | standard | half_1 | catalogue_only | 0/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 1st Half - Boston Celtics Total | standard | half_1 | catalogue_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
