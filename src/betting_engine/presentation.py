@@ -95,7 +95,7 @@ STAKE_LEAGUE_PATHS = {
     'NBA':'basketball/usa/nba', 'WNBA':'basketball/usa/wnba',
     'NFL':'american-football/usa/nfl', 'MLB':'baseball/usa/mlb',
     'NHL':'ice-hockey/usa/nhl',
-    'NCAAF':'american-football/usa/ncaa-regular','NCAAM':'basketball/usa/ncaa','NCAAW':'basketball/usa/ncaa-women',
+    'NCAAF':'american-football/usa/ncaa-regular','NCAAM':'basketball/usa/ncaa','NCAAW':'basketball/usa/ncaa-women-regular-season',
     'MLS':'soccer/usa/major-league-soccer',
     'EPL':'soccer/england/premier-league',
     'UCL':'soccer/international-clubs/uefa-champions-league',
@@ -170,8 +170,8 @@ def infer_stake_tab(league, market, market_name='', groups=None):
         if 'spreads' in m: return 'Handicap'
         if 'totals' in m: return 'Total'
         return 'Main'
-    if lg in ('MLS', 'EPL', 'UCL', 'SOCCER'):
-        if 'halves' in grp_names or 'half' in m: return 'Halves'
+    if lg in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'SOCCER'):
+        if 'halves' in grp_names or '1st2ndhalfmarkets' in grp_names or 'half' in m: return 'Halves'
         if any(x in m for x in ('totals', 'both_score', 'home_total', 'away_total', 'goals')): return 'Goals'
         if 'asianlines' in grp_names or 'asian lines' in grp_names: return 'Asian Lines'
         if 'spreads' in m: return 'Handicap'
@@ -210,7 +210,8 @@ _GROUP_LABELS = {
     'main':'Main','innings 1 to 5':'Innings 1 to 5','innings':'Innings',
     'on the mound':'On The Mound','threeway':'Three Way','runs':'Runs',
     'other':'Other','handicap':'Handicap','total':'Total','winner':'Winner','outright':'Outright',
-    'periods':'Periods','quarters':'Quarters','half':'Half','sets':'Sets','combo':'Combo','goals':'Goals',
+    'periods':'Periods','quarters':'Quarters','half':'Half','halves':'Halves',
+    '1st2ndhalfmarkets':'Halves','sets':'Sets','games':'Games','combo':'Combo','goals':'Goals',
     'player props':'Player Props','points':'Points','specials':'Specials',
     'asianlines':'Asian Lines','asian lines':'Asian Lines',
 }
@@ -258,7 +259,7 @@ def stake_market(t):
     specific_pref = None
     m_str = (t.get('market') or '').lower()
     if any(h in m_str for h in ('half_1', 'half_2', 'half', 'halftime')):
-        specific_pref = next((g for g in routes if g['name'].lower() in ('half', 'halves')), None)
+        specific_pref = next((g for g in routes if g['name'].lower() in ('half', 'halves', '1st2ndhalfmarkets')), None)
     elif any(q in m_str for q in ('quarter_1', 'quarter_2', 'quarter_3', 'quarter_4')):
         specific_pref = next((g for g in routes if g['name'].lower() == 'quarters'), None)
     elif league in ('ATP', 'WTA', 'CHALLENGER') and ('period_' in m_str or 'set' in m_str):

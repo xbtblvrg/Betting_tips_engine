@@ -224,9 +224,13 @@ class Polymarket:
                 allrows.extend((e,m) for e in d)
                 if len(d)<100:return allrows,False
             return allrows,True
-        wanted=[s for s in sports if s.get('sport','').upper() in LEAGUES]
+        POLYMARKET_SPORT_ALIASES={'CFB':'NCAAF','CBB':'NCAAM','NCAAB':'NCAAM','CWBB':'NCAAW'}
+        def _pm_league(s):
+            raw=s.get('sport','').upper()
+            return POLYMARKET_SPORT_ALIASES.get(raw,raw)
+        wanted=[s for s in sports if _pm_league(s) in LEAGUES]
         with ThreadPoolExecutor(max_workers=5) as pool:
-            futures={pool.submit(league_events,s):s['sport'].upper() for s in wanted}
+            futures={pool.submit(league_events,s):_pm_league(s) for s in wanted}
             for f in as_completed(futures):
                 league=futures[f]
                 try:rows,truncated=f.result()
@@ -334,6 +338,7 @@ class StakeSportsbook:
     }
     TOURNAMENT_BY_LEAGUE = {
         'NBA':'nba','WNBA':'wnba','MLB':'mlb','NHL':'nhl','NFL':'nfl',
+        'NCAAF':'ncaa','NCAAM':'ncaa','NCAAW':'ncaa-women-regular-season',
         'MLS':'major-league-soccer','EPL':'premier-league','UCL':'uefa-champions-league',
         'LALIGA':'la-liga','BUNDESLIGA':'bundesliga','SERIEA':'serie-a',
     }
@@ -341,7 +346,7 @@ class StakeSportsbook:
         'NBA': 'basketball/usa/nba', 'WNBA': 'basketball/usa/wnba',
         'MLB': 'baseball/usa/mlb', 'NHL': 'ice-hockey/usa/nhl',
         'NFL': 'american-football/usa/nfl',
-        'NCAAF':'american-football/usa/ncaa-regular','NCAAM':'basketball/usa/ncaa','NCAAW':'basketball/usa/ncaa-women',
+        'NCAAF':'american-football/usa/ncaa-regular','NCAAM':'basketball/usa/ncaa','NCAAW':'basketball/usa/ncaa-women-regular-season',
         'MLS': 'soccer/usa/major-league-soccer',
         'EPL': 'soccer/england/premier-league',
         'UCL': 'soccer/international-clubs/uefa-champions-league',
@@ -811,6 +816,8 @@ class StakeSportsbook:
                 # Known pro endpoints still provide coverage during registry failure;
                 # college absence is never inferred from that failure.
                 if league.startswith('NCAA') or league in ('ATP', 'WTA', 'CHALLENGER'):return league,([],[],[],False)
+                return league,league_fixtures(self.fetcher,league)
+            if not registry[league] and league == 'NCAAW' and type(self.fetcher).__name__ == 'Fetcher':
                 return league,league_fixtures(self.fetcher,league)
             return league,league_fixtures(self.fetcher,league,registry[league])
         for league,(fixtures,sources,errors,ok) in ThreadPoolExecutor(5).map(load,registry):

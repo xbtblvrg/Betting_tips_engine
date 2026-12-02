@@ -16,6 +16,7 @@ SPORTS={'NBA':'basketball','NFL':'american-football','MLB':'baseball','NHL':'ice
         'LALIGA':'soccer','BUNDESLIGA':'soccer','SERIEA':'soccer',
         'ATP':'tennis','WTA':'tennis','NCAAW':'basketball','CHALLENGER':'tennis'}
 TOURNAMENTS={'NBA':'nba','NFL':'nfl','MLB':'mlb','NHL':'nhl','WNBA':'wnba','NCAAF':'ncaa','NCAAM':'ncaa',
+             'NCAAW':'ncaa-women-regular-season',
              'EPL':'premier-league','UCL':'uefa-champions-league','MLS':'major-league-soccer',
              'LALIGA':'la-liga','BUNDESLIGA':'bundesliga','SERIEA':'serie-a'}
 TOURNAMENT_CATEGORIES={'EPL':'england','UCL':'international-clubs','LALIGA':'spain','BUNDESLIGA':'germany','SERIEA':'italy'}
@@ -25,6 +26,9 @@ TOURNAMENT_ALIASES={
     ('basketball','ncaa'):'NCAAM',
     ('basketball','ncaa-men'):'NCAAM',
     ('basketball','ncaa-regular'):'NCAAM',
+    ('basketball','ncaa-regular-season'):'NCAAM',
+    ('basketball','ncaa-women'):'NCAAW',
+    ('basketball','ncaa-women-regular-season'):'NCAAW',
     ('american-football','ncaa'):'NCAAF',
     ('american-football','ncaa-regular'):'NCAAF',
     ('soccer','premier-league'):'EPL',
@@ -254,7 +258,7 @@ def tournaments(fetcher):
                 result.setdefault(league,[]).append({**t,'sport':sport,'category':cat,'league_path':f'{sport}/{cat}/{slug}'})
                 available.add(league)
         if not has_fault:
-            available.update(l for l,s in SPORTS.items() if s==sport and not l.startswith('NCAA'))
+            available.update(l for l,s in SPORTS.items() if s==sport)
     return result,available,sources,issues
 
 def _fixture(row):
