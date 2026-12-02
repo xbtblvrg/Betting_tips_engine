@@ -1345,7 +1345,7 @@ class AutonomousRSIEngine:
                                 iw_leaf_expr = "COALESCE(NULLIF(sub_family, ''), family)" if "sub_family" in iw_cols else "family"
                                 recent_t2_captures: set[Tuple[str, str, str]] = set()
                                 for r_lg, r_sc, r_sf in conn.execute(
-                                    f"SELECT DISTINCT league, scope, {iw_leaf_expr} FROM incubated_wagers WHERE captured_at >= ?",
+                                    f"SELECT DISTINCT league, scope, {iw_leaf_expr} FROM incubated_wagers WHERE captured_at >= ? OR status = 'open'",
                                     (cutoff_36h_iso,),
                                 ).fetchall():
                                     if r_lg and r_sc and r_sf:
