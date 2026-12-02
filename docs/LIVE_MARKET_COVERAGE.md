@@ -1,15 +1,15 @@
 # Live Stake market coverage
 
-Checked: 2026-12-02T14:13:13.494300+00:00
+Checked: 2026-12-02T14:31:34.878703+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
 | League | Observed titles | Activity unverified | Offered now | Complete 10/10 | Incomplete offered | Evaluated | Funding supported | Ready now | Issued today |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| NFL | 79 | 10 | 39 | 0 | 39 | 15 | 3 | 2 | 0 |
-| NHL | 57 | 10 | 44 | 0 | 44 | 24 | 2 | 1 | 2 |
+| NFL | 79 | 10 | 39 | 0 | 39 | 15 | 3 | 0 | 0 |
+| NHL | 57 | 10 | 44 | 0 | 44 | 24 | 2 | 0 | 2 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| NBA | 192 | 38 | 141 | 0 | 141 | 69 | 3 | 2 | 15 |
+| NBA | 192 | 38 | 141 | 0 | 141 | 69 | 3 | 0 | 15 |
 | WNBA | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 Current stages require outcome-level evidence; original issuance, settlement and feedback are explicitly historical. 10/10 records observed execution, not proven profitability or automatic model promotion.
@@ -18,7 +18,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | NBA | 1st Half - 1x2 | standard | half_1 | offered_now | 7/10 | verified 33/33 | verified 33/33 | verified 33/33 | verified 33/33 | verified 33/33 | verified 33/33 | verified 33/33 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NBA | 1st Half - Asian Handicap | standard | half_1 | offered_now | 9/10 | verified 66/66 | verified 66/66 | verified 66/66 | verified 66/66 | verified 66/66 | verified 66/66 | verified 66/66 | verified 20/20 | verified 13/13 | partial 13/14 | 8 |
-| NBA | 1st Half - Asian Total | standard | half_1 | offered_now | 9/10 | verified 60/60 | verified 60/60 | verified 60/60 | verified 60/60 | verified 60/60 | verified 60/60 | verified 60/60 | verified 22/22 | verified 22/22 | partial 22/23 | 0 |
+| NBA | 1st Half - Asian Total | standard | half_1 | offered_now | 9/10 | verified 62/62 | verified 62/62 | verified 62/62 | verified 62/62 | verified 62/62 | verified 62/62 | verified 62/62 | verified 22/22 | verified 22/22 | partial 22/23 | 0 |
 | NBA | 1st Half - Atlanta Hawks Total | standard | half_1 | offered_now | 7/10 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NBA | 1st Half - Boston Celtics Total | standard | half_1 | offered_now | 9/10 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 1/1 | verified 1/1 | partial 1/2 | 0 |
 | NBA | 1st Half - Brooklyn Nets Total | standard | half_1 | offered_now | 9/10 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
@@ -330,7 +330,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | Pittsburgh Penguins Total | standard | regulation | offered_now | 3/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | St. Louis Blues Total | standard | regulation | offered_now | 5/10 | partial 4/6 | verified 6/6 | partial 4/6 | partial 4/6 | partial 4/6 | verified 4/4 | verified 4/4 | verified 1/1 | verified 1/1 | partial 1/2 | 0 |
 | NHL | Tampa Bay Lightning Total | standard | regulation | offered_now | 5/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
-| NHL | Total (Incl. Overtime and Penalties) | standard | full_game | offered_now | 5/10 | partial 23/30 | verified 30/30 | partial 23/30 | partial 23/30 | partial 23/30 | verified 23/23 | verified 23/23 | verified 37/37 | verified 37/37 | partial 37/38 | 0 |
+| NHL | Total (Incl. Overtime and Penalties) | standard | full_game | offered_now | 5/10 | partial 22/30 | verified 30/30 | partial 22/30 | partial 22/30 | partial 22/30 | verified 22/22 | verified 22/22 | verified 37/37 | verified 37/37 | partial 37/38 | 0 |
 | NHL | Utah Mammoth Total | standard | regulation | offered_now | 5/10 | partial 4/6 | verified 6/6 | partial 4/6 | partial 4/6 | partial 4/6 | verified 4/4 | verified 4/4 | verified 1/1 | verified 1/1 | partial 1/2 | 0 |
 | NHL | Winner (Incl. Overtime and Penalties) | standard | full_game | offered_now | 7/10 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Winnipeg Jets Total | standard | regulation | offered_now | 5/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
