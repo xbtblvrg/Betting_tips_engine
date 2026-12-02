@@ -1,15 +1,15 @@
 # Live Stake market coverage
 
-Checked: 2026-12-02T12:35:26.034880+00:00
+Checked: 2026-12-02T12:53:02.657325+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
 | League | Observed titles | Activity unverified | Offered now | Complete 10/10 | Incomplete offered | Evaluated | Funding supported | Ready now | Issued today |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| NFL | 79 | 10 | 39 | 0 | 39 | 15 | 3 | 0 | 0 |
-| NHL | 57 | 10 | 44 | 0 | 44 | 24 | 2 | 0 | 2 |
+| NFL | 79 | 10 | 39 | 0 | 39 | 15 | 3 | 2 | 0 |
+| NHL | 57 | 10 | 44 | 0 | 44 | 24 | 2 | 1 | 2 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| NBA | 192 | 38 | 141 | 0 | 141 | 69 | 3 | 0 | 15 |
+| NBA | 192 | 38 | 141 | 0 | 141 | 69 | 3 | 2 | 15 |
 | WNBA | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 Current stages require outcome-level evidence; original issuance, settlement and feedback are explicitly historical. 10/10 records observed execution, not proven profitability or automatic model promotion.

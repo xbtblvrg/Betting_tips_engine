@@ -1558,6 +1558,24 @@ class AutonomousRSIEngine:
             except Exception as exc:
                 log.debug("Overdue incubated_wagers check warning: %s", exc)
 
+        if overdue_bets > 0 or overdue_decisions > 0 or overdue_incubated_78h > 0 or overdue_incubated_wagers >= 25:
+            findings.append({
+                "pillar": "stalls",
+                "code": "overdue_unsettled_wagers",
+                "detail": {
+                    "bets_over_6h": overdue_bets,
+                    "system_decisions_over_6h": overdue_decisions,
+                    "incubated_wagers_over_6h": overdue_incubated_wagers,
+                    "incubated_wagers_over_78h": overdue_incubated_78h,
+                },
+                "target_paths": [
+                    "src/betting_engine/tennis_results.py",
+                    "src/betting_engine/shadow_market_incubator.py",
+                    "src/betting_engine/engine.py",
+                ],
+                "search_tokens": ["recover_pending_tennis", "reconcile_aged_and_completed_wagers", "settle"],
+            })
+
         stall_count = (
             len(spinning_tasks)
             + int(overdue_bets > 0)
