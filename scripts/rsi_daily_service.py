@@ -18,7 +18,11 @@ def build_plist_config(root: Path) -> dict:
             "--run-if-due",
         ],
         "WorkingDirectory": str(root),
-        "EnvironmentVariables": {"PYTHONPATH": str(root / "src")},
+        "EnvironmentVariables": {
+            "PYTHONPATH": str(root / "src"),
+            "PATH": "/Users/belavarga/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": str(Path.home()),
+        },
         "RunAtLoad": True,
         "StartCalendarInterval": {"Hour": 4, "Minute": 15},
         "StartInterval": 3600,

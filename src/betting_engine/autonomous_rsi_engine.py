@@ -1930,7 +1930,10 @@ def spawn_detached_rsi_run(root: Optional[Path] = None, *, force: bool = False) 
     venv_py = engine.root / ".venv" / "bin" / "python"
     python_bin = str(venv_py) if venv_py.is_file() else sys.executable
     flag = "--force" if force else "--run-if-due"
-    env = {**os.environ, "PYTHONPATH": str(engine.root / "src")}
+    default_path = "/Users/belavarga/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    cur_path = os.environ.get("PATH", "")
+    merged_path = f"{default_path}:{cur_path}" if cur_path else default_path
+    env = {**os.environ, "PYTHONPATH": str(engine.root / "src"), "PATH": merged_path}
 
     fd = os.open(str(log_path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
