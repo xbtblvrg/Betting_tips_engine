@@ -548,6 +548,7 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
     grad_ts_map: Dict[str, float] = {}
     grad_triple_ts: Dict[Tuple[str, str, str], float] = {}
     try:
+        from .contracts import canonical_segment_aliases
         grads = load_graduated_markets(data_dir) or {}
         for g_k, g_v in grads.items():
             if not isinstance(g_v, dict):
@@ -562,6 +563,10 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
             if g_lg and g_sc and g_sf:
                 tr_g = (g_lg, g_sc, g_sf)
                 grad_triple_ts[tr_g] = max(grad_triple_ts.get(tr_g, 0.0), g_ep)
+                for alias_k in canonical_segment_aliases(g_lg, g_sc, g_sf):
+                    if g_sf in ('home_total', 'away_total') and alias_k.endswith(('|team_total', ':team_total')):
+                        continue
+                    grad_ts_map[alias_k] = max(grad_ts_map.get(alias_k, 0.0), g_ep)
     except Exception:
         pass
 

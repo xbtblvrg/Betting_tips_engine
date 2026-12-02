@@ -183,23 +183,33 @@ class AutonomousROIGovernor:
         demoted_markets_set = set()
         explicit_demoted_set = set()
         sb_underperforming_set = set()
+        from .contracts import canonical_segment_aliases
         try:
-            from .shadow_market_incubator import load_graduated_markets, load_demoted_markets
-            dm = load_demoted_markets(self.data_dir)
-            if dm:
-                explicit_demoted_set = set(dm.keys())
-                demoted_markets_set.update(explicit_demoted_set)
+            from .shadow_market_incubator import load_graduated_markets, get_demoted_segments
+            explicit_demoted_set = get_demoted_segments(self.data_dir)
+            demoted_markets_set.update(explicit_demoted_set)
             gm = load_graduated_markets(self.data_dir)
             if gm:
                 grad_markets.update(gm.keys())
+                for g_meta in gm.values():
+                    if isinstance(g_meta, dict):
+                        g_lg = str(g_meta.get('league') or '')
+                        g_sc = str(g_meta.get('scope') or 'full_game')
+                        g_sf = (g_meta.get('sub_family') or g_meta.get('family') or '').split(':')[-1]
+                        if g_lg and g_sc and g_sf:
+                            for al_k in canonical_segment_aliases(g_lg, g_sc, g_sf):
+                                if g_sf in ('home_total', 'away_total') and al_k.endswith(('|team_total', ':team_total')):
+                                    continue
+                                grad_markets.add(al_k)
         except Exception:
             pass
         try:
             from .unified_market_universe import UnifiedMarketUniverse
             roster = UnifiedMarketUniverse(self.data_dir).build_universe_roster()
-            grad_markets.update(k for k, p in roster.items() if p.tier >= 3)
-            demoted_markets_set.update(k for k, p in roster.items() if p.tier in (1, 2))
+            grad_markets.update(k for k, p in roster.items() if p.tier >= 3 and float(getattr(p, 'stake_cap', 0.50) or 0.0) > 0.0)
+            demoted_markets_set.update(k for k, p in roster.items() if p.tier in (1, 2) and k not in grad_markets)
             grad_markets -= explicit_demoted_set
+            demoted_markets_set -= grad_markets
         except Exception:
             pass
 
@@ -238,19 +248,12 @@ class AutonomousROIGovernor:
             base_mkt = market.split(':')[-1] if ':' in market else market
             base_canon_k = f"{league}|{scope}|{base_mkt}"
 
-            is_grad_seg = bool(
-                seg_key in grad_markets
-                or canon_k in grad_markets
-                or base_canon_k in grad_markets
-            )
+            seg_aliases = canonical_segment_aliases(league, scope, market)
+            if base_mkt in ('home_total', 'away_total'):
+                seg_aliases = {a for a in seg_aliases if not a.endswith(('|team_total', ':team_total'))}
 
-            is_demoted_seg = bool(
-                seg_key in demoted_markets_set
-                or canon_k in demoted_markets_set
-                or base_canon_k in demoted_markets_set
-            )
-            if is_demoted_seg:
-                is_grad_seg = False
+            is_grad_seg = bool(seg_aliases & grad_markets)
+            is_demoted_seg = bool(seg_aliases & demoted_markets_set) and not is_grad_seg
 
             is_sb_underperforming = bool(
                 seg_key in sb_underperforming_set
@@ -305,7 +308,7 @@ class AutonomousROIGovernor:
             # - N >= 6 games with rolling units <= -2.0U and ROI <= -20%
             # - N >= 8 games with (units <= -2.5U and ROI <= -15%) or (units <= -1.5U and ROI <= -20%) or (units <= -4.0U and ROI <= -5%)
             # - OR N >= 12 games with total units <= -3.0U and ROI <= -10%
-            elif (
+            elif not is_grad_seg and (
                 (len(rec_bets) >= 5 and rec_units <= -3.5 and rec_roi <= -40.0)
                 or (len(rec_bets) >= 6 and rec_units <= -2.0 and rec_roi <= -20.0)
                 or (len(rec_bets) >= 8 and (

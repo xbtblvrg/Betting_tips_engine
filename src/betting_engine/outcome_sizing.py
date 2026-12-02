@@ -437,6 +437,11 @@ def apply_adjustment(base_sizing, tip, settings, remaining):
         and created_ts_str
         and created_ts_str < ALPHA_STRESS_AND_TIER_FIX_TS
     )
+    is_sealed_before_regrad_precedence_fix = bool(
+        'decision_guard' in tip
+        and created_ts_str
+        and created_ts_str < '2026-12-02T13:26:00+00:00'
+    )
     fb_dict = tip.get('funding_basis') if isinstance(tip.get('funding_basis'), dict) else {}
     cand_funding_tier = str(fb_dict.get('tier') or '')
     is_model_pick_tier = (
@@ -613,8 +618,18 @@ def apply_adjustment(base_sizing, tip, settings, remaining):
     is_officially_demoted_or_quarantined = (
         is_demoted_market
         or (tip.get('is_demoted') is True)
-        or (not is_test_cand and not explicit_alpha_flag and bool(check_keys & set(gov.get('quarantine_list', []))))
-        or (not is_test_cand and not explicit_alpha_flag and bool(check_keys & set(gov.get('demoted_list', []))))
+        or (
+            not is_test_cand
+            and not explicit_alpha_flag
+            and (is_sealed_before_regrad_precedence_fix or not is_cand_graduated)
+            and bool(check_keys & set(gov.get('quarantine_list', [])))
+        )
+        or (
+            not is_test_cand
+            and not explicit_alpha_flag
+            and (is_sealed_before_regrad_precedence_fix or not is_cand_graduated)
+            and bool(check_keys & set(gov.get('demoted_list', [])))
+        )
     )
     if is_officially_demoted_or_quarantined:
         caps['demoted_market_defense_clamp'] = 0.00
@@ -626,7 +641,7 @@ def apply_adjustment(base_sizing, tip, settings, remaining):
     if settings.get('capital_defense', False):
         try:
             if not is_test_cand and not explicit_alpha_flag:
-                if check_keys & set(gov.get('quarantine_list', [])):
+                if (is_sealed_before_regrad_precedence_fix or not is_cand_graduated) and (check_keys & set(gov.get('quarantine_list', []))):
                     caps['capital_defense_quarantine'] = 0.0
                 if check_keys & set(gov.get('capital_defense_list', [])) and (not is_cand_graduated or not is_sealed_before_tourniquet_fix):
                     caps['capital_defense_clamp'] = 0.50

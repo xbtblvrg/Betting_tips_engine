@@ -1123,6 +1123,55 @@ class AutonomousRSIEngine:
                     ],
                 })
 
+        # Detect in-season Tier 3 graduated segments blocked to $0.00 stake by stale quarantine aliases
+        tier3_zero_stake_blocks: List[Dict[str, Any]] = []
+        if eval_cands and graduated_keys:
+            try:
+                from .contracts import canonical_segment_aliases, split_market
+                from .funding_policy import funding_basis, size_recommendation
+                from .storage import Store
+                live_settings = Store(self.data_dir / "engine.sqlite3").settings() if (self.data_dir / "engine.sqlite3").is_file() else {}
+                checked_t3_aliases: set[Tuple[str, str, str]] = set()
+                for cand in eval_cands:
+                    if not isinstance(cand, dict) or not cand.get("league") or not cand.get("market"):
+                        continue
+                    c_lg = str(cand["league"]).upper()
+                    c_sc, c_base = split_market(str(cand["market"]))
+                    t3_key = (c_lg, c_sc, c_base)
+                    if t3_key in checked_t3_aliases:
+                        continue
+                    ev_c = float(cand.get("expected_roi") or -1.0)
+                    if ev_c < 0.04:
+                        continue
+                    al_set = canonical_segment_aliases(c_lg, c_sc, str(cand["market"]))
+                    if not (al_set & graduated_keys):
+                        continue
+                    checked_t3_aliases.add(t3_key)
+                    fb_c = funding_basis(cand, live_settings)
+                    if fb_c.get("eligible"):
+                        sz_c = size_recommendation(cand, live_settings, 1000.0, 0)
+                        if float(sz_c.get("amount") or 0.0) <= 0.0:
+                            blk = {
+                                "league": c_lg,
+                                "scope": c_sc,
+                                "market": str(cand["market"]),
+                                "expected_roi": round(ev_c, 4),
+                                "amount": sz_c.get("amount"),
+                            }
+                            tier3_zero_stake_blocks.append(blk)
+                            findings.append({
+                                "pillar": "holes",
+                                "code": f"regraduated_tier3_zero_stake_block:{c_lg}:{cand['market']}",
+                                "detail": blk,
+                                "target_paths": [
+                                    "src/betting_engine/outcome_sizing.py",
+                                    "src/betting_engine/autonomous_roi_governor.py",
+                                    "src/betting_engine/shadow_market_incubator.py",
+                                ],
+                            })
+            except Exception as exc_t3:
+                log.debug("Tier 3 zero-stake block audit warning: %s", exc_t3)
+
         # Daily volume progress vs 100 picks/day (Commandment 2)
         ops_progress = (status.get("operations") or {}).get("daily_progress") or status.get("daily_progress") or {}
         today_bp = now_dt.astimezone(BUDAPEST_TZ).strftime("%Y-%m-%d")
@@ -1239,9 +1288,11 @@ class AutonomousRSIEngine:
         report = {
             "zero_candidate_leagues": zero_candidate_leagues,
             "silent_mid_funnel_chokes": silent_mid_funnel_chokes,
+            "tier3_zero_stake_blocks": tier3_zero_stake_blocks,
             "unexpected_hole_count": (
                 sum(1 for x in zero_candidate_leagues if x["classification"] == "unexpected_zero_candidate_drop")
                 + len(silent_mid_funnel_chokes)
+                + len(tier3_zero_stake_blocks)
             ),
             "daily_volume": daily_volume,
             "tier_funnel_by_league": tier_funnel_by_league,

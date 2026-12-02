@@ -118,28 +118,33 @@ def canonical_segment_aliases(league: str, scope: str, market: str) -> set:
             f"{league_str}|{scope_str}|asian_lines:asian_handicap",
             f"{league_str}|{scope_str}|american_derivatives:spreads",
             f"{league_str}|{scope_str}|spreads",
+            f"{league_str}|{scope_str}|{scope_str}:spreads",
         })
     elif base_mkt in ('totals', 'total', 'asian_total', 'asian_totals'):
         segs.update({
             f"{league_str}|{scope_str}|asian_lines:asian_total",
             f"{league_str}|{scope_str}|american_derivatives:totals",
             f"{league_str}|{scope_str}|totals",
+            f"{league_str}|{scope_str}|{scope_str}:totals",
         })
     elif base_mkt in ('three_way', '1x2'):
         segs.update({
             f"{league_str}|{scope_str}|american_derivatives:three_way",
             f"{league_str}|{scope_str}|bivariate_derivatives:three_way",
             f"{league_str}|{scope_str}|three_way",
+            f"{league_str}|{scope_str}|{scope_str}:three_way",
         })
     elif base_mkt in ('double_chance',):
         segs.update({
             f"{league_str}|{scope_str}|bivariate_derivatives:double_chance",
             f"{league_str}|{scope_str}|double_chance",
+            f"{league_str}|{scope_str}|{scope_str}:double_chance",
         })
     elif base_mkt in ('both_score', 'both_teams_score'):
         segs.update({
             f"{league_str}|{scope_str}|bivariate_derivatives:both_teams_score",
             f"{league_str}|{scope_str}|both_score",
+            f"{league_str}|{scope_str}|{scope_str}:both_score",
         })
     elif base_mkt in ('moneyline', 'winner', 'head_to_head'):
         segs.update({
