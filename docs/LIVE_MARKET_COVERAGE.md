@@ -1,15 +1,15 @@
 # Live Stake market coverage
 
-Checked: 2026-12-02T16:13:28.262317+00:00
+Checked: 2026-12-02T16:31:47.052598+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
 | League | Observed titles | Activity unverified | Offered now | Complete 10/10 | Incomplete offered | Evaluated | Funding supported | Ready now | Issued today |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| NFL | 79 | 10 | 39 | 0 | 39 | 15 | 3 | 0 | 0 |
-| NHL | 57 | 10 | 44 | 0 | 44 | 24 | 2 | 0 | 2 |
+| NFL | 79 | 10 | 39 | 0 | 39 | 15 | 3 | 2 | 0 |
+| NHL | 57 | 10 | 44 | 0 | 44 | 24 | 2 | 1 | 2 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| NBA | 196 | 38 | 145 | 0 | 145 | 72 | 3 | 0 | 16 |
+| NBA | 196 | 38 | 145 | 0 | 145 | 72 | 3 | 2 | 16 |
 | WNBA | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 Current stages require outcome-level evidence; original issuance, settlement and feedback are explicitly historical. 10/10 records observed execution, not proven profitability or automatic model promotion.
@@ -177,7 +177,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | moneyline | swishMarkets.matchMarkets | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/4 | activity_unverified 0/4 | activity_unverified 0/4 | activity_unverified 0/4 | activity_unverified 0/4 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | spread | swishMarkets.matchMarkets | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/28 | activity_unverified 0/28 | activity_unverified 0/28 | activity_unverified 0/28 | activity_unverified 0/28 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | totals | swishMarkets.matchMarkets | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/36 | activity_unverified 0/36 | activity_unverified 0/36 | activity_unverified 0/36 | activity_unverified 0/36 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | match assists | swishMarkets.matchProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/8 | activity_unverified 0/8 | activity_unverified 0/8 | activity_unverified 0/8 | activity_unverified 0/8 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | match assists | swishMarkets.matchProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/12 | activity_unverified 0/12 | activity_unverified 0/12 | activity_unverified 0/12 | activity_unverified 0/12 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | match blocks | swishMarkets.matchProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/4 | activity_unverified 0/4 | activity_unverified 0/4 | activity_unverified 0/4 | activity_unverified 0/4 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | match rebounds | swishMarkets.matchProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/16 | activity_unverified 0/16 | activity_unverified 0/16 | activity_unverified 0/16 | activity_unverified 0/16 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | match steals | swishMarkets.matchProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/8 | activity_unverified 0/8 | activity_unverified 0/8 | activity_unverified 0/8 | activity_unverified 0/8 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
