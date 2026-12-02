@@ -273,7 +273,7 @@ def _title_teams(name):
 
 def _is_bracket_placeholder(name):
     text = str(name or '').lower()
-    return bool(re.search(r'\b(?:r\d+p\d+|qf\d*|sf\d*|wqf\d*|wsf\d*|tbd|tba|qualifier|finalist|semi-?finalist|quarter-?finalist|winner\s+(?:match\s*)?\d+|winner\s+of\s+(?:[a-z0-9]+\s+){1,6}wild\s*card|seed\s*\d+|bracket\s*\d*|round\s*of\s*\d+|(?:american|national)\s+league\s+champion|(?:al|nl)\s+champion|conference\s+champion|division\s+champion)\b', text) or any(k in text for k in ('r16p', 'r64p', 'r32p', 'r128p')))
+    return bool(re.search(r'\b(?:r\d+p\d+|qf\d*|sf\d*|wqf\d*|wsf\d*|eqf\d*|ecqf\d*|wcqf\d*|ecsf\d*|wcsf\d*|ecf\d*|wcf\d*|tbd|tba|qualifier|finalist|semi-?finalist|quarter-?finalist|winner\s+(?:match\s*)?\d+|winner\s+of\s+(?:[a-z0-9]+\s+){1,6}wild\s*card|seed\s*\d+|bracket\s*\d*|round\s*of\s*\d+|(?:american|national)\s+league\s+champion|(?:al|nl)\s+champion|conference\s+champion|division\s+champion)\b', text) or any(k in text for k in ('r16p', 'r64p', 'r32p', 'r128p', 'ecsf', 'wcsf', 'ecqf', 'wcqf')))
 
 
 def _seed_team(name):
@@ -281,7 +281,7 @@ def _seed_team(name):
     match=re.fullmatch(r'(?:al|nl)\s+(?:seed\s+[1-6]|([1-6])/([1-6]))',clean,re.I)
     if bool(match and (match.group(1) is None or match.group(1)!=match.group(2))):
         return True
-    if re.fullmatch(r'(?:qf|sf|f|r|wqf|wsf)\d*|tbd|tba|qualifier(?:\s*\d+)?|finalist(?:\s*\d+)?|winner\s+(?:match\s*)?\d+|winner\s+of\s+(?:[a-z0-9]+\s+){1,6}wild\s*card|seed\s*\d+', clean, re.I):
+    if re.fullmatch(r'(?:qf|sf|f|r|wqf|wsf|eqf|ecqf|wcqf|ecsf|wcsf|ecf|wcf)\d*|tbd|tba|qualifier(?:\s*\d+)?|finalist(?:\s*\d+)?|winner\s+(?:match\s*)?\d+|winner\s+of\s+(?:[a-z0-9]+\s+){1,6}wild\s*card|seed\s*\d+', clean, re.I):
         return True
     return False
 
@@ -328,13 +328,14 @@ def league_fixtures(fetcher,league,registry=None):
                         # the exact start. Retain the discrepancy and require the
                         # latter endpoints plus an independent sports-game join.
                         different_names=old.get('name')!=r.get('name')
-                        seed_resolution=league in ('MLB', 'ATP', 'WTA', 'CHALLENGER', 'MLS') and different_names and _seed_titles_compatible(old.get('name'),r.get('name'))
+                        seed_resolution=league in ('MLB', 'ATP', 'WTA', 'CHALLENGER', 'MLS', 'UCL', 'EPL', 'LALIGA', 'BUNDESLIGA', 'SERIEA') and different_names and _seed_titles_compatible(old.get('name'),r.get('name'))
                         max_delta = 86400000 if (seed_resolution and league in ('ATP', 'WTA', 'CHALLENGER')) else 3600000
                         conflict=old['slug']!=r['slug'] or (different_names and not seed_resolution) or abs(delta)>max_delta
                         if seed_resolution:
-                            real_name = r.get('name') if not seed_title(r.get('name')) else old.get('name')
+                            orig_r_name = r.get('name')
+                            real_name = orig_r_name if not seed_title(orig_r_name) else old.get('name')
                             r['name'] = real_name
-                            r['seed_name_resolution_required']={'schedule_name':old.get('name'),'fixture_name':r.get('name')}
+                            r['seed_name_resolution_required']={'schedule_name':old.get('name'),'fixture_name':orig_r_name}
                         r['schedule_sources']=old['schedule_sources']+r['schedule_sources']
                         if delta:r['schedule_time_comparison']={'schedule_date':old['date'],'fixture_start':r['date'],'difference_seconds':delta/1000,'chosen':'fixture_list_startTime'}
                         r['identity_conflict']=old.get('identity_conflict',False) or conflict
@@ -414,7 +415,7 @@ def fixture_bundle(fetcher,fixture):
         expected={tuple(sorted(_title_teams(n))) for n in titles}
         allowed_winner_status = (None, 'active', 'suspended') if identity.get('status') == 'live' else (None, 'active')
         pairs={tuple(sorted(str(o.get('name','')).strip().casefold() for o in r['outcomes'] if str(o.get('name','')).strip().casefold()!='draw'))
-               for _,r in market_records(payload) if r.get('name') in ('Winner (Incl. Extra Innings)', 'Winner', 'Match Winner', '1x2', 'Draw No Bet') and r.get('status') in allowed_winner_status
+               for _,r in market_records(payload) if r.get('name') in ('Winner (Incl. Extra Innings)', 'Winner', 'Match Winner', '1x2', '1X2', 'Draw No Bet') and r.get('status') in allowed_winner_status
                and len([o for o in (r.get('outcomes') or []) if str(o.get('name','')).strip().casefold()!='draw'])==2 and all(o.get('active') is True and o.get('status') in (None,'active') for o in r['outcomes'])}
         pair_match = pairs == expected or (len(expected) == 1 and bool(pairs) and all(_pair_matches(next(iter(expected)), p) for p in pairs))
         if not expected and len(pairs) == 1:

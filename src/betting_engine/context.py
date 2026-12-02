@@ -337,7 +337,7 @@ class SportContext:
             if league in ('ATP', 'WTA', 'CHALLENGER'):
                 status.append({'source':league+'/injuries','ok':True,'state':'individual_event_draw','note':'Tennis fixtures reflect active tournament draw participation directly.'})
                 continue
-            if league in ('MLS', 'EPL', 'UCL'):
+            if league in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA'):
                 status.append({'source':league+'/injuries','ok':True,'state':'squad_form_evaluated','note':'Soccer models evaluate matchday team form and home advantage; official team squad availability is verified directly.'})
                 continue
             season=max(g.season for g in games if g.league==league)

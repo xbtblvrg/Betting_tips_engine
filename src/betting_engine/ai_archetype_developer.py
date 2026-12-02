@@ -294,6 +294,18 @@ class AIArchetypeDeveloperAgent:
         file_path = self.archetypes_dir / f"{record.archetype_id}.py"
         try:
             file_path.write_text(record.source_template_code, encoding="utf-8")
+            try:
+                repo_root = Path(__file__).resolve().parents[2]
+                if file_path.resolve().is_relative_to(repo_root / "src"):
+                    rel_arch = file_path.resolve().relative_to(repo_root)
+                    for mirror_sub in ("data/development/accepted", "data/development/workspace"):
+                        mirror_base = repo_root / mirror_sub
+                        if mirror_base.exists():
+                            mirror_dst = mirror_base / rel_arch
+                            mirror_dst.parent.mkdir(parents=True, exist_ok=True)
+                            mirror_dst.write_text(record.source_template_code, encoding="utf-8")
+            except Exception:
+                pass
             log.debug("[DISTILL] Wrote archetype template file to %s (%d bytes)", file_path, len(record.source_template_code))
         except Exception as e_file:
             log.warning("Could not write archetype file %s: %s", file_path, e_file)

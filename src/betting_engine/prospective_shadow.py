@@ -599,7 +599,12 @@ class ShadowEvidenceStore:
                 if close.get('closing_price') and source['snapshot_index'] is None:
                     source['snapshot_index'] = {_hash(r): r for r in all_snapshots}
                 outcome = _settlement(tip, available_results, now)
-                reports.append({'contract_id': frozen['contract_id'], 'decision': decision,
+                report_decision = decision
+                if len(closed) > 32 and isinstance(tip.get('game_context'), dict) and len(_json(tip['game_context'])) > 2048:
+                    compact_tip = {k: v for k, v in tip.items() if k != 'game_context'}
+                    compact_tip['game_context'] = {'_retained_in_observation_sha256': frozen['original_payload_sha256']}
+                    report_decision = {**decision, 'payload': compact_tip}
+                reports.append({'contract_id': frozen['contract_id'], 'decision': report_decision,
                     'original_payload_sha256': frozen['original_payload_sha256'], 'close': close,
                     'capture_errors': errors, 'closing_market_probability': _fair_probability(tip, snapshots, close, snapshot_index=source['snapshot_index']),
                     'outcome': outcome})

@@ -2724,6 +2724,18 @@ class {cls_3}(BaseCandidateModel):
             GENERATED_MODELS_DIR.mkdir(parents=True, exist_ok=True)
             saved_file = GENERATED_MODELS_DIR / f"{model_id}.py"
             saved_file.write_text(source_code, encoding="utf-8")
+            try:
+                repo_root = Path(__file__).resolve().parents[2]
+                if saved_file.resolve().is_relative_to(repo_root / "src"):
+                    rel_saved = saved_file.resolve().relative_to(repo_root)
+                    for mirror_sub in ("data/development/accepted", "data/development/workspace"):
+                        mirror_base = repo_root / mirror_sub
+                        if mirror_base.exists():
+                            mirror_dst = mirror_base / rel_saved
+                            mirror_dst.parent.mkdir(parents=True, exist_ok=True)
+                            mirror_dst.write_text(source_code, encoding="utf-8")
+            except Exception:
+                pass
 
             # Register in tournament
             ok, t_errs = self.tournament.register_candidate(canonical_seg, model_instance, sample_context=ctx)

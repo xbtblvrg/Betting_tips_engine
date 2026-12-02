@@ -523,9 +523,10 @@ def run_ai_step(worker, schema, output, prefix, prompt, timeout=1200,
                         prepared = prepare_step(worker.root, worker.workspace, Path(temporary).resolve(),
                             getattr(worker, 'current_task', {}), prompt, read_json(schema),
                             readonly=sandbox == 'read-only', binary=runtime.config['claude_binary'],
+                            max_source_bytes=640 * 1024,
                             protected_paths=(*__import__('betting_engine.development', fromlist=['PROTECTED']).PROTECTED,
                                 *(name for name in worker.readonly_input_paths() if name != '.git')),
-                            preferred_paths=extract_task_preferred_paths(getattr(worker, 'current_task', {})))
+                            preferred_paths=extract_task_preferred_paths(getattr(worker, 'current_task', {}), worker.workspace, prompt))
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             raise TimeoutError('Development step exceeded its execution time limit')
