@@ -1167,7 +1167,10 @@ class AutonomousRSIEngine:
                                     "src/betting_engine/outcome_sizing.py",
                                     "src/betting_engine/autonomous_roi_governor.py",
                                     "src/betting_engine/shadow_market_incubator.py",
+                                    "src/betting_engine/unified_market_universe.py",
+                                    "src/betting_engine/contracts.py",
                                 ],
+                                "search_tokens": ["get_demoted_segments", "canonical_segment_aliases", "quarantine_list"],
                             })
             except Exception as exc_t3:
                 log.debug("Tier 3 zero-stake block audit warning: %s", exc_t3)
@@ -1186,13 +1189,53 @@ class AutonomousRSIEngine:
             "meets_floor": issued_today >= target_daily,
         }
 
-        # 4-Tier funnel coverage + ripe Tier 2 Crucible graduation candidates
+        # 4-Tier funnel coverage + ripe Tier 2 Crucible graduation candidates + Tier 2/3 alias starvation sensors
         tier1_by_league: Counter[str] = Counter()
         tier2_by_league: Counter[str] = Counter()
         ripe_tier2_segments: List[Dict[str, Any]] = []
+        tier2_starved_segments: List[Dict[str, Any]] = []
+        false_dormant_alias_evictions: List[Dict[str, Any]] = []
         inc_db = self.data_dir / "shadow_incubator.sqlite3"
+        eng_db = self.data_dir / "engine.sqlite3"
         if inc_db.is_file():
             try:
+                from .contracts import canonical_segment_aliases, split_market
+                from .shadow_market_incubator import get_demoted_segments
+
+                eval_cand_aliases: set[str] = set()
+                for cand in eval_cands:
+                    if isinstance(cand, dict) and cand.get("league") and cand.get("market"):
+                        c_lg = str(cand["league"]).upper()
+                        c_sc, c_leaf = split_market(str(cand["market"]))
+                        for al_k in canonical_segment_aliases(c_lg, c_sc, c_leaf):
+                            if c_leaf in ("home_total", "away_total") and al_k.endswith(("|team_total", ":team_total")):
+                                continue
+                            eval_cand_aliases.add(al_k)
+
+                open_stake_aliases: set[str] = set()
+                if eng_db.is_file():
+                    try:
+                        with closing(sqlite3.connect(f"file:{eng_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as e_conn:
+                            e_tables = {r[0] for r in e_conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                            if "system_decisions" in e_tables:
+                                for (p_raw,) in e_conn.execute("SELECT payload FROM system_decisions WHERE status = 'open'").fetchall():
+                                    try:
+                                        p_doc = json.loads(p_raw) if isinstance(p_raw, str) else (p_raw or {})
+                                    except ValueError:
+                                        continue
+                                    if float(p_doc.get("stake") or 0.0) <= 0.0:
+                                        continue
+                                    o_lg = str(p_doc.get("league") or "").upper()
+                                    o_mkt = str(p_doc.get("market") or "")
+                                    if o_lg and o_mkt:
+                                        o_sc, o_leaf = split_market(o_mkt)
+                                        for al_k in canonical_segment_aliases(o_lg, o_sc, o_leaf):
+                                            if o_leaf in ("home_total", "away_total") and al_k.endswith(("|team_total", ":team_total")):
+                                                continue
+                                            open_stake_aliases.add(al_k)
+                    except Exception:
+                        pass
+
                 with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
                     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                     if "demoted_markets" in tables:
@@ -1206,15 +1249,50 @@ class AutonomousRSIEngine:
                                 else:
                                     tier1_by_league[str(lg_val)] += int(cnt_val)
 
+                        # Detect false 0-bet Dormant Market Evictions contaminating an actively traded canonical sibling
+                        if {"segment_key", "league", "scope", "family", "games", "reason"} <= dm_cols and open_stake_aliases:
+                            active_demoted_now = get_demoted_segments(self.data_dir)
+                            sub_dm_sel = "sub_family" if "sub_family" in dm_cols else "''"
+                            for d_sk, d_lg, d_sc, d_fam, d_sub, d_games, d_reason in conn.execute(
+                                f"SELECT segment_key, league, scope, family, {sub_dm_sel}, games, reason FROM demoted_markets WHERE COALESCE(games, 0) = 0"
+                            ).fetchall():
+                                r_txt = str(d_reason or "")
+                                if "Dormant Market Eviction" not in r_txt:
+                                    continue
+                                leaf_d = str(d_sub or d_fam or "").split(":")[-1]
+                                if not (d_lg and d_sc and leaf_d):
+                                    continue
+                                sib_aliases = {
+                                    a for a in canonical_segment_aliases(str(d_lg), str(d_sc), leaf_d)
+                                    if a != str(d_sk)
+                                    and not (leaf_d in ("home_total", "away_total") and a.endswith(("|team_total", ":team_total")))
+                                }
+                                contaminated = sorted(sib_aliases & open_stake_aliases & active_demoted_now)
+                                if contaminated:
+                                    ev_item = {
+                                        "dormant_segment_key": str(d_sk),
+                                        "contaminated_active_siblings": contaminated[:5],
+                                        "reason": r_txt[:160],
+                                    }
+                                    false_dormant_alias_evictions.append(ev_item)
+                                    findings.append({
+                                        "pillar": "holes",
+                                        "code": f"false_dormant_eviction_on_active_alias:{d_sk}",
+                                        "detail": ev_item,
+                                        "target_paths": [
+                                            "src/betting_engine/unified_market_universe.py",
+                                            "src/betting_engine/shadow_market_incubator.py",
+                                            "src/betting_engine/polymarket_executor.py",
+                                        ],
+                                        "search_tokens": ["Dormant Market Eviction", "get_demoted_segments", "load_graduated_markets"],
+                                    })
+
                         if "incubated_wagers" in tables and {"segment_key", "league", "scope", "family", "incubated_model_id"} <= dm_cols:
                             iw_cols = {r[1] for r in conn.execute("PRAGMA table_info(incubated_wagers)").fetchall()}
                             if {"league", "scope", "family", "model_id", "status", "pnl", "brier_model", "brier_market"} <= iw_cols:
-                                sub_clause = (
-                                    "AND (dm.sub_family IS NULL OR dm.sub_family = '' OR iw.sub_family = dm.sub_family)"
-                                    if ("sub_family" in dm_cols and "sub_family" in iw_cols)
-                                    else ""
-                                )
                                 sub_sel = "dm.sub_family" if "sub_family" in dm_cols else "''"
+                                iw_sub_expr = "COALESCE(NULLIF(iw.sub_family, ''), iw.family)" if "sub_family" in iw_cols else "iw.family"
+                                dm_sub_expr = "COALESCE(NULLIF(dm.sub_family, ''), dm.family)" if "sub_family" in dm_cols else "dm.family"
                                 rows = conn.execute(
                                     f"""
                                     SELECT dm.segment_key, dm.league, dm.scope, dm.family, {sub_sel}, dm.incubated_model_id,
@@ -1226,10 +1304,13 @@ class AutonomousRSIEngine:
                                     JOIN incubated_wagers iw
                                       ON iw.league = dm.league
                                      AND iw.scope = dm.scope
-                                     AND iw.family = dm.family
-                                     {sub_clause}
                                      AND iw.model_id = dm.incubated_model_id
                                      AND iw.status IN ('settled', 'won', 'lost')
+                                     AND (
+                                         iw.family = dm.family
+                                         OR (CASE WHEN instr({iw_sub_expr}, ':') > 0 THEN substr({iw_sub_expr}, instr({iw_sub_expr}, ':') + 1) ELSE {iw_sub_expr} END)
+                                          = (CASE WHEN instr({dm_sub_expr}, ':') > 0 THEN substr({dm_sub_expr}, instr({dm_sub_expr}, ':') + 1) ELSE {dm_sub_expr} END)
+                                     )
                                     WHERE dm.incubation_phase = 'incubating_with_new_model'
                                       AND dm.incubated_model_id IS NOT NULL
                                       AND dm.incubated_model_id != ''
@@ -1237,7 +1318,6 @@ class AutonomousRSIEngine:
                                     HAVING COUNT(DISTINCT COALESCE(NULLIF(iw.game_id, ''), NULLIF(iw.fixture_id, ''), iw.id)) >= 25
                                     """
                                 ).fetchall()
-                                from .contracts import canonical_segment_aliases
                                 for seg_key, lg_v, sc_v, fam_v, sub_v, mid_v, n_set, n_games, net_pnl, d_brier in rows:
                                     # Virtual wagers use $1.00 unit stake when stake column is absent
                                     roi = float(net_pnl) / float(n_set) if n_set else 0.0
@@ -1257,11 +1337,83 @@ class AutonomousRSIEngine:
                                             "roi": round(roi, 4),
                                             "delta_brier": round(float(d_brier), 6),
                                         })
+
+                            # Detect Tier 2 capture starvation (live candidates exist in publication, >=36h tenure, yet 0 shadow captures in 36h)
+                            if eval_cand_aliases and "captured_at" in iw_cols and ("admitted_to_incubator_at" in dm_cols or "demoted_at" in dm_cols):
+                                cutoff_36h = now_dt - timedelta(hours=36)
+                                cutoff_36h_iso = cutoff_36h.isoformat()
+                                iw_leaf_expr = "COALESCE(NULLIF(sub_family, ''), family)" if "sub_family" in iw_cols else "family"
+                                recent_t2_captures: set[Tuple[str, str, str]] = set()
+                                for r_lg, r_sc, r_sf in conn.execute(
+                                    f"SELECT DISTINCT league, scope, {iw_leaf_expr} FROM incubated_wagers WHERE captured_at >= ?",
+                                    (cutoff_36h_iso,),
+                                ).fetchall():
+                                    if r_lg and r_sc and r_sf:
+                                        r_leaf = str(r_sf).split(":")[-1]
+                                        for al_k in canonical_segment_aliases(str(r_lg).upper(), str(r_sc), r_leaf):
+                                            recent_t2_captures.add((str(r_lg).upper(), str(r_sc), al_k))
+
+                                adm_expr = "COALESCE(NULLIF(admitted_to_incubator_at, ''), demoted_at)" if ("admitted_to_incubator_at" in dm_cols and "demoted_at" in dm_cols) else ("admitted_to_incubator_at" if "admitted_to_incubator_at" in dm_cols else "demoted_at")
+                                sub_t2_sel = "sub_family" if "sub_family" in dm_cols else "''"
+                                checked_starved: set[Tuple[str, str, str]] = set()
+                                for t_sk, t_lg, t_sc, t_fam, t_sub, t_mid, t_adm in conn.execute(
+                                    f"""
+                                    SELECT segment_key, league, scope, family, {sub_t2_sel}, incubated_model_id, {adm_expr}
+                                    FROM demoted_markets
+                                    WHERE incubation_phase = 'incubating_with_new_model'
+                                      AND incubated_model_id IS NOT NULL AND incubated_model_id != ''
+                                    """
+                                ).fetchall():
+                                    if not (t_lg and t_sc and t_adm):
+                                        continue
+                                    try:
+                                        if parse_time(str(t_adm)) > cutoff_36h:
+                                            continue
+                                    except Exception:
+                                        continue
+                                    lg_u = str(t_lg).upper()
+                                    sc_s = str(t_sc)
+                                    leaf_t = str(t_sub or t_fam or "").split(":")[-1]
+                                    if not leaf_t or (lg_u, sc_s, leaf_t) in checked_starved:
+                                        continue
+                                    t_aliases = {
+                                        a for a in canonical_segment_aliases(lg_u, sc_s, leaf_t)
+                                        if not (leaf_t in ("home_total", "away_total") and a.endswith(("|team_total", ":team_total")))
+                                    }
+                                    if not (t_aliases & eval_cand_aliases):
+                                        continue
+                                    checked_starved.add((lg_u, sc_s, leaf_t))
+                                    has_recent_cap = any((lg_u, sc_s, al_k) in recent_t2_captures for al_k in t_aliases)
+                                    if not has_recent_cap:
+                                        st_item = {
+                                            "segment_key": str(t_sk),
+                                            "league": lg_u,
+                                            "scope": sc_s,
+                                            "leaf_market": leaf_t,
+                                            "incubated_model_id": str(t_mid),
+                                            "admitted_at": str(t_adm),
+                                        }
+                                        tier2_starved_segments.append(st_item)
+                                        if len(tier2_starved_segments) <= 5:
+                                            findings.append({
+                                                "pillar": "holes",
+                                                "code": f"tier2_shadow_capture_starvation:{lg_u}:{sc_s}:{leaf_t}",
+                                                "detail": st_item,
+                                                "target_paths": [
+                                                    "src/betting_engine/shadow_market_incubator.py",
+                                                    "src/betting_engine/contracts.py",
+                                                    "src/betting_engine/engine.py",
+                                                ],
+                                                "search_tokens": [
+                                                    "incubate_high_probability_candidates",
+                                                    "core_challenger",
+                                                    "_resolve_tournament_candidates",
+                                                ],
+                                            })
             except Exception as exc:
                 log.debug("Shadow incubator funnel audit warning: %s", exc)
 
         tier4_by_league: Counter[str] = Counter()
-        eng_db = self.data_dir / "engine.sqlite3"
         if eng_db.is_file():
             try:
                 from .segment_scoreboard import compute_segment_scoreboard
@@ -1289,10 +1441,14 @@ class AutonomousRSIEngine:
             "zero_candidate_leagues": zero_candidate_leagues,
             "silent_mid_funnel_chokes": silent_mid_funnel_chokes,
             "tier3_zero_stake_blocks": tier3_zero_stake_blocks,
+            "false_dormant_alias_evictions": false_dormant_alias_evictions,
+            "tier2_starved_segments": tier2_starved_segments,
             "unexpected_hole_count": (
                 sum(1 for x in zero_candidate_leagues if x["classification"] == "unexpected_zero_candidate_drop")
                 + len(silent_mid_funnel_chokes)
                 + len(tier3_zero_stake_blocks)
+                + len(false_dormant_alias_evictions)
+                + len(tier2_starved_segments)
             ),
             "daily_volume": daily_volume,
             "tier_funnel_by_league": tier_funnel_by_league,

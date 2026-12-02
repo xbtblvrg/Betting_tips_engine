@@ -595,7 +595,6 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
         if g_ep > 0.0 and g_ep > d_ep:
             # Re-graduated AFTER this stale demoted_markets row
             continue
-        keys.add(d_key)
         d_games_val = int(m.get('games') or 0)
         d_reason_val = str(m.get('reason') or '')
         if (
@@ -603,8 +602,9 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
             and d_games_val == 0
             and ('Dormant Market Eviction' in d_reason_val or 'Silent Market Discovery' in d_reason_val)
         ):
-            # Synthetic 0-bet dormancy on an alias (e.g. asian_lines) applies only to d_key, never quarantining an actively graduated sibling (e.g. spreads)
+            # Synthetic 0-bet dormancy on an alias (e.g. asian_lines) must not enter demoted_segments when a canonical sibling holds an active graduation diploma
             continue
+        keys.add(d_key)
         if lg and sc and sub_fam:
             keys.add(f"{lg}|{sc}|{sub_fam}")
             keys.add(f"{lg}|{sc}|{sc}:{sub_fam}")

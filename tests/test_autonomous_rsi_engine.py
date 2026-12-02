@@ -1166,6 +1166,76 @@ def test_durable_wip_dossier_persists_failed_work_and_resumes_across_continuatio
     assert b"prob * odds - 1.0" in (root / "src/betting_engine/sample_calc.py").read_bytes()
 
 
+def test_rsi_detects_tier2_capture_starvation_and_container_prefixed_ripe_graduation(tmp_path):
+    root = _write_minimal_test_repo(tmp_path)
+    data_dir = root / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    now_dt = datetime(2026, 12, 2, 14, 0, tzinfo=timezone.utc)
+
+    eng_db = data_dir / "engine.sqlite3"
+    with sqlite3.connect(str(eng_db)) as conn:
+        conn.execute("CREATE TABLE publications (id INTEGER PRIMARY KEY, created_at TEXT, payload TEXT)")
+        pub = {
+            "generated_at": now_dt.isoformat(),
+            "status": {"league_games": {"MLS": 6, "NHL": 5}},
+            "evaluated_candidates": [
+                {"league": "MLS", "market": "half_1:three_way", "probability": 0.44, "reference_odds": 2.45, "expected_roi": 0.078},
+                {"league": "NHL", "market": "regulation:three_way", "probability": 0.48, "reference_odds": 2.20, "expected_roi": 0.056},
+            ],
+        }
+        conn.execute("INSERT INTO publications (created_at, payload) VALUES (?, ?)", (now_dt.isoformat(), json.dumps(pub)))
+        conn.commit()
+
+    inc_db = data_dir / "shadow_incubator.sqlite3"
+    with sqlite3.connect(str(inc_db)) as conn:
+        conn.execute(
+            """
+            CREATE TABLE demoted_markets (
+                id TEXT PRIMARY KEY, segment_key TEXT UNIQUE, league TEXT, scope TEXT,
+                family TEXT, sub_family TEXT, demoted_at TEXT, rolling_roi REAL, rolling_pnl REAL,
+                games INT, reason TEXT, stats TEXT, incubated_model_id TEXT,
+                incubation_phase TEXT, admitted_to_incubator_at TEXT
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE incubated_wagers (
+                id TEXT PRIMARY KEY, fixture_id TEXT, game_id TEXT, league TEXT, scope TEXT,
+                family TEXT, sub_family TEXT, model_id TEXT, status TEXT, pnl REAL,
+                brier_model REAL, brier_market REAL, captured_at TEXT
+            )
+            """
+        )
+        old_adm = (now_dt - timedelta(hours=48)).isoformat()
+        # 1. Starved Tier 2 container-prefixed segment: live candidates exist, admitted 48h ago, 0 wagers captured!
+        conn.execute(
+            "INSERT INTO demoted_markets VALUES (?, ?, ?, ?, ?, ?, ?, 0.0, 0.0, 0, 'test', '{}', ?, 'incubating_with_new_model', ?)",
+            ("d1", "MLS|half_1|bivariate_derivatives:three_way", "MLS", "half_1", "half_1:three_way", "half_1:three_way", old_adm, "mls_h1_3w_cand", old_adm),
+        )
+        # 2. Ripe Tier 2 segment stored with scope-prefixed dm.family ('regulation:three_way') while iw.family is 'three_way'
+        conn.execute(
+            "INSERT INTO demoted_markets VALUES (?, ?, ?, ?, ?, ?, ?, -0.1, -2.0, 10, 'drawdown', '{}', ?, 'incubating_with_new_model', ?)",
+            ("d2", "NHL|regulation|regulation:three_way", "NHL", "regulation", "regulation:three_way", "regulation:three_way", old_adm, "nhl_reg_3w_champ", old_adm),
+        )
+        rec_cap = (now_dt - timedelta(hours=4)).isoformat()
+        for i in range(26):
+            conn.execute(
+                "INSERT INTO incubated_wagers VALUES (?, ?, ?, 'NHL', 'regulation', 'three_way', 'three_way', 'nhl_reg_3w_champ', 'settled', 0.12, 0.19, 0.23, ?)",
+                (f"w_{i}", f"g_{i}", f"g_{i}", rec_cap),
+            )
+        conn.commit()
+
+    rsi = AutonomousRSIEngine(root)
+    sweep = rsi.discover_system_anomalies(now=now_dt, execute_remediations=False)
+    holes = sweep["pillars"]["holes"]
+    codes = {f["code"] for f in sweep["actionable_findings"]}
+
+    assert "tier2_shadow_capture_starvation:MLS:half_1:three_way" in codes
+    assert any(r["segment_key"] == "NHL|regulation|regulation:three_way" for r in holes["ripe_ungraduated_tier2_segments"])
+
+
+
 
 
 
