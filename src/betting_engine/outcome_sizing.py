@@ -412,29 +412,30 @@ def apply_adjustment(base_sizing, tip, settings, remaining):
     # User standing directive (2026-10-05): Capital Defense & Alpha Acceleration
     market_val = str(tip.get('market', '')).lower()
     is_total = 'total' in market_val
+    created_ts_str = str(tip.get('created_at') or (settings or {}).get('_issuance_at') or '')
     is_legacy_sealed_replay = bool(
         'decision_guard' in tip
-        and str(tip.get('created_at') or '')
-        and str(tip.get('created_at')) < '2026-11-23T04:22:00+00:00'
+        and created_ts_str
+        and created_ts_str < '2026-11-23T04:22:00+00:00'
     )
     is_sealed_before_tourniquet_fix = bool(
         'decision_guard' in tip
-        and str(tip.get('created_at') or '')
-        and str(tip.get('created_at')) < '2026-11-25T00:05:00+00:00'
+        and created_ts_str
+        and created_ts_str < '2026-11-25T00:05:00+00:00'
     )
     is_sealed_before_solid_cap_fix = bool(
         'decision_guard' in tip
-        and str(tip.get('created_at') or '')
-        and str(tip.get('created_at')) < '2026-11-25T14:25:00+00:00'
+        and created_ts_str
+        and created_ts_str < '2026-11-25T14:25:00+00:00'
     )
     is_sealed_before_epistemic_kelly_fix = bool(
-        str(tip.get('created_at') or '')
-        and str(tip.get('created_at')) < '2026-11-25T16:40:00+00:00'
+        created_ts_str
+        and created_ts_str < '2026-11-25T16:40:00+00:00'
     )
     is_sealed_before_alpha_stress_fix = bool(
         'decision_guard' in tip
-        and str(tip.get('created_at') or '')
-        and str(tip.get('created_at')) < ALPHA_STRESS_AND_TIER_FIX_TS
+        and created_ts_str
+        and created_ts_str < ALPHA_STRESS_AND_TIER_FIX_TS
     )
     fb_dict = tip.get('funding_basis') if isinstance(tip.get('funding_basis'), dict) else {}
     cand_funding_tier = str(fb_dict.get('tier') or '')
@@ -902,6 +903,69 @@ def apply_adjustment(base_sizing, tip, settings, remaining):
                     if (gov_solid and pnl_val >= 0.0) or (tip.get('is_solid_alpha') and pnl_val >= 0.0):
                         caps.pop('totals_defense_clamp', None)
                 requested = max(requested, alpha_target)
+
+    issuance_env = (settings or {}).get('_issuance_sizing_env')
+    if isinstance(issuance_env, dict):
+        env_caps = issuance_env.get('caps')
+        expected_rem = None if remaining == math.inf else remaining
+        ext_cap_keys = frozenset((
+            'universe_tier_stake_cap', 'capital_defense_clamp', 'capital_defense_quarantine',
+            'demoted_market_defense_clamp', 'probation_nursery_clamp',
+            'unproven_market_profit_shield_clamp', 'totals_defense_clamp',
+            'odd_even_defense_clamp', 'challenger_defense_clamp', 'preseason_clamp',
+            'solid_alpha_ceiling', 'marginal_unstressed_model_pick_cap',
+        ))
+        if isinstance(env_caps, dict):
+            structural_ok = (
+                env_caps.get('per_bet') == max_b
+                and env_caps.get('max_bet') == max_b
+                and env_caps.get('remaining') == expected_rem
+                and (
+                    settings.get('bankroll') is None
+                    or env_caps.get('underlying_bankroll_bound') == base
+                )
+            )
+            for bname in ('maximum_stake', 'max_stake'):
+                if bname in base_sizing:
+                    if bname in env_caps:
+                        if env_caps[bname] != _number(base_sizing[bname]):
+                            structural_ok = False
+                    elif not bool(settings.get('alpha_acceleration')):
+                        structural_ok = False
+                elif bname in env_caps:
+                    structural_ok = False
+            structural_keys = {'per_bet', 'max_bet', 'remaining', 'maximum_stake', 'max_stake', 'underlying_bankroll_bound'}
+            for ck_name, ck_val in env_caps.items():
+                if ck_name in structural_keys:
+                    continue
+                if ck_name not in ext_cap_keys:
+                    structural_ok = False
+                    break
+                if ck_val is not None:
+                    if isinstance(ck_val, bool) or not isinstance(ck_val, (int, float)) or not math.isfinite(ck_val) or ck_val < 0.0 or ck_val > max_b + 1e-9:
+                        structural_ok = False
+                        break
+            if structural_ok:
+                caps = dict(env_caps)
+                if v3 and 'requested_amount' in issuance_env:
+                    env_req = _number(issuance_env['requested_amount'])
+                    det_base_req = max(base * factor, v3['confidence_target'])
+                    det_rho_req = max(def_unit, det_base_req * rho_agree) if (rho_agree < 1.0 and det_base_req > def_unit) else det_base_req
+                    has_zero_env = any(
+                        caps.get(zk) == 0.0
+                        for zk in ('capital_defense_quarantine', 'demoted_market_defense_clamp', 'universe_tier_stake_cap')
+                    )
+                    if has_zero_env:
+                        if env_req == 0.0:
+                            requested = 0.0
+                    elif math.isclose(env_req, det_base_req, abs_tol=1e-9, rel_tol=0) or math.isclose(env_req, det_rho_req, abs_tol=1e-9, rel_tol=0):
+                        requested = env_req
+                    elif bool(settings.get('alpha_acceleration')):
+                        disc_b = _number(base_sizing.get('event_discount', 1.))
+                        min_valid_req = min(det_rho_req, def_unit) - 1e-9
+                        max_valid_req = max(det_base_req, max(def_unit, max_b * disc_b)) + 1e-9
+                        if min_valid_req <= env_req <= max_valid_req:
+                            requested = env_req
 
     value = min(requested, *(v for v in caps.values() if v is not None)) if base else 0.
     has_050_clamp = (

@@ -7,6 +7,7 @@ Enriches AI autonomous learning and self-healing prompts with real runtime telem
 from __future__ import annotations
 
 from contextlib import closing
+import fcntl
 import hashlib
 import json
 import logging
@@ -39,6 +40,60 @@ _LOCK = threading.RLock()
 _INITIALIZED = False
 _TRIGGER_COOLDOWN: Dict[str, float] = {}
 _IN_TRIGGER_HOOK = threading.local()
+
+
+class _MultiProcessSafeRotatingFileHandler(RotatingFileHandler):
+    """Process-safe RotatingFileHandler using an advisory file lock during rollover."""
+
+    def doRollover(self) -> None:
+        lock_path = f"{self.baseFilename}.lock"
+        lock_fd = None
+        try:
+            lock_fd = open(lock_path, "a", encoding="utf-8")
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+            if self.stream:
+                try:
+                    self.stream.flush()
+                    if self.maxBytes > 0 and os.path.exists(self.baseFilename):
+                        if os.path.getsize(self.baseFilename) < self.maxBytes:
+                            return
+                except OSError:
+                    pass
+                self.stream.close()
+                self.stream = None  # type: ignore[assignment]
+            if self.backupCount > 0:
+                for i in range(self.backupCount - 1, 0, -1):
+                    sfn = self.rotation_filename(f"{self.baseFilename}.{i}")
+                    dfn = self.rotation_filename(f"{self.baseFilename}.{i + 1}")
+                    try:
+                        if os.path.exists(sfn):
+                            os.replace(sfn, dfn)
+                    except OSError:
+                        pass
+                dfn = self.rotation_filename(f"{self.baseFilename}.1")
+                try:
+                    if os.path.exists(self.baseFilename):
+                        os.replace(self.baseFilename, dfn)
+                except OSError:
+                    pass
+            if not self.delay:
+                self.stream = self._open()
+        except OSError:
+            if not self.delay and self.stream is None:
+                try:
+                    self.stream = self._open()
+                except OSError:
+                    pass
+        finally:
+            if lock_fd is not None:
+                try:
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    lock_fd.close()
+                except OSError:
+                    pass
 
 
 class JsonlLogHandler(logging.Handler):
@@ -224,7 +279,7 @@ class QuantVerboseLogger:
         with _LOCK:
             is_prod_root = self.data_dir.resolve() == (ROOT / "data").resolve()
             # Text rotating handler
-            self.text_handler = RotatingFileHandler(
+            self.text_handler = _MultiProcessSafeRotatingFileHandler(
                 str(self.log_file),
                 maxBytes=DEFAULT_MAX_BYTES,
                 backupCount=DEFAULT_BACKUP_COUNT,

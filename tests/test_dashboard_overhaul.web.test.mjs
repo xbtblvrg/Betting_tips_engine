@@ -8,9 +8,9 @@ const script = readFileSync('src/betting_engine/web/app.js', 'utf8');
 const superbrainHtml = readFileSync('src/betting_engine/web/superbrain.html', 'utf8');
 
 function makeTip(overrides = {}) {
-  const now = Date.now();
-  const start = new Date(now + 3600000).toISOString();
-  const quote_at = new Date(now).toISOString();
+  const now = overrides._now ?? Date.now();
+  const start = overrides.start ?? new Date(now + 3600000).toISOString();
+  const quote_at = overrides.quote_at ?? new Date(now).toISOString();
   return {
     id: 'tip-kelly-1',
     rank: 1,
@@ -127,8 +127,11 @@ async function bootDashboard(payloadOverrides = {}) {
 }
 
 test('executionReview accepts $0.50 floor and $8.00 ceiling under continuous Kelly sizing and rejects out-of-range caps', async () => {
+  const fixedStart = new Date(Date.now() + 3600000).toISOString();
   const floorTip = makeTip({
     id: 'tip-floor-050',
+    start: fixedStart,
+    valid_until: fixedStart,
     stake: 0.5,
     funding_basis: {
       version: 'funding-policy-v3',
@@ -141,9 +144,11 @@ test('executionReview accepts $0.50 floor and $8.00 ceiling under continuous Kel
       maximum_stake: 0.5,
     },
   });
-  const highTip = makeTip({ id: 'tip-ceil-800', stake: 7.85 });
+  const highTip = makeTip({ id: 'tip-ceil-800', start: fixedStart, valid_until: fixedStart, stake: 7.85 });
   const invalidLowCapTip = makeTip({
     id: 'tip-bad-cap',
+    start: fixedStart,
+    valid_until: fixedStart,
     stake: 0.4,
     funding_basis: {
       version: 'funding-policy-v3',
@@ -160,11 +165,15 @@ test('executionReview accepts $0.50 floor and $8.00 ceiling under continuous Kel
   const { w, d } = await bootDashboard({ recommendations: [floorTip, highTip, invalidLowCapTip] });
   const cards = [...d.querySelectorAll('#tips-grid .tip-card')];
   assert.equal(cards.length, 2, '$0.50 and $7.85/$8.00 picks must render while $0.40 invalid cap is rejected');
-  assert.match(cards[0].textContent, /Bet \$0\.50/);
-  assert.match(cards[1].textContent, /Bet \$7\.85/);
+  const floorCard = d.querySelector('#tips-grid .tip-card[data-tip-id="tip-floor-050"]');
+  const highCard = d.querySelector('#tips-grid .tip-card[data-tip-id="tip-ceil-800"]');
+  assert.ok(floorCard, '$0.50 floor card must render');
+  assert.ok(highCard, '$7.85 high Kelly card must render');
+  assert.match(floorCard.textContent, /Bet \$0\.50/);
+  assert.match(highCard.textContent, /Bet \$7\.85/);
 
   // Desktop "Bet on Stake ↗" link must remain a clean direct link without Hungarian hijack
-  const stakeLink = cards[0].querySelector('.stake-bet-button');
+  const stakeLink = floorCard.querySelector('.stake-bet-button');
   assert.match(stakeLink.textContent, /Bet on Stake/);
   stakeLink.click();
   assert.doesNotMatch(stakeLink.textContent, /Megnyitás/);

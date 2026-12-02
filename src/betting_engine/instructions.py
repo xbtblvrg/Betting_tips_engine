@@ -202,7 +202,11 @@ def _original_budget(original, issued_at):
             rem_cap=max(rem_cap,sizing['outcome_adjustment']['caps']['remaining'])
         if settings.get('alpha_acceleration') and guard.get('sizing_settings',{}).get('max_bet'):
             settings['max_bet']=max(settings['max_bet'],guard['sizing_settings']['max_bet'])
-        reproduced=size_recommendation(original,settings,rem_cap,sizing['related_contracts'])
+        replay_settings = dict(settings)
+        if outcome != 'legacy' and isinstance(sizing.get('outcome_adjustment'), dict):
+            replay_settings['_issuance_sizing_env'] = sizing['outcome_adjustment']
+            replay_settings['_issuance_at'] = issued_at.isoformat()
+        reproduced=size_recommendation(original,replay_settings,rem_cap,sizing['related_contracts'])
     else:
         reproduced = stake_assessment(original['stress_probability'], original['push_probability'],
             original['reference_odds'], settings, sizing['maximum_stake'], sizing['related_contracts'])
@@ -229,9 +233,7 @@ def instruction_review(record, current, now, minimum_roi, related_contracts=None
             return _denied('started', 'The match has started. This pregame instruction is historical.')
         if original.get('tracking_source') != 'auto_assumed_placed':
             return _denied('already_recorded', 'This manually recorded bet is not a new betting instruction.')
-        if original.get('league') == 'CHALLENGER':
-            return _denied('challenger_tour_quarantined', 'Challenger tennis is 100% quarantined to research. Capital is reserved for ATP, WTA, and major sports.')
-        if original.get('league') in ('ATP', 'WTA'):
+        if original.get('league') in ('ATP', 'WTA', 'CHALLENGER'):
             if '/' in str(original.get('home', '')) or '/' in str(original.get('away', '')):
                 return _denied('doubles_unsupported', 'Doubles tennis matches are not supported by the single-player Markov model.')
         review = current_execution_review(current, now, minimum_roi, sizing_settings, max_quote_age=max_quote_age)
