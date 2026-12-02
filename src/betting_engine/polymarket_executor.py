@@ -463,6 +463,16 @@ class PolymarketAutonomousExecutor:
                     if has_grad_match and latest_grad_ts > 0.0 and latest_grad_ts > dem_ts:
                         # Re-graduated AFTER this stale demoted_markets row; do NOT block!
                         continue
+                    d_games_cnt = int((d_info or {}).get("games") or 0)
+                    d_reason_str = str((d_info or {}).get("reason") or "")
+                    if (
+                        has_grad_match
+                        and d_k not in graduated
+                        and d_games_cnt == 0
+                        and ("Dormant Market Eviction" in d_reason_str or "Silent Market Discovery" in d_reason_str)
+                    ):
+                        # Synthetic 0-bet dormancy on an alias (e.g. asian_lines) must not block an actively graduated sibling (e.g. spreads)
+                        continue
                     if not has_grad_match and has_active_tier34_universe and not is_in_active_demoted:
                         # Active Tier 3/4 Universe segment not in _get_demoted_segments(); stale historical demoted_markets row must not block!
                         continue

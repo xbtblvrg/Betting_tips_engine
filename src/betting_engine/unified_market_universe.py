@@ -863,10 +863,17 @@ class UnifiedMarketUniverse:
                 canon_perf_k = self.get_canonical_key(prof.league, prof.scope, prof.sub_family or prof.family)
                 clean_leaf = (prof.sub_family or prof.family or '').split(':')[-1]
                 scoped_perf_k = f"{prof.league}|{prof.scope}|{prof.scope}:{clean_leaf}" if prof.scope != 'full_game' else canon_perf_k
-                sb_alpha_entry = sb_alpha_map.get(k_perf) or sb_alpha_map.get(canon_perf_k) or sb_alpha_map.get(scoped_perf_k)
+                from .contracts import canonical_segment_aliases
+                perf_lookup_keys = [k_perf, canon_perf_k, scoped_perf_k]
+                for al_k in sorted(canonical_segment_aliases(prof.league, prof.scope, clean_leaf)):
+                    if clean_leaf in ('home_total', 'away_total') and al_k.endswith(('|team_total', ':team_total')):
+                        continue
+                    if al_k not in perf_lookup_keys:
+                        perf_lookup_keys.append(al_k)
 
-                stat = perf_map.get(k_perf) or perf_map.get(canon_perf_k) or perf_map.get(scoped_perf_k)
-                at_stat = all_time_perf_map.get(k_perf) or all_time_perf_map.get(canon_perf_k) or all_time_perf_map.get(scoped_perf_k)
+                sb_alpha_entry = next((sb_alpha_map[lk] for lk in perf_lookup_keys if lk in sb_alpha_map), None)
+                stat = next((perf_map[lk] for lk in perf_lookup_keys if lk in perf_map), None)
+                at_stat = next((all_time_perf_map[lk] for lk in perf_lookup_keys if lk in all_time_perf_map), None)
 
                 # Constitutional Positive Brier Skill & Distinct-Game Power Invariants (Commandments 6 & 7):
                 # 1. Any historical graduation with negative Brier skill (delta_brier < 0.0) violates Crucible
@@ -1076,7 +1083,12 @@ class UnifiedMarketUniverse:
 
                         base_fam_chk = (prof.sub_family or prof.family or '').split(':')[-1]
                         base_k_chk = self.get_canonical_key(prof.league, prof.scope, base_fam_chk)
-                        latest_open_ts = max(open_decisions_ts_map.get(k_perf, ''), open_decisions_ts_map.get(base_k_chk, ''))
+                        open_alias_keys = [k_perf, base_k_chk]
+                        for al_k in canonical_segment_aliases(prof.league, prof.scope, base_fam_chk):
+                            if base_fam_chk in ('home_total', 'away_total') and al_k.endswith(('|team_total', ':team_total')):
+                                continue
+                            open_alias_keys.append(al_k)
+                        latest_open_ts = max((open_decisions_ts_map.get(ok, '') for ok in open_alias_keys), default='')
                         has_open_post_grad = bool(latest_open_ts and latest_open_ts >= grad_ts)
 
                         MIN_FIXTURE_OPPORTUNITIES = 5

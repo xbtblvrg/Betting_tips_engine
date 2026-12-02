@@ -336,13 +336,22 @@ def load_graduated_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
                 try:
                     d_cols = {c[1] for c in conn.execute("PRAGMA table_info(demoted_markets)").fetchall()}
                     dem_at_expr = "demoted_at" if "demoted_at" in d_cols else "''"
+                    d_games_expr = "games" if "games" in d_cols else "0"
+                    d_reason_expr = "reason" if "reason" in d_cols else "''"
                     d_rows = conn.execute(
-                        f"SELECT segment_key, league, scope, family, sub_family, {dem_at_expr} FROM demoted_markets"
+                        f"SELECT segment_key, league, scope, family, sub_family, {dem_at_expr}, {d_games_expr}, {d_reason_expr} FROM demoted_markets"
                     ).fetchall()
-                    for d_sk, d_lg, d_sc, d_fam, d_sf, d_at in d_rows:
+                    for d_sk, d_lg, d_sc, d_fam, d_sf, d_at, d_games, d_reason in d_rows:
                         d_ep = _iso_epoch_or_zero(d_at) or 1.0
                         if d_sk:
                             demoted_ts_map[d_sk] = max(demoted_ts_map.get(d_sk, 0.0), d_ep)
+                        is_synthetic_zero_bet = (
+                            int(d_games or 0) == 0
+                            and ("Dormant Market Eviction" in str(d_reason or "") or "Silent Market Discovery" in str(d_reason or ""))
+                        )
+                        if is_synthetic_zero_bet:
+                            # Synthetic 0-bet dormancy applies only to its exact segment_key, never cross-purging active sibling aliases
+                            continue
                         c_sf = (d_sf or d_fam or '').split(':')[-1]
                         if d_lg and d_sc and c_sf:
                             tr = (d_lg, d_sc, c_sf)
@@ -587,6 +596,15 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
             # Re-graduated AFTER this stale demoted_markets row
             continue
         keys.add(d_key)
+        d_games_val = int(m.get('games') or 0)
+        d_reason_val = str(m.get('reason') or '')
+        if (
+            g_ep > 0.0
+            and d_games_val == 0
+            and ('Dormant Market Eviction' in d_reason_val or 'Silent Market Discovery' in d_reason_val)
+        ):
+            # Synthetic 0-bet dormancy on an alias (e.g. asian_lines) applies only to d_key, never quarantining an actively graduated sibling (e.g. spreads)
+            continue
         if lg and sc and sub_fam:
             keys.add(f"{lg}|{sc}|{sub_fam}")
             keys.add(f"{lg}|{sc}|{sc}:{sub_fam}")
@@ -1514,12 +1532,18 @@ class ShadowMarketIncubator:
             funded = funded_ids or set()
             demoted_set = set()
             try:
-                d_rows = cur.execute("SELECT segment_key FROM demoted_markets").fetchall()
-                demoted_set = {r[0] for r in d_rows}
+                demoted_set.update(get_demoted_segments(self.data_dir))
             except Exception:
                 pass
+            try:
+                d_rows = cur.execute("SELECT segment_key FROM demoted_markets").fetchall()
+                demoted_set.update(r[0] for r in d_rows if r and r[0])
+            except Exception:
+                pass
+            from .contracts import canonical_segment_aliases
 
-            eligible = []
+            core_eligible = []
+            hp_eligible = []
             for c in candidates:
                 if not isinstance(c, dict):
                     continue
@@ -1540,18 +1564,23 @@ class ShadowMarketIncubator:
                 c_sub = c.get('sub_family') or c_fam
                 c_seg = f"{c_lg}|{c_scope}|{c_fam}"
                 c_sub_seg = f"{c_lg}|{c_scope}|{c_fam}:{c_sub}"
+                c_leaf = str(c_sub or c_fam or '').split(':')[-1]
+                c_aliases = canonical_segment_aliases(str(c_lg or ''), str(c_scope or 'full_game'), c_leaf)
+                if c_leaf in ('home_total', 'away_total'):
+                    c_aliases = {a for a in c_aliases if not a.endswith(('|team_total', ':team_total'))}
 
                 is_demoted = (
                     c_seg in demoted_set
                     or c_sub_seg in demoted_set
                     or f"{c_lg}|{c_scope}|{c_mkt}" in demoted_set
+                    or bool(c_aliases & demoted_set)
                 )
 
                 # If segment is in demoted_markets, incubate under core_challenger cohort for Crucible re-graduation
                 # even if live stake was clamped to 0.50 under Capital Defense
                 if is_demoted:
                     c['cohort'] = 'core_challenger'
-                    eligible.append(c)
+                    core_eligible.append(c)
                     continue
 
                 if c.get('id') in funded or c.get('stake', 0.0) > 0:
@@ -1560,11 +1589,14 @@ class ShadowMarketIncubator:
                 # Standard high probability cohort: P >= 0.55 and marginal EV [-3.5%, +3.5%] (continuous valuation, no odds ceiling)
                 if p >= 0.55 and -0.035 <= ev < 0.035:
                     c['cohort'] = 'high_probability'
-                    eligible.append(c)
+                    hp_eligible.append(c)
 
-            # High capacity per cycle to guarantee zero bottleneck
-            if max_batch_size and len(eligible) > max_batch_size:
-                eligible = eligible[:max_batch_size]
+            # Prioritize Tier 2 core_challenger candidates first so max_batch_size never starves Crucible re-graduation!
+            if max_batch_size and len(core_eligible) + len(hp_eligible) > max_batch_size:
+                rem_slots = max(0, max_batch_size - len(core_eligible))
+                eligible = core_eligible + hp_eligible[:rem_slots]
+            else:
+                eligible = core_eligible + hp_eligible
 
             for c in eligible:
                 g_id = c.get('game_id')
