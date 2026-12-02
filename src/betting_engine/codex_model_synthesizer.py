@@ -975,10 +975,13 @@ class CodexModelSynthesizer:
                                 if self.db_path.resolve() == (DATA / "shadow_incubator.sqlite3").resolve():
                                     has_local_wagers = True
                                 else:
-                                    with sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=2.0) as _c_wchk:
+                                    _c_wchk = sqlite3.connect(f"file:{self.db_path.resolve()}?mode=ro", uri=True, timeout=2.0)
+                                    try:
                                         has_local_wagers = bool(
                                             _c_wchk.execute("SELECT 1 FROM incubated_wagers LIMIT 1").fetchone()
                                         )
+                                    finally:
+                                        _c_wchk.close()
                             except Exception:
                                 has_local_wagers = False
                         wagers_chk = self.trainer._fetch_settled_wagers(league, scope, family) if has_local_wagers else []

@@ -304,10 +304,33 @@ class DynamicArchetypeRegistry:
     ) -> List[Any]:
         """Queries the active distilled archetype catalog for high-performing generic archetypes."""
         try:
+            from pathlib import Path as _Path
             from .ai_archetype_developer import AIArchetypeDeveloperAgent
-            agent = AIArchetypeDeveloperAgent(db_path=self.db_path)
+            db_path = self.db_path
+            if not db_path:
+                log.debug("No db_path configured; skipping distilled archetype lookup for %s|%s|%s", league, scope, family)
+                return []
+            db_path_str = str(db_path)
+            if db_path_str != ":memory:" and not db_path_str.startswith("file:"):
+                p = _Path(db_path_str).expanduser()
+                if not p.is_absolute():
+                    cwd_candidate = (_Path.cwd() / p).resolve()
+                    if cwd_candidate.exists():
+                        p = cwd_candidate
+                    else:
+                        p = (_Path(__file__).resolve().parents[2] / p).resolve()
+                if p.is_dir():
+                    log.debug("Distilled archetype db_path %s is a directory; skipping", p)
+                    return []
+                try:
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                except OSError as e_mk:
+                    log.debug("Cannot create parent dir for distilled archetype db %s: %s", p, e_mk)
+                    return []
+                db_path = str(p)
+            agent = AIArchetypeDeveloperAgent(db_path=db_path)
             return agent.get_distilled_archetypes_for_market(league, scope, family, limit=limit)
         except Exception as e:
-            log.debug("Error retrieving distilled archetypes from registry: %s", e)
+            log.debug("Error retrieving distilled archetypes from registry (db_path=%r): %s", self.db_path, e)
             return []
 

@@ -196,7 +196,23 @@ class Store:
     def db(self):
         lock = _get_write_lock_for_path(self.path)
         with lock:
-            c = sqlite3.connect(self.path, timeout=60.0)
+            path_str = str(self.path)
+            if ':memory:' in path_str:
+                target = path_str
+            else:
+                target_path = Path(path_str).expanduser().resolve()
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                target = str(target_path)
+            c = None
+            for _attempt in range(4):
+                try:
+                    c = sqlite3.connect(target, timeout=60.0)
+                    break
+                except sqlite3.OperationalError as _exc:
+                    if 'unable to open' not in str(_exc).lower() or _attempt == 3:
+                        raise
+                    import time as _time
+                    _time.sleep(0.05 * (2 ** _attempt))
             c.row_factory = sqlite3.Row
             c.execute('PRAGMA busy_timeout=60000')
             c.execute('PRAGMA synchronous=NORMAL')
@@ -219,10 +235,28 @@ class Store:
             with self.db() as c:
                 yield c
                 return
-        c = sqlite3.connect(f"file:{Path(self.path).resolve()}?mode=ro", uri=True, timeout=60.0)
-        c.row_factory = sqlite3.Row
-        c.execute('PRAGMA busy_timeout=60000')
-        c.execute('PRAGMA cache_size=-32000')
+        from urllib.parse import quote as _uri_quote
+        c = None
+        try:
+            c = sqlite3.connect(f"file:{_uri_quote(str(Path(path_str).resolve()))}?mode=ro", uri=True, timeout=60.0)
+            c.row_factory = sqlite3.Row
+            c.execute('PRAGMA busy_timeout=60000')
+            c.execute('PRAGMA cache_size=-32000')
+            # Force the real file/WAL open now so failures surface before yield.
+            c.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
+        except sqlite3.OperationalError:
+            if c is not None:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+            c = None
+        if c is None:
+            # Read-only open is impossible (missing WAL/SHM sidecars, race, etc.):
+            # fall back to the locked read-write connection, as for a missing file.
+            with self.db() as rw:
+                yield rw
+            return
         try:
             yield c
         finally:
