@@ -1,0 +1,1715 @@
+"""Autonomous Daily Zero-Anchoring Permissionless Recursive Self-Improvement (RSI) Engine.
+
+Executes once per Europe/Budapest calendar day (plus manual --force / --audit-only triggers):
+1. Phase 1: 4-Pillar Unanchored Empirical System Sweep (Errors, Holes, Congestions, Stalls)
+   with immediate deterministic safe remediations (passive WAL checkpointing, Tier 2 graduation
+   evaluation, spinning development task parking).
+2. Phase 2: Zero-Anchoring First-Principles AI Diagnosis & Patch Synthesis (strictly verified
+   free of suggestive recipe enumerations, statistical buzzword menus, or static overrides).
+3. Phase 3: Permissionless Fail-Closed Validation, 3-Way Mirror Promotion (root, accepted,
+   workspace), Native Binding Verification, and Live Health Activation with 100% atomic rollback.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+from collections import Counter
+from contextlib import closing, contextmanager
+from datetime import datetime, timedelta, timezone
+import fcntl
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+from typing import Any, Callable, Dict, List, Optional, Tuple
+from urllib.request import urlopen
+import uuid
+from zoneinfo import ZoneInfo
+
+from . import ai_delegation as _ai_delegation_mod
+from .ai_delegation import decode, file_lock, invoke, read as read_json_safe
+from .codex_model_synthesizer import is_provider_circuit_open
+from .domain import parse_time, utcnow
+from .io_utils import atomic_bytes, atomic_json
+from .native_test_protocol import COPY_SOURCE, PINNED, PROTECTED_ADDITIONS, _bindings
+from .providers import DATA
+
+log = logging.getLogger(__name__)
+
+BUDAPEST_TZ = ZoneInfo("Europe/Budapest")
+DEFAULT_HOUR_BP = 4
+DEFAULT_MINUTE_BP = 15
+WAL_CHECKPOINT_THRESHOLD_BYTES = 32 * 1024 * 1024  # 32 MiB
+MAX_LOG_TAIL_BYTES = 256 * 1024
+MAX_SYNTHESIS_ATTEMPTS_PER_RUN = 3
+PROVIDER_WATERFALL: Tuple[str, ...] = ("agy", "codex", "claude")
+
+MANDATORY_REGRESSION_TESTS: Tuple[str, ...] = (
+    "tests/test_native_test_protocol.py",
+    "tests/test_governance.py",
+    "tests/test_portfolio_invariants.py",
+)
+
+EXPANSION_INCUBATING_LEAGUES = frozenset({"LALIGA", "BUNDESLIGA", "SERIEA", "CHALLENGER"})
+
+OFF_LIMITS_PATHS = (
+    frozenset(PINNED.keys())
+    | {COPY_SOURCE}
+    | frozenset(PROTECTED_ADDITIONS)
+    | {"src/betting_engine/development.py"}
+)
+
+_ORIGINAL_INVOKE = _ai_delegation_mod.invoke
+
+# Programmatic Zero-Anchoring Guard (User Directive 2026-11-04 & Commandment 10):
+# Rejects any prompt that anchors the model with statistical distribution names,
+# named formula candidates, parenthetical buzzword menus, or exemplar cues.
+_FORBIDDEN_ANCHOR_RULES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("distribution_anchor:negative_binomial", re.compile(r"\bnegative[\s\-]+binomial\b", re.I)),
+    ("distribution_anchor:copula", re.compile(r"\bcopulas?\b", re.I)),
+    ("method_anchor:bayesian_shrinkage", re.compile(r"\bbayesian[\s\-]+shrinkage\b", re.I)),
+    ("method_anchor:renewal_hazards", re.compile(r"\brenewal[\s\-]+hazards?\b", re.I)),
+    ("model_anchor:dixon_coles", re.compile(r"\bdixon[\s\-]+coles\b", re.I)),
+    ("distribution_anchor:skellam", re.compile(r"\bskellam\b", re.I)),
+    ("distribution_anchor:weibull", re.compile(r"\bweibull\b", re.I)),
+    ("distribution_anchor:poisson_gamma", re.compile(r"\bpoisson[\s\-]+gamma\b", re.I)),
+    ("method_anchor:kalman_filter", re.compile(r"\bkalman[\s\-]+(?:filter|rating)\b", re.I)),
+    ("method_anchor:ornstein_uhlenbeck", re.compile(r"\bornstein[\s\-]+uhlenbeck\b", re.I)),
+    ("model_anchor:bradley_terry", re.compile(r"\bbradley[\s\-]+terry\b", re.I)),
+    ("model_anchor:plackett_luce", re.compile(r"\bplackett[\s\-]+luce\b", re.I)),
+    ("exemplar_cue:pl_dot", re.compile(r"(?:^|[\s(\[{,;:])pl\.", re.I)),
+    ("exemplar_cue:e_g", re.compile(r"(?:^|[\s(\[{,;:])e\.g\.", re.I)),
+    ("exemplar_cue:i_e", re.compile(r"(?:^|[\s(\[{,;:])i\.e\.", re.I)),
+    ("exemplar_cue:such_as", re.compile(r"\bsuch\s+as\b", re.I)),
+    ("exemplar_cue:for_example", re.compile(r"\bfor\s+(?:example|instance)\b", re.I)),
+    ("recipe_menu_override", re.compile(r"\b(?:choose|select|pick)\s+one\s+of\s+the\s+following\b", re.I)),
+)
+
+_TRANSIENT_JOB_MARKERS: Tuple[str, ...] = (
+    "capacity_busy",
+    "cadence_wait",
+    "cooldown",
+    "rate limit",
+    "quota",
+    "429",
+    "circuit_open",
+    "lock busy",
+    "timed out",
+    "timeout",
+)
+
+
+def verify_zero_prompt_anchoring(prompt: str) -> Tuple[bool, List[str]]:
+    """Programmatically verifies that an AI prompt contains zero anchored recipes or exemplars."""
+    if not isinstance(prompt, str) or not prompt.strip():
+        return False, ["empty_or_non_string_prompt"]
+    violations: List[str] = []
+    for code, pattern in _FORBIDDEN_ANCHOR_RULES:
+        match = pattern.search(prompt)
+        if match:
+            violations.append(f"{code}:{match.group(0).strip()}")
+    return len(violations) == 0, violations
+
+
+def build_first_principles_rsi_prompt(
+    finding: Dict[str, Any],
+    source_windows: List[Dict[str, Any]],
+    invariants: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Constructs a pure empirical telemetry + source-window prompt with zero solution anchoring."""
+    default_invariants = {
+        "stake_bounds_usd": [0.50, 8.00],
+        "daily_risk_limit": None,
+        "minimum_daily_funded_picks_budapest": 100,
+        "minimum_weekly_portfolio_roi_pct": 10.0,
+        "immutable_tables_and_dbs": [
+            "bets",
+            "system_decisions",
+            "bet_outcomes",
+            "data/shadow_evidence.sqlite3",
+        ],
+        "off_limits_paths": sorted(OFF_LIMITS_PATHS),
+        "existing_tests_immutable": True,
+        "allowed_new_test_glob": "tests/test_rsi_auto_*.py",
+    }
+    merged_invariants = {**default_invariants, **(invariants or {})}
+    payload = {
+        "empirical_finding": finding,
+        "source_windows": source_windows,
+        "hard_system_invariants": merged_invariants,
+    }
+    prompt = (
+        "ROLE: Autonomous First-Principles Systems & Quantitative Repair Synthesizer.\n"
+        "TASK: Diagnose the root cause from the observed telemetry and exact source windows below, "
+        "and deduce a minimal deterministic code patch from first principles.\n"
+        "CONSTRAINTS:\n"
+        "1. Respect every constraint in hard_system_invariants.\n"
+        "2. Never modify off_limits_paths, SQLite databases, or any existing file under tests/.\n"
+        "3. New regression tests, if included, must use a new file path matching tests/test_rsi_auto_<name>.py "
+        "with target_code set to an empty string.\n"
+        "4. Every edit to an existing file must specify exact contiguous target_code present in source_windows "
+        "and its complete drop-in replacement_code.\n"
+        "OUTPUT SCHEMA: Return ONLY a single valid JSON object with exact keys:\n"
+        '{"root_cause": "<concise factual root cause>", '
+        '"edits": [{"path": "<repo-relative path>", "target_code": "<exact target>", "replacement_code": "<replacement>"}], '
+        '"target_tests": ["<repo-relative pytest file path>"]}\n'
+        "TELEMETRY_AND_SOURCE_PAYLOAD:\n"
+        + json.dumps(payload, indent=2, sort_keys=True)
+    )
+    ok, violations = verify_zero_prompt_anchoring(prompt)
+    if not ok:
+        raise ValueError(f"Constructed RSI prompt violated zero-anchoring policy: {violations}")
+    return prompt
+
+
+def _tail_text(path: Path, max_bytes: int = MAX_LOG_TAIL_BYTES) -> str:
+    try:
+        size = path.stat().st_size
+        if size <= 0:
+            return ""
+        with path.open("rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+            raw = fh.read(max_bytes)
+        return raw.decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _read_tail_jsonl(path: Path, limit: int = 20) -> List[Dict[str, Any]]:
+    if limit <= 0 or not path.is_file():
+        return []
+    text = _tail_text(path, max_bytes=max(MAX_LOG_TAIL_BYTES, limit * 8192))
+    rows: List[Dict[str, Any]] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or not s.startswith("{"):
+            continue
+        try:
+            obj = json.loads(s)
+            if isinstance(obj, dict):
+                rows.append(obj)
+        except ValueError:
+            continue
+    return rows[-limit:]
+
+
+def get_rsi_status_readonly(root_or_data: Optional[Path] = None, journal_limit: int = 20) -> Dict[str, Any]:
+    """Strictly read-only status & journal reader (R38 compliant: zero file/DB/lock writes)."""
+    base = Path(root_or_data).resolve() if root_or_data is not None else DATA.parent.resolve()
+    data_dir = base if base.name == "data" else base / "data"
+    rsi_dir = data_dir / "rsi"
+    status_path = rsi_dir / "daily_rsi_status.json"
+    journal_path = rsi_dir / "daily_rsi_journal.jsonl"
+    lock_path = rsi_dir / "daily_rsi.lock"
+
+    status_doc: Dict[str, Any] = {}
+    if status_path.is_file():
+        try:
+            loaded = json.loads(status_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                status_doc = loaded
+        except (OSError, ValueError):
+            status_doc = {"state": "corrupt_status_file"}
+
+    locked = False
+    if lock_path.is_file():
+        try:
+            with lock_path.open("r") as fh:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    locked = True
+                else:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+        except OSError:
+            locked = False
+
+    now_utc = utcnow()
+    now_bp = now_utc.astimezone(BUDAPEST_TZ)
+    today_bp = now_bp.strftime("%Y-%m-%d")
+    completed_today = status_doc.get("last_completed_budapest_date") == today_bp
+    target_h = int(status_doc.get("target_hour_bp", DEFAULT_HOUR_BP))
+    target_m = int(status_doc.get("target_minute_bp", DEFAULT_MINUTE_BP))
+    due_today = (not completed_today) and ((now_bp.hour, now_bp.minute) >= (target_h, target_m))
+
+    journal_entries = _read_tail_jsonl(journal_path, limit=journal_limit)
+
+    return {
+        "state": "running" if locked else (status_doc.get("state") or ("completed_today" if completed_today else "idle")),
+        "running": locked,
+        "budapest_today": today_bp,
+        "budapest_now": now_bp.isoformat(),
+        "completed_today": completed_today,
+        "due_today": due_today,
+        "target_schedule_budapest": f"{target_h:02d}:{target_m:02d}",
+        "last_completed_budapest_date": status_doc.get("last_completed_budapest_date"),
+        "last_run_at": status_doc.get("last_run_at"),
+        "last_cycle_id": status_doc.get("last_cycle_id"),
+        "status": status_doc,
+        "recent_journal": journal_entries,
+    }
+
+
+def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
+    if not text or not isinstance(text, str):
+        return None
+    cleaned = text.strip()
+    fence_matches = re.findall(r"```(?:json)?\s*\n(.*?)\n```", cleaned, flags=re.DOTALL | re.IGNORECASE)
+    candidates = [*fence_matches, cleaned]
+    for cand in candidates:
+        s = cand.strip()
+        if not s:
+            continue
+        try:
+            parsed = json.loads(s)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            start = s.find("{")
+            end = s.rfind("}")
+            if 0 <= start < end:
+                try:
+                    parsed = json.loads(s[start : end + 1])
+                    if isinstance(parsed, dict):
+                        return parsed
+                except ValueError:
+                    continue
+    return None
+
+
+class AutonomousRSIEngine:
+    """Autonomous Daily Zero-Anchoring Permissionless RSI Engine."""
+
+    def __init__(
+        self,
+        root: Optional[Path] = None,
+        *,
+        target_hour_bp: int = DEFAULT_HOUR_BP,
+        target_minute_bp: int = DEFAULT_MINUTE_BP,
+        ai_runner: Optional[Callable[..., Dict[str, Any]]] = None,
+    ) -> None:
+        resolved = Path(root).resolve() if root is not None else DATA.parent.resolve()
+        if resolved.name == "data" and (resolved.parent / "src").exists():
+            resolved = resolved.parent
+        self.root = resolved
+        self.data_dir = self.root / "data"
+        self.rsi_dir = self.data_dir / "rsi"
+        self.status_path = self.rsi_dir / "daily_rsi_status.json"
+        self.journal_path = self.rsi_dir / "daily_rsi_journal.jsonl"
+        self.lock_path = self.rsi_dir / "daily_rsi.lock"
+        self.backups_dir = self.rsi_dir / "backups"
+        self.target_hour_bp = int(target_hour_bp)
+        self.target_minute_bp = int(target_minute_bp)
+        self.ai_runner = ai_runner
+
+    def _read_status(self) -> Dict[str, Any]:
+        if not self.status_path.is_file():
+            return {}
+        try:
+            obj = json.loads(self.status_path.read_text(encoding="utf-8"))
+            return obj if isinstance(obj, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def is_locked(self) -> bool:
+        if not self.lock_path.is_file():
+            return False
+        try:
+            with self.lock_path.open("r") as fh:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+                else:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    return False
+        except OSError:
+            return False
+
+    @contextmanager
+    def _acquire_daily_lock(self):
+        self.rsi_dir.mkdir(parents=True, exist_ok=True)
+        with self.lock_path.open("a+") as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+
+    def is_due_today(self, now: Optional[datetime] = None, *, force: bool = False) -> bool:
+        """Checks whether today's Europe/Budapest daily RSI sweep is due."""
+        if force:
+            return True
+        now_dt = now or utcnow()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        now_bp = now_dt.astimezone(BUDAPEST_TZ)
+        today_bp_str = now_bp.strftime("%Y-%m-%d")
+        status = self._read_status()
+        if status.get("last_completed_budapest_date") == today_bp_str:
+            return False
+        return (now_bp.hour, now_bp.minute) >= (self.target_hour_bp, self.target_minute_bp)
+
+    def _append_journal(self, record: Dict[str, Any]) -> None:
+        self.rsi_dir.mkdir(parents=True, exist_ok=True)
+        line = json.dumps(record, sort_keys=True) + "\n"
+        fd = os.open(str(self.journal_path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8"))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _load_latest_publication_offline(self, allow_http_fallback: bool = False) -> Dict[str, Any]:
+        eng_db = self.data_dir / "engine.sqlite3"
+        if eng_db.is_file():
+            try:
+                from .storage import decode_publication
+                with closing(sqlite3.connect(f"file:{eng_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
+                    row = conn.execute("SELECT id, payload FROM publications ORDER BY id DESC LIMIT 1").fetchone()
+                    if row and row[1] is not None:
+                        decoded = decode_publication(row[1])
+                        if isinstance(decoded, dict):
+                            return {**decoded, "version": row[0]}
+            except Exception as exc:
+                log.debug("Offline publication read warning: %s", exc)
+        if allow_http_fallback and "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                with urlopen("http://127.0.0.1:8765/api/dashboard", timeout=3) as resp:
+                    data = json.load(resp)
+                    if isinstance(data, dict):
+                        return data
+            except Exception:
+                pass
+        return {}
+
+    def _scan_pillar1_errors(
+        self,
+        pub: Dict[str, Any],
+        now_dt: datetime,
+        allow_http_fallback: bool = False,
+    ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        cutoff_24h = now_dt - timedelta(hours=24)
+        logs_dir = self.data_dir / "logs"
+        log_tracebacks: List[Dict[str, Any]] = []
+        seen_tb_sigs = Counter()
+
+        if logs_dir.is_dir():
+            for log_file in sorted(logs_dir.glob("*.log")):
+                try:
+                    mtime = datetime.fromtimestamp(log_file.stat().st_mtime, tz=timezone.utc)
+                except OSError:
+                    continue
+                if mtime < cutoff_24h:
+                    continue
+                tail = _tail_text(log_file)
+                if "Traceback (most recent call last):" not in tail:
+                    continue
+                chunks = tail.split("Traceback (most recent call last):")
+                for chunk in chunks[1:]:
+                    lines = [ln.strip() for ln in chunk.strip().splitlines() if ln.strip()]
+                    if not lines:
+                        continue
+                    exc_line = lines[-1][:240]
+                    loc_line = next((ln for ln in reversed(lines[:-1]) if ln.startswith("File ")), "")[:240]
+                    sig = f"{log_file.name}|{loc_line}|{exc_line}"
+                    seen_tb_sigs[sig] += 1
+                    if seen_tb_sigs[sig] == 1:
+                        log_tracebacks.append({
+                            "log_file": log_file.name,
+                            "location": loc_line,
+                            "exception": exc_line,
+                        })
+            for item in log_tracebacks:
+                sig = f"{item['log_file']}|{item['location']}|{item['exception']}"
+                item["occurrences_in_tail"] = seen_tb_sigs[sig]
+
+            verbose_jsonl = logs_dir / "verbose_debug.jsonl"
+            if verbose_jsonl.is_file():
+                tail = _tail_text(verbose_jsonl)
+                verbose_err_counts: Counter[str] = Counter()
+                verbose_samples: Dict[str, Dict[str, Any]] = {}
+                for line in tail.splitlines():
+                    s = line.strip()
+                    if not s.startswith("{"):
+                        continue
+                    try:
+                        rec = json.loads(s)
+                    except ValueError:
+                        continue
+                    lvl = str(rec.get("level") or "").upper()
+                    msg = str(rec.get("message") or "")
+                    exc_txt = str(rec.get("exc_info") or rec.get("exception") or "")
+                    if lvl not in ("ERROR", "CRITICAL") and "Traceback" not in exc_txt and "Traceback" not in msg:
+                        continue
+                    ts_raw = rec.get("timestamp")
+                    if ts_raw:
+                        try:
+                            if parse_time(str(ts_raw)) < cutoff_24h:
+                                continue
+                        except (ValueError, TypeError):
+                            pass
+                    key = f"{rec.get('module', 'unknown')}:{rec.get('func', 'unknown')}:{msg[:140]}"
+                    verbose_err_counts[key] += 1
+                    verbose_samples.setdefault(
+                        key,
+                        {
+                            "module": rec.get("module"),
+                            "func": rec.get("func"),
+                            "lineno": rec.get("lineno"),
+                            "message": msg[:240],
+                        },
+                    )
+                for key, cnt in verbose_err_counts.most_common(15):
+                    sample = dict(verbose_samples[key], count=cnt, source="verbose_debug.jsonl")
+                    log_tracebacks.append(sample)
+
+        status = pub.get("status") if isinstance(pub.get("status"), dict) else {}
+        guard = (status.get("governance") or {}).get("guard") or {}
+        guard_clusters: Counter[str] = Counter()
+        guard_samples: Dict[str, Dict[str, Any]] = {}
+        for f in guard.get("failures") or []:
+            if not isinstance(f, dict):
+                continue
+            errs = f.get("errors") or f.get("reasons") or ([f["reason"]] if f.get("reason") else [])
+            for code in errs:
+                if not code:
+                    continue
+                code_s = str(code)
+                guard_clusters[code_s] += 1
+                guard_samples.setdefault(
+                    code_s,
+                    {"tip_id": f.get("tip_id") or f.get("id"), "game_id": f.get("game_id"), "league": f.get("league")},
+                )
+
+        forecast_errors = list(status.get("errors") or [])[:25]
+        model_load_errors = dict(status.get("model_load_errors") or {})
+        segment_errors = {**(status.get("segment_errors") or {}), **(status.get("period_errors") or {})}
+
+        degraded_components: List[Dict[str, Any]] = []
+        comp_payload: Optional[Dict[str, Any]] = None
+        if allow_http_fallback and "PYTEST_CURRENT_TEST" not in os.environ:
+            try:
+                with urlopen("http://127.0.0.1:8765/api/component-health", timeout=2) as resp:
+                    comp_payload = json.load(resp)
+            except Exception:
+                comp_payload = None
+        if comp_payload is None and pub:
+            try:
+                from .component_health import audit_components
+                comp_payload = audit_components(
+                    pub,
+                    read_json_safe(self.data_dir / "learning_worker.json", {}),
+                    read_json_safe(self.data_dir / "market_catalog/latest.json", {}),
+                    read_json_safe(self.data_dir / "research/catalog.json", {}),
+                    now=now_dt,
+                    closing=read_json_safe(self.data_dir / "closing_capture.json", None)
+                    if (self.data_dir / "closing_capture.json").is_file()
+                    else None,
+                )
+            except Exception as exc:
+                log.debug("Offline component_health audit warning: %s", exc)
+
+        for chk in (comp_payload or {}).get("checks") or []:
+            if isinstance(chk, dict) and chk.get("state") in (
+                "degraded",
+                "stale",
+                "missing",
+                "failed",
+                "needs_implementation",
+            ):
+                degraded_components.append({
+                    "component": chk.get("component"),
+                    "state": chk.get("state"),
+                    "detail": str(chk.get("detail") or "")[:240],
+                })
+
+        learning_job_exceptions: List[Dict[str, Any]] = []
+        eng_db = self.data_dir / "engine.sqlite3"
+        if eng_db.is_file():
+            try:
+                with closing(sqlite3.connect(f"file:{eng_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
+                    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "learning_jobs" in tables:
+                        cols = {r[1] for r in conn.execute("PRAGMA table_info(learning_jobs)").fetchall()}
+                        err_col = "last_error" if "last_error" in cols else ("error" if "error" in cols else None)
+                        ts_col = "updated_at" if "updated_at" in cols else ("created_at" if "created_at" in cols else None)
+                        if err_col:
+                            q = f"SELECT id, kind, status, {err_col}" + (f", {ts_col}" if ts_col else ", NULL") + (
+                                f" FROM learning_jobs WHERE {err_col} IS NOT NULL AND {err_col} != '' ORDER BY id DESC LIMIT 100"
+                            )
+                            for jid, jkind, jstat, jerr, jts in conn.execute(q).fetchall():
+                                err_str = str(jerr or "")
+                                if any(m in err_str.lower() for m in _TRANSIENT_JOB_MARKERS):
+                                    continue
+                                if jts:
+                                    try:
+                                        if parse_time(str(jts)) < cutoff_24h:
+                                            continue
+                                    except (ValueError, TypeError):
+                                        pass
+                                learning_job_exceptions.append({
+                                    "job_id": jid,
+                                    "kind": jkind,
+                                    "status": jstat,
+                                    "error": err_str[:240],
+                                    "updated_at": jts,
+                                })
+            except Exception as exc:
+                log.debug("learning_jobs error scan warning: %s", exc)
+
+        findings: List[Dict[str, Any]] = []
+        for code_s, count in guard_clusters.items():
+            if code_s == "model_pick_website_route_unconfirmed" or count >= 10:
+                # Re-verify against current presentation logic if evaluated_candidates exist in pub
+                still_present = True
+                if code_s == "model_pick_website_route_unconfirmed" and pub.get("evaluated_candidates"):
+                    try:
+                        from .presentation import stake_market
+                        unconfirmed_non_nhl = [
+                            c
+                            for c in pub.get("evaluated_candidates", [])
+                            if c.get("league") != "NHL"
+                            and stake_market(c).get("navigation_status") == "website_tab_unconfirmed"
+                        ]
+                        if not unconfirmed_non_nhl:
+                            still_present = False
+                    except Exception:
+                        pass
+                if still_present and code_s != "composite_market_validation_not_established":
+                    findings.append({
+                        "pillar": "errors",
+                        "code": f"guard_rejection_cluster:{code_s}",
+                        "count": count,
+                        "sample": guard_samples.get(code_s),
+                        "target_paths": ["src/betting_engine/presentation.py", "src/betting_engine/markets.py"],
+                    })
+        if model_load_errors:
+            findings.append({
+                "pillar": "errors",
+                "code": "model_load_errors",
+                "errors": model_load_errors,
+                "target_paths": ["src/betting_engine/engine.py", "src/betting_engine/models.py"],
+            })
+        if forecast_errors:
+            findings.append({
+                "pillar": "errors",
+                "code": "forecast_errors",
+                "count": len(forecast_errors),
+                "samples": forecast_errors[:5],
+                "target_paths": ["src/betting_engine/engine.py", "src/betting_engine/decisions.py"],
+            })
+
+        report = {
+            "log_tracebacks": log_tracebacks[:25],
+            "guard_failure_clusters": [
+                {"error_code": k, "count": v, "sample": guard_samples.get(k)}
+                for k, v in guard_clusters.most_common(20)
+            ],
+            "forecast_errors": forecast_errors,
+            "model_load_errors": model_load_errors,
+            "segment_errors": segment_errors,
+            "degraded_components": degraded_components,
+            "learning_job_exceptions": learning_job_exceptions[:20],
+            "issue_count": (
+                len(log_tracebacks)
+                + len(forecast_errors)
+                + len(model_load_errors)
+                + len(segment_errors)
+                + len(learning_job_exceptions)
+            ),
+        }
+        return report, findings
+
+    def _scan_pillar2_holes(
+        self,
+        pub: Dict[str, Any],
+        now_dt: datetime,
+    ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        status = pub.get("status") if isinstance(pub.get("status"), dict) else {}
+        league_games = dict(status.get("league_games") or {})
+        eval_cands = pub.get("evaluated_candidates") or []
+        cand_counts = Counter(c.get("league") for c in eval_cands if isinstance(c, dict) and c.get("league"))
+        schedule_counts = dict((pub.get("opportunity_inventory") or {}).get("schedule_counts") or {})
+        league_coverage = dict(status.get("league_coverage") or {})
+
+        graduated_by_league: Counter[str] = Counter()
+        graduated_keys: set[str] = set()
+        try:
+            from .shadow_market_incubator import load_graduated_markets
+            grad = load_graduated_markets(self.data_dir)
+            graduated_keys = set(grad.keys())
+            for meta in grad.values():
+                if isinstance(meta, dict) and meta.get("league"):
+                    graduated_by_league[str(meta["league"])] += 1
+        except Exception:
+            pass
+
+        zero_candidate_leagues: List[Dict[str, Any]] = []
+        findings: List[Dict[str, Any]] = []
+
+        for lg, games_cnt in sorted(league_games.items()):
+            g_n = int(games_cnt or 0)
+            c_n = int(cand_counts.get(lg, 0))
+            if g_n <= 0 or c_n > 0:
+                continue
+            lg_cov = league_coverage.get(lg) if isinstance(league_coverage.get(lg), dict) else {}
+            mkts_n = int(lg_cov.get("markets") or 0)
+            sched_n = schedule_counts.get(lg)
+            if lg in EXPANSION_INCUBATING_LEAGUES and graduated_by_league.get(lg, 0) == 0:
+                classification = "tier2_incubating_expansion_league"
+            elif sched_n == 0 and mkts_n == 0:
+                classification = "upstream_zero_posted_fixtures"
+            else:
+                classification = "unexpected_zero_candidate_drop"
+
+            entry = {
+                "league": lg,
+                "upcoming_games_72h": g_n,
+                "evaluated_candidates": c_n,
+                "stake_schedule_count": sched_n,
+                "discovered_markets": mkts_n,
+                "graduated_segments": graduated_by_league.get(lg, 0),
+                "classification": classification,
+            }
+            zero_candidate_leagues.append(entry)
+            if classification == "unexpected_zero_candidate_drop":
+                findings.append({
+                    "pillar": "holes",
+                    "code": f"unexpected_zero_candidates:{lg}",
+                    "detail": entry,
+                    "target_paths": ["src/betting_engine/markets.py", "src/betting_engine/stake_api.py"],
+                })
+
+        # Daily volume progress vs 100 picks/day (Commandment 2)
+        ops_progress = (status.get("operations") or {}).get("daily_progress") or status.get("daily_progress") or {}
+        today_bp = now_dt.astimezone(BUDAPEST_TZ).strftime("%Y-%m-%d")
+        issued_today = int(ops_progress.get("issued", 0) or 0)
+        target_daily = int(ops_progress.get("target", status.get("minimum_target", 100)) or 100)
+        shortfall = max(0, target_daily - issued_today)
+        daily_volume = {
+            "budapest_date": ops_progress.get("date") or today_bp,
+            "issued": issued_today,
+            "target": target_daily,
+            "shortfall": shortfall,
+            "meets_floor": issued_today >= target_daily,
+        }
+
+        # 4-Tier funnel coverage + ripe Tier 2 Crucible graduation candidates
+        tier1_by_league: Counter[str] = Counter()
+        tier2_by_league: Counter[str] = Counter()
+        ripe_tier2_segments: List[Dict[str, Any]] = []
+        inc_db = self.data_dir / "shadow_incubator.sqlite3"
+        if inc_db.is_file():
+            try:
+                with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
+                    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "demoted_markets" in tables:
+                        dm_cols = {r[1] for r in conn.execute("PRAGMA table_info(demoted_markets)").fetchall()}
+                        if {"league", "incubation_phase"} <= dm_cols:
+                            for lg_val, phase_val, cnt_val in conn.execute(
+                                "SELECT league, incubation_phase, COUNT(*) FROM demoted_markets GROUP BY league, incubation_phase"
+                            ).fetchall():
+                                if phase_val == "incubating_with_new_model":
+                                    tier2_by_league[str(lg_val)] += int(cnt_val)
+                                else:
+                                    tier1_by_league[str(lg_val)] += int(cnt_val)
+
+                        if "incubated_wagers" in tables and {"segment_key", "league", "scope", "family", "incubated_model_id"} <= dm_cols:
+                            iw_cols = {r[1] for r in conn.execute("PRAGMA table_info(incubated_wagers)").fetchall()}
+                            if {"league", "scope", "family", "model_id", "status", "pnl", "brier_model", "brier_market"} <= iw_cols:
+                                rows = conn.execute(
+                                    """
+                                    SELECT dm.segment_key, dm.league, dm.scope, dm.family, dm.incubated_model_id,
+                                           COUNT(iw.id) AS n_settled,
+                                           COALESCE(SUM(iw.pnl), 0.0) AS net_pnl,
+                                           COALESCE(AVG(iw.brier_market - iw.brier_model), 0.0) AS delta_brier
+                                    FROM demoted_markets dm
+                                    JOIN incubated_wagers iw
+                                      ON iw.league = dm.league
+                                     AND iw.scope = dm.scope
+                                     AND iw.model_id = dm.incubated_model_id
+                                     AND iw.status IN ('won', 'lost')
+                                    WHERE dm.incubation_phase = 'incubating_with_new_model'
+                                      AND dm.incubated_model_id IS NOT NULL
+                                      AND dm.incubated_model_id != ''
+                                    GROUP BY dm.segment_key, dm.league, dm.scope, dm.family, dm.incubated_model_id
+                                    HAVING COUNT(iw.id) >= 25
+                                    """
+                                ).fetchall()
+                                for seg_key, lg_v, sc_v, fam_v, mid_v, n_set, net_pnl, d_brier in rows:
+                                    # Virtual wagers use $1.00 unit stake when stake column is absent
+                                    roi = float(net_pnl) / float(n_set) if n_set else 0.0
+                                    if roi >= 0.035 and float(d_brier) > 0.0 and str(seg_key) not in graduated_keys:
+                                        ripe_tier2_segments.append({
+                                            "segment_key": seg_key,
+                                            "league": lg_v,
+                                            "scope": sc_v,
+                                            "family": fam_v,
+                                            "model_id": mid_v,
+                                            "n_settled": int(n_set),
+                                            "roi": round(roi, 4),
+                                            "delta_brier": round(float(d_brier), 6),
+                                        })
+            except Exception as exc:
+                log.debug("Shadow incubator funnel audit warning: %s", exc)
+
+        tier4_by_league: Counter[str] = Counter()
+        eng_db = self.data_dir / "engine.sqlite3"
+        if eng_db.is_file():
+            try:
+                from .segment_scoreboard import compute_segment_scoreboard
+                with closing(sqlite3.connect(f"file:{eng_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
+                    sb = compute_segment_scoreboard(conn)
+                    for seg in sb.get("alpha_segments") or []:
+                        lg_s = str(seg.get("segment", "")).split("|", 1)[0]
+                        if lg_s:
+                            tier4_by_league[lg_s] += 1
+            except Exception:
+                pass
+
+        all_lgs = sorted(set(league_games) | set(tier1_by_league) | set(tier2_by_league) | set(graduated_by_league) | set(tier4_by_league))
+        tier_funnel_by_league = {
+            lg: {
+                "tier1_research": tier1_by_league.get(lg, 0),
+                "tier2_incubating": tier2_by_league.get(lg, 0),
+                "tier3_graduated": graduated_by_league.get(lg, 0),
+                "tier4_proven_alpha": tier4_by_league.get(lg, 0),
+            }
+            for lg in all_lgs
+        }
+
+        report = {
+            "zero_candidate_leagues": zero_candidate_leagues,
+            "unexpected_hole_count": sum(
+                1 for x in zero_candidate_leagues if x["classification"] == "unexpected_zero_candidate_drop"
+            ),
+            "daily_volume": daily_volume,
+            "tier_funnel_by_league": tier_funnel_by_league,
+            "ripe_ungraduated_tier2_segments": ripe_tier2_segments,
+        }
+        return report, findings
+
+    def _scan_pillar3_congestions(
+        self,
+        pub: Dict[str, Any],
+        ripe_tier2_segments: List[Dict[str, Any]],
+        now_dt: datetime,
+        *,
+        execute_remediations: bool = True,
+    ) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
+        remediations: List[Dict[str, Any]] = []
+        findings: List[Dict[str, Any]] = []
+
+        gen_at = pub.get("generated_at")
+        pub_age_seconds: Optional[float] = None
+        pub_stale = False
+        if isinstance(gen_at, str) and gen_at.strip():
+            try:
+                pub_age_seconds = round((now_dt - parse_time(gen_at)).total_seconds(), 2)
+                pub_stale = pub_age_seconds > 300.0
+            except (ValueError, TypeError):
+                pub_stale = True
+
+        queue_counts: Dict[str, int] = {}
+        eng_db = self.data_dir / "engine.sqlite3"
+        if eng_db.is_file():
+            try:
+                with closing(sqlite3.connect(f"file:{eng_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
+                    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "learning_jobs" in tables:
+                        for st_val, cnt_val in conn.execute(
+                            "SELECT status, COUNT(*) FROM learning_jobs GROUP BY status"
+                        ).fetchall():
+                            queue_counts[str(st_val)] = int(cnt_val)
+            except Exception as exc:
+                log.debug("Queue depth check warning: %s", exc)
+
+        wal_files: Dict[str, Dict[str, Any]] = {}
+        for db_name in ("engine.sqlite3", "shadow_incubator.sqlite3", "shadow_evidence.sqlite3"):
+            db_path = self.data_dir / db_name
+            wal_path = self.data_dir / f"{db_name}-wal"
+            wal_size = wal_path.stat().st_size if wal_path.is_file() else 0
+            exceeded = wal_size > WAL_CHECKPOINT_THRESHOLD_BYTES
+            entry: Dict[str, Any] = {
+                "wal_bytes": wal_size,
+                "threshold_bytes": WAL_CHECKPOINT_THRESHOLD_BYTES,
+                "exceeds_threshold": exceeded,
+            }
+            if exceeded and execute_remediations and db_path.is_file():
+                try:
+                    with closing(sqlite3.connect(str(db_path), timeout=10.0)) as conn:
+                        chk = conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+                    after_size = wal_path.stat().st_size if wal_path.is_file() else 0
+                    entry["checkpoint_result"] = list(chk) if chk else None
+                    entry["wal_bytes_after"] = after_size
+                    remediations.append({
+                        "action": "sqlite_wal_passive_checkpoint",
+                        "database": db_name,
+                        "wal_bytes_before": wal_size,
+                        "wal_bytes_after": after_size,
+                        "pragma_result": list(chk) if chk else None,
+                    })
+                except Exception as exc:
+                    entry["checkpoint_error"] = str(exc)[:240]
+            wal_files[db_name] = entry
+
+        if ripe_tier2_segments and execute_remediations:
+            inc_db = self.data_dir / "shadow_incubator.sqlite3"
+            if inc_db.is_file():
+                try:
+                    from .shadow_market_incubator import ShadowMarketIncubator
+                    incubator = ShadowMarketIncubator(inc_db)
+                    eval_res = incubator.evaluate_demotions_and_substitutions(
+                        engine_db_path=eng_db if eng_db.is_file() else None
+                    )
+                    remediations.append({
+                        "action": "trigger_tier2_graduation_evaluation",
+                        "ripe_segment_count": len(ripe_tier2_segments),
+                        "result_summary": {
+                            k: (len(v) if isinstance(v, list) else v)
+                            for k, v in (eval_res or {}).items()
+                            if k in ("substitutions", "demotions", "graduations", "status")
+                        },
+                    })
+                except Exception as exc:
+                    log.debug("Tier 2 graduation trigger warning: %s", exc)
+
+        congestion_count = (
+            int(pub_stale)
+            + sum(1 for v in wal_files.values() if v["exceeds_threshold"])
+            + int((queue_counts.get("queued", 0) + queue_counts.get("retry", 0)) > 100)
+        )
+        report = {
+            "publication_age_seconds": pub_age_seconds,
+            "publication_stale": pub_stale,
+            "learning_jobs_queue": queue_counts,
+            "sqlite_wal_files": wal_files,
+            "congestion_count": congestion_count,
+        }
+        return report, remediations, findings
+
+    def _is_spinning_retry_task(self, row: Dict[str, Any]) -> bool:
+        if not isinstance(row, dict):
+            return False
+        if row.get("state") != "retry":
+            return False
+        if int(row.get("attempts") or 0) < 3:
+            return False
+        run_id = row.get("run_id")
+        if not isinstance(run_id, str) or not run_id.strip():
+            return False
+        gate = row.get("runtime_failure_gate")
+        if isinstance(gate, dict) and gate.get("source_run_id") == run_id and gate.get("state") in (
+            "awaiting_changed_evidence",
+            "evidence_invalid",
+        ):
+            return False
+        err = str(row.get("last_error") or "").lower()
+        ev_req = row.get("evidence_request") if isinstance(row.get("evidence_request"), dict) else {}
+        if (
+            "task remains incomplete" in err
+            or "bounded prompt exceeds transport limit" in err
+            or "must review every received advisory output" in err
+            or "undeclared candidate input" in err
+            or row.get("failure_class") in ("evidence_required", "controller_failure")
+            or ev_req.get("state") == "source_evidence_required"
+        ):
+            return True
+        return False
+
+    def _scan_pillar4_stalls(
+        self,
+        now_dt: datetime,
+        *,
+        execute_remediations: bool = True,
+    ) -> Tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
+        remediations: List[Dict[str, Any]] = []
+        findings: List[Dict[str, Any]] = []
+        now_iso = now_dt.isoformat()
+
+        dev_dir = self.data_dir / "development"
+        state_path = dev_dir / "state.json"
+        spinning_tasks: List[Dict[str, Any]] = []
+        parked_task_ids: List[str] = []
+
+        if state_path.is_file():
+            try:
+                st_snapshot = json.loads(state_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                st_snapshot = {}
+            tasks_map = st_snapshot.get("tasks") if isinstance(st_snapshot, dict) else {}
+            if isinstance(tasks_map, dict):
+                for tid, row in sorted(tasks_map.items()):
+                    if self._is_spinning_retry_task(row):
+                        spinning_tasks.append({
+                            "task_id": tid,
+                            "attempts": int(row.get("attempts") or 0),
+                            "run_id": row.get("run_id"),
+                            "last_error": str(row.get("last_error") or "")[:200],
+                        })
+
+            if spinning_tasks and execute_remediations:
+                with file_lock(dev_dir / "state.lock", timeout=10.0) as acquired:
+                    if acquired:
+                        try:
+                            live_state = json.loads(state_path.read_text(encoding="utf-8"))
+                            live_tasks = live_state.get("tasks") if isinstance(live_state, dict) else None
+                            if isinstance(live_tasks, dict):
+                                due_iso = (now_dt + timedelta(hours=24)).isoformat()
+                                for tid, row in sorted(live_tasks.items()):
+                                    if self._is_spinning_retry_task(row):
+                                        prior_gate = row.get("runtime_failure_gate")
+                                        prior_gate = prior_gate if isinstance(prior_gate, dict) else {}
+                                        row["runtime_failure_gate"] = {
+                                            "state": "awaiting_changed_evidence",
+                                            "source_run_id": row.get("run_id"),
+                                            "gated_by": "autonomous_rsi_engine",
+                                            "gated_at": now_iso,
+                                            "first_seen": prior_gate.get("first_seen") or now_iso,
+                                            "due_at": prior_gate.get("due_at") or due_iso,
+                                            "next_action": "Awaiting changed source or input evidence before re-dispatching.",
+                                        }
+                                        parked_task_ids.append(tid)
+                                if parked_task_ids:
+                                    atomic_json(state_path, live_state)
+                                    remediations.append({
+                                        "action": "park_spinning_development_tasks",
+                                        "parked_count": len(parked_task_ids),
+                                        "task_ids": parked_task_ids,
+                                    })
+                        except Exception as exc:
+                            log.warning("Failed parking spinning development tasks: %s", exc)
+
+        # Overdue (> 6h past start) unsettled bets, system_decisions, and incubated_wagers
+        overdue_cutoff = now_dt - timedelta(hours=6)
+        overdue_bets = 0
+        overdue_decisions = 0
+        overdue_incubated_wagers = 0
+
+        eng_db = self.data_dir / "engine.sqlite3"
+        if eng_db.is_file():
+            try:
+                with closing(sqlite3.connect(f"file:{eng_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
+                    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "bets" in tables:
+                        for (p_str,) in conn.execute("SELECT payload FROM bets WHERE status = 'open'").fetchall():
+                            try:
+                                p = json.loads(p_str) if p_str else {}
+                                if p.get("start") and parse_time(str(p["start"])) < overdue_cutoff:
+                                    overdue_bets += 1
+                            except Exception:
+                                continue
+                    if "system_decisions" in tables:
+                        sd_cols = {r[1] for r in conn.execute("PRAGMA table_info(system_decisions)").fetchall()}
+                        if {"status", "payload"} <= sd_cols:
+                            for (p_str,) in conn.execute(
+                                "SELECT payload FROM system_decisions WHERE status = 'open'"
+                            ).fetchall():
+                                try:
+                                    p = json.loads(p_str) if p_str else {}
+                                    if p.get("start") and parse_time(str(p["start"])) < overdue_cutoff:
+                                        overdue_decisions += 1
+                                except Exception:
+                                    continue
+            except Exception as exc:
+                log.debug("Overdue ledger check warning: %s", exc)
+
+        inc_db = self.data_dir / "shadow_incubator.sqlite3"
+        if inc_db.is_file():
+            try:
+                with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
+                    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "incubated_wagers" in tables:
+                        iw_cols = {r[1] for r in conn.execute("PRAGMA table_info(incubated_wagers)").fetchall()}
+                        if {"status", "captured_at"} <= iw_cols:
+                            cutoff_capture = (now_dt - timedelta(hours=78)).isoformat()
+                            row = conn.execute(
+                                "SELECT COUNT(*) FROM incubated_wagers WHERE status = 'open' AND captured_at < ?",
+                                (cutoff_capture,),
+                            ).fetchone()
+                            overdue_incubated_wagers = int(row[0] or 0) if row else 0
+            except Exception as exc:
+                log.debug("Overdue incubated_wagers check warning: %s", exc)
+
+        stall_count = len(spinning_tasks) + int(overdue_bets > 0) + int(overdue_decisions > 0)
+        report = {
+            "spinning_development_tasks": spinning_tasks,
+            "parked_task_ids": parked_task_ids,
+            "overdue_unsettled": {
+                "bets_over_6h": overdue_bets,
+                "system_decisions_over_6h": overdue_decisions,
+                "incubated_wagers_over_78h": overdue_incubated_wagers,
+            },
+            "stall_count": stall_count,
+        }
+        return report, remediations, findings
+
+    def discover_system_anomalies(
+        self,
+        now: Optional[datetime] = None,
+        *,
+        execute_remediations: bool = True,
+        allow_http_fallback: bool = False,
+    ) -> Dict[str, Any]:
+        """Executes the 4-Pillar empirical system sweep and deterministic safe remediations."""
+        now_dt = now or utcnow()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        today_bp = now_dt.astimezone(BUDAPEST_TZ).strftime("%Y-%m-%d")
+
+        pub = self._load_latest_publication_offline(allow_http_fallback=allow_http_fallback)
+
+        errors_rep, err_findings = self._scan_pillar1_errors(pub, now_dt, allow_http_fallback=allow_http_fallback)
+        holes_rep, hole_findings = self._scan_pillar2_holes(pub, now_dt)
+        cong_rep, cong_rems, cong_findings = self._scan_pillar3_congestions(
+            pub,
+            holes_rep.get("ripe_ungraduated_tier2_segments") or [],
+            now_dt,
+            execute_remediations=execute_remediations,
+        )
+        stalls_rep, stall_rems, stall_findings = self._scan_pillar4_stalls(
+            now_dt,
+            execute_remediations=execute_remediations,
+        )
+
+        remediations = [*cong_rems, *stall_rems]
+        actionable_findings = [*err_findings, *hole_findings, *cong_findings, *stall_findings]
+
+        return {
+            "checked_at": now_dt.isoformat(),
+            "budapest_date": today_bp,
+            "pillars": {
+                "errors": errors_rep,
+                "holes": holes_rep,
+                "congestions": cong_rep,
+                "stalls": stalls_rep,
+            },
+            "remediations_executed": remediations,
+            "actionable_findings": actionable_findings,
+            "summary": {
+                "error_count": errors_rep["issue_count"],
+                "hole_count": holes_rep["unexpected_hole_count"],
+                "congestion_count": cong_rep["congestion_count"],
+                "stall_count": stalls_rep["stall_count"],
+                "remediation_count": len(remediations),
+                "actionable_finding_count": len(actionable_findings),
+            },
+        }
+
+    def _collect_source_windows(self, paths: List[str], max_lines_per_file: int = 180) -> List[Dict[str, Any]]:
+        windows: List[Dict[str, Any]] = []
+        for rel in paths[:4]:
+            if rel in OFF_LIMITS_PATHS:
+                continue
+            full = (self.root / rel).resolve()
+            if not full.is_relative_to(self.root) or not full.is_file():
+                continue
+            try:
+                lines = full.read_text(encoding="utf-8").splitlines()
+                excerpt = "\n".join(lines[:max_lines_per_file])
+                windows.append({
+                    "path": rel,
+                    "start_line": 1,
+                    "end_line": min(len(lines), max_lines_per_file),
+                    "total_lines": len(lines),
+                    "content": excerpt,
+                })
+            except OSError:
+                continue
+        return windows
+
+    def _ai_calls_allowed(self) -> bool:
+        if self.ai_runner is not None:
+            return True
+        if invoke is not _ORIGINAL_INVOKE or _ai_delegation_mod.invoke is not _ORIGINAL_INVOKE:
+            return True
+        return "PYTEST_CURRENT_TEST" not in os.environ
+
+    def synthesize_patch_for_finding(
+        self,
+        finding: Dict[str, Any],
+        *,
+        attempt_budget_remaining: int = MAX_SYNTHESIS_ATTEMPTS_PER_RUN,
+    ) -> Dict[str, Any]:
+        """Invokes configured AI waterfall (agy -> codex -> claude) using a zero-anchoring prompt."""
+        if attempt_budget_remaining <= 0:
+            return {"synthesized": False, "reason": "attempt_budget_exhausted", "attempts_used": 0}
+        if not self._ai_calls_allowed():
+            return {"synthesized": False, "reason": "skipped_unmocked_cli_in_pytest", "attempts_used": 0}
+
+        windows = self._collect_source_windows(finding.get("target_paths") or [])
+        prompt = build_first_principles_rsi_prompt(finding, windows)
+        ok, violations = verify_zero_prompt_anchoring(prompt)
+        if not ok:
+            return {"synthesized": False, "reason": f"prompt_anchoring_rejected:{violations}", "attempts_used": 0}
+
+        policy = read_json_safe(self.root / "config/ai_delegation.json", {})
+        providers_cfg = (policy.get("providers") or {}) if isinstance(policy, dict) else {}
+        locks_dir = self.data_dir / "development" / "ai-locks"
+        runner = self.ai_runner or invoke
+
+        attempts_used = 0
+        provider_trace: List[Dict[str, Any]] = []
+
+        for provider in PROVIDER_WATERFALL:
+            if attempts_used >= attempt_budget_remaining:
+                break
+            cfg = providers_cfg.get(provider)
+            if providers_cfg:
+                if not isinstance(cfg, dict) or not cfg.get("enabled"):
+                    provider_trace.append({"provider": provider, "state": "disabled"})
+                    continue
+            elif not isinstance(cfg, dict) or not cfg.get("enabled", True):
+                if self.ai_runner is None and invoke is _ORIGINAL_INVOKE:
+                    provider_trace.append({"provider": provider, "state": "disabled"})
+                    continue
+                cfg = {"binary": provider, "enabled": True}
+
+            if is_provider_circuit_open(provider, data_dir=self.data_dir):
+                provider_trace.append({"provider": provider, "state": "circuit_open"})
+                continue
+
+            with file_lock(locks_dir / f"{provider}.lock", blocking=False) as acquired:
+                if not acquired:
+                    provider_trace.append({"provider": provider, "state": "lock_busy"})
+                    continue
+
+                attempts_used += 1
+                try:
+                    raw = runner(provider, {**cfg, "_protected_root": str(self.root)}, prompt, timeout=90)
+                    state, answer = decode(provider, raw, cfg.get("reported_model", cfg.get("model")))
+                except Exception as exc:
+                    provider_trace.append({"provider": provider, "state": f"exception:{type(exc).__name__}"})
+                    continue
+
+                if not answer:
+                    provider_trace.append({"provider": provider, "state": state})
+                    continue
+
+                parsed = _extract_json_object(answer)
+                if (
+                    not isinstance(parsed, dict)
+                    or not isinstance(parsed.get("root_cause"), str)
+                    or not isinstance(parsed.get("edits"), list)
+                    or not parsed["edits"]
+                    or not isinstance(parsed.get("target_tests"), list)
+                ):
+                    provider_trace.append({"provider": provider, "state": "invalid_patch_schema"})
+                    continue
+
+                return {
+                    "synthesized": True,
+                    "provider": provider,
+                    "attempts_used": attempts_used,
+                    "prompt_sha256": _ai_delegation_mod.digest(prompt),
+                    "patch": parsed,
+                    "provider_trace": provider_trace,
+                }
+
+        return {
+            "synthesized": False,
+            "reason": "no_provider_returned_valid_patch",
+            "attempts_used": attempts_used,
+            "provider_trace": provider_trace,
+        }
+
+    def _validate_edit_boundaries(self, edits: List[Dict[str, Any]]) -> Tuple[bool, Optional[str], List[Dict[str, Any]]]:
+        if not isinstance(edits, list) or not edits:
+            return False, "empty_edits", []
+
+        normalized: List[Dict[str, Any]] = []
+        for idx, edit in enumerate(edits):
+            if not isinstance(edit, dict):
+                return False, f"invalid_edit_item:{idx}", []
+            raw_path = edit.get("path")
+            target_code = edit.get("target_code")
+            replacement_code = edit.get("replacement_code")
+            if not isinstance(raw_path, str) or not raw_path.strip():
+                return False, f"missing_edit_path:{idx}", []
+            if not isinstance(target_code, str) or not isinstance(replacement_code, str):
+                return False, f"non_string_edit_content:{raw_path}", []
+
+            rel_str = raw_path.strip().lstrip("/")
+            if ".." in Path(rel_str).parts:
+                return False, f"path_traversal_forbidden:{raw_path}", []
+
+            candidate_path = self.root / rel_str
+            if candidate_path.is_symlink() or any(
+                p.is_symlink() for p in candidate_path.parents if p.is_relative_to(self.root)
+            ):
+                return False, f"symlink_target_forbidden:{rel_str}", []
+            resolved_parent = candidate_path.parent.resolve()
+            if not (resolved_parent == self.root or resolved_parent.is_relative_to(self.root)):
+                return False, f"outside_repo_root:{rel_str}", []
+
+            rel_posix = Path(rel_str).as_posix()
+            if rel_posix in OFF_LIMITS_PATHS:
+                return False, f"protected_file_forbidden:{rel_posix}", []
+
+            lower_p = rel_posix.lower()
+            if lower_p.startswith("data/") or any(
+                lower_p.endswith(ext) for ext in (".sqlite3", ".sqlite", ".db", ".wal", ".shm")
+            ):
+                return False, f"database_or_data_mutation_forbidden:{rel_posix}", []
+
+            if rel_posix.startswith("tests/"):
+                if candidate_path.exists():
+                    return False, f"existing_test_modification_forbidden:{rel_posix}", []
+                if not re.fullmatch(r"tests/test_rsi_auto_[a-zA-Z0-9_]+\.py", rel_posix):
+                    return False, f"new_test_must_match_test_rsi_auto_glob:{rel_posix}", []
+                if target_code != "" or not replacement_code.strip():
+                    return False, f"new_test_requires_empty_target_and_nonempty_body:{rel_posix}", []
+            elif rel_posix.startswith(("src/", "scripts/")):
+                if candidate_path.exists():
+                    if not target_code:
+                        return False, f"existing_file_requires_nonempty_target_code:{rel_posix}", []
+                else:
+                    if target_code != "" or not replacement_code.strip():
+                        return False, f"new_source_requires_empty_target_and_nonempty_body:{rel_posix}", []
+            else:
+                return False, f"disallowed_top_level_tree:{rel_posix}", []
+
+            normalized.append({
+                "path": rel_posix,
+                "target_code": target_code,
+                "replacement_code": replacement_code,
+            })
+
+        return True, None, normalized
+
+    def _restore_tree_from_backup(
+        self,
+        backup_folder: Path,
+        manifest: Dict[str, Any],
+        trees: List[Path],
+    ) -> None:
+        for base in trees:
+            if not base.is_dir():
+                continue
+            for rel_posix, info in (manifest.get("files") or {}).items():
+                target = base / rel_posix
+                existed_key = "existed_in_root" if base == self.root else f"existed_in_{base.name}"
+                existed = info.get(existed_key, info.get("existed_in_root", False))
+                backup_copy = backup_folder / "files" / base.name / rel_posix
+                if not backup_copy.is_file():
+                    backup_copy = backup_folder / "files" / "root" / rel_posix
+                if existed and backup_copy.is_file():
+                    atomic_bytes(target, backup_copy.read_bytes())
+                elif not existed and target.exists():
+                    try:
+                        target.unlink()
+                    except OSError:
+                        pass
+
+    def validate_and_promote_patch(
+        self,
+        cycle_id: str,
+        patch: Dict[str, Any],
+        *,
+        allow_service_reload: Optional[bool] = None,
+        health_checker: Optional[Callable[[], bool]] = None,
+    ) -> Dict[str, Any]:
+        """Fail-closed validation, 3-way mirror promotion, _bindings check, and live health verification."""
+        edits = patch.get("edits") or []
+        target_tests = [str(t).strip() for t in (patch.get("target_tests") or []) if str(t).strip()]
+
+        ok, err_reason, clean_edits = self._validate_edit_boundaries(edits)
+        if not ok:
+            return {"promoted": False, "rolled_back": False, "reason": err_reason}
+
+        # Build proposed contents in memory and AST/compile-check before writing any bytes
+        current_contents: Dict[str, Optional[bytes]] = {}
+        proposed_contents: Dict[str, bytes] = {}
+
+        for edit in clean_edits:
+            rel_posix = edit["path"]
+            full_path = self.root / rel_posix
+            if rel_posix not in current_contents:
+                current_contents[rel_posix] = full_path.read_bytes() if full_path.exists() else None
+            working_bytes = proposed_contents.get(rel_posix, current_contents[rel_posix])
+            if working_bytes is None:
+                proposed_text = edit["replacement_code"]
+            else:
+                working_text = working_bytes.decode("utf-8")
+                if edit["target_code"] not in working_text:
+                    return {
+                        "promoted": False,
+                        "rolled_back": False,
+                        "reason": f"target_code_not_found:{rel_posix}",
+                    }
+                proposed_text = working_text.replace(edit["target_code"], edit["replacement_code"])
+                if proposed_text == working_text:
+                    return {
+                        "promoted": False,
+                        "rolled_back": False,
+                        "reason": f"noop_edit:{rel_posix}",
+                    }
+            if rel_posix.endswith(".py"):
+                try:
+                    ast.parse(proposed_text, filename=rel_posix)
+                    compile(proposed_text, rel_posix, "exec")
+                except SyntaxError as syn_exc:
+                    return {
+                        "promoted": False,
+                        "rolled_back": False,
+                        "reason": f"syntax_or_compile_error:{rel_posix}:{syn_exc}",
+                    }
+            proposed_contents[rel_posix] = proposed_text.encode("utf-8")
+
+        # Backup original bytes across root, accepted, and workspace
+        backup_folder = self.backups_dir / cycle_id
+        backup_folder.mkdir(parents=True, exist_ok=True)
+        accepted_dir = self.data_dir / "development" / "accepted"
+        workspace_dir = self.data_dir / "development" / "workspace"
+
+        manifest: Dict[str, Any] = {"cycle_id": cycle_id, "created_at": utcnow().isoformat(), "files": {}}
+        for rel_posix, orig_bytes in current_contents.items():
+            file_info: Dict[str, Any] = {"existed_in_root": orig_bytes is not None}
+            if orig_bytes is not None:
+                b_root = backup_folder / "files" / "root" / rel_posix
+                atomic_bytes(b_root, orig_bytes)
+            for mirror_dir in (accepted_dir, workspace_dir):
+                if mirror_dir.is_dir():
+                    m_file = mirror_dir / rel_posix
+                    existed_m = m_file.exists()
+                    file_info[f"existed_in_{mirror_dir.name}"] = existed_m
+                    if existed_m:
+                        b_m = backup_folder / "files" / mirror_dir.name / rel_posix
+                        atomic_bytes(b_m, m_file.read_bytes())
+            manifest["files"][rel_posix] = file_info
+        atomic_json(backup_folder / "manifest.json", manifest)
+
+        touched_trees: List[Path] = [self.root]
+        try:
+            for rel_posix, new_bytes in proposed_contents.items():
+                atomic_bytes(self.root / rel_posix, new_bytes)
+
+            # Assemble pytest suite: target_tests + new auto tests + mandatory regression gates
+            candidate_test_paths: List[str] = []
+            for t_path in [
+                *target_tests,
+                *[p for p in proposed_contents if p.startswith("tests/test_rsi_auto_")],
+                *MANDATORY_REGRESSION_TESTS,
+            ]:
+                norm_t = Path(t_path.strip().lstrip("/")).as_posix()
+                if norm_t not in candidate_test_paths and (self.root / norm_t).is_file():
+                    candidate_test_paths.append(norm_t)
+
+            if not candidate_test_paths:
+                raise RuntimeError("no_resolvable_pytest_targets")
+
+            venv_py = self.root / ".venv" / "bin" / "python"
+            python_bin = str(venv_py) if venv_py.is_file() else sys.executable
+            env = {**os.environ, "PYTHONPATH": str(self.root / "src")}
+            proc = subprocess.run(
+                [python_bin, "-m", "pytest", "-q", *candidate_test_paths],
+                cwd=str(self.root),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=300,
+            )
+            if proc.returncode != 0:
+                tail_out = (proc.stdout + "\n" + proc.stderr)[-600:].strip()
+                raise RuntimeError(f"pytest_failed(rc={proc.returncode}): {tail_out}")
+
+            if any(p.startswith("src/betting_engine/web/") for p in proposed_contents):
+                npm_proc = subprocess.run(
+                    ["npm", "test"],
+                    cwd=str(self.root),
+                    capture_output=True,
+                    text=True,
+                    timeout=180,
+                )
+                if npm_proc.returncode != 0:
+                    raise RuntimeError(f"npm_test_failed(rc={npm_proc.returncode})")
+
+            # 3-Way Mirror Promotion (root -> accepted -> workspace)
+            mirrors_synced: List[str] = []
+            for mirror_dir in (accepted_dir, workspace_dir):
+                if mirror_dir.is_dir():
+                    touched_trees.append(mirror_dir)
+                    for rel_posix, new_bytes in proposed_contents.items():
+                        atomic_bytes(mirror_dir / rel_posix, new_bytes)
+                    mirrors_synced.append(mirror_dir.name)
+                    if (mirror_dir / "src/betting_engine/development.py").is_file() and (
+                        self.root / "src/betting_engine/development.py"
+                    ).is_file():
+                        _bindings(self.root, mirror_dir)
+
+            # Service reload + /api/health verification when outside pytest
+            do_reload = (
+                ("PYTEST_CURRENT_TEST" not in os.environ)
+                if allow_service_reload is None
+                else bool(allow_service_reload)
+            )
+            reloaded_services: List[str] = []
+            if do_reload:
+                label = "hu.belavarga.betting-quant-engine"
+                ks = subprocess.run(
+                    ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
+                    capture_output=True,
+                    text=True,
+                    timeout=15,
+                )
+                if ks.returncode == 0:
+                    reloaded_services.append(label)
+
+            if health_checker is not None:
+                if not health_checker():
+                    raise RuntimeError("live_health_verification_failed")
+            elif do_reload:
+                healthy = False
+                for _ in range(15):
+                    try:
+                        with urlopen("http://127.0.0.1:8765/api/health", timeout=2) as resp:
+                            h_doc = json.load(resp)
+                            if isinstance(h_doc, dict) and h_doc.get("ok") is True:
+                                healthy = True
+                                break
+                    except Exception:
+                        pass
+                    time.sleep(1.0)
+                if not healthy:
+                    raise RuntimeError("live_health_endpoint_failed_after_reload")
+
+            return {
+                "promoted": True,
+                "rolled_back": False,
+                "modified_files": sorted(proposed_contents.keys()),
+                "tests_executed": candidate_test_paths,
+                "mirrors_synced": mirrors_synced,
+                "reloaded_services": reloaded_services,
+                "backup_dir": str(backup_folder),
+            }
+        except BaseException as exc:
+            self._restore_tree_from_backup(backup_folder, manifest, touched_trees)
+            do_reload = (
+                ("PYTEST_CURRENT_TEST" not in os.environ)
+                if allow_service_reload is None
+                else bool(allow_service_reload)
+            )
+            if do_reload and len(touched_trees) > 1:
+                try:
+                    subprocess.run(
+                        ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/hu.belavarga.betting-quant-engine"],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                except Exception:
+                    pass
+            return {
+                "promoted": False,
+                "rolled_back": True,
+                "reason": f"{type(exc).__name__}: {str(exc)[:500]}",
+                "backup_dir": str(backup_folder),
+            }
+
+    def run_daily_cycle(
+        self,
+        *,
+        force: bool = False,
+        audit_only: bool = False,
+        remediate_only: bool = False,
+        now: Optional[datetime] = None,
+    ) -> Dict[str, Any]:
+        """Executes the daily RSI cycle under non-blocking flock concurrency protection."""
+        now_dt = now or utcnow()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        now_bp = now_dt.astimezone(BUDAPEST_TZ)
+        today_bp = now_bp.strftime("%Y-%m-%d")
+
+        if audit_only:
+            sweep = self.discover_system_anomalies(now=now_dt, execute_remediations=False)
+            return {
+                "state": "audit_only",
+                "budapest_date": today_bp,
+                "checked_at": now_dt.isoformat(),
+                "sweep": sweep,
+            }
+
+        if not force and not remediate_only and not self.is_due_today(now=now_dt):
+            return {
+                "state": "skipped_not_due",
+                "budapest_date": today_bp,
+                "checked_at": now_dt.isoformat(),
+                "last_completed_budapest_date": self._read_status().get("last_completed_budapest_date"),
+            }
+
+        with self._acquire_daily_lock() as acquired:
+            if not acquired:
+                return {
+                    "state": "busy",
+                    "busy": True,
+                    "budapest_date": today_bp,
+                    "checked_at": now_dt.isoformat(),
+                }
+
+            if not force and not remediate_only and not self.is_due_today(now=now_dt):
+                return {
+                    "state": "skipped_not_due",
+                    "budapest_date": today_bp,
+                    "checked_at": now_dt.isoformat(),
+                    "last_completed_budapest_date": self._read_status().get("last_completed_budapest_date"),
+                }
+
+            cycle_id = f"rsi-{now_dt.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
+            sweep = self.discover_system_anomalies(now=now_dt, execute_remediations=True)
+
+            synthesis_results: List[Dict[str, Any]] = []
+            promotions: List[Dict[str, Any]] = []
+            rollbacks: List[Dict[str, Any]] = []
+            attempts_remaining = 0 if remediate_only else MAX_SYNTHESIS_ATTEMPTS_PER_RUN
+
+            for finding in sweep.get("actionable_findings") or []:
+                if attempts_remaining <= 0:
+                    break
+                syn = self.synthesize_patch_for_finding(
+                    finding,
+                    attempt_budget_remaining=attempts_remaining,
+                )
+                attempts_remaining -= int(syn.get("attempts_used") or 0)
+                if not syn.get("synthesized"):
+                    synthesis_results.append({
+                        "finding_code": finding.get("code"),
+                        "synthesized": False,
+                        "reason": syn.get("reason"),
+                        "attempts_used": syn.get("attempts_used", 0),
+                    })
+                    continue
+
+                promo = self.validate_and_promote_patch(cycle_id, syn["patch"])
+                rec = {
+                    "finding_code": finding.get("code"),
+                    "synthesized": True,
+                    "provider": syn.get("provider"),
+                    "root_cause": syn["patch"].get("root_cause"),
+                    "promotion": promo,
+                }
+                synthesis_results.append(rec)
+                if promo.get("promoted"):
+                    promotions.append(rec)
+                elif promo.get("rolled_back"):
+                    rollbacks.append(rec)
+
+            finished_dt = utcnow()
+            receipt = {
+                "state": "completed",
+                "mode": "remediate_only" if remediate_only else ("forced" if force else "scheduled_daily"),
+                "cycle_id": cycle_id,
+                "started_at": now_dt.isoformat(),
+                "last_run_at": finished_dt.isoformat(),
+                "last_completed_budapest_date": today_bp,
+                "target_hour_bp": self.target_hour_bp,
+                "target_minute_bp": self.target_minute_bp,
+                "summary": sweep["summary"],
+                "remediations_executed": sweep["remediations_executed"],
+                "synthesis_attempts_used": (0 if remediate_only else MAX_SYNTHESIS_ATTEMPTS_PER_RUN - attempts_remaining),
+                "promoted_patch_count": len(promotions),
+                "rolled_back_patch_count": len(rollbacks),
+                "synthesis_results": synthesis_results,
+                "pillars": sweep["pillars"],
+            }
+            self.rsi_dir.mkdir(parents=True, exist_ok=True)
+            atomic_json(self.status_path, {
+                "state": "completed",
+                "last_cycle_id": cycle_id,
+                "last_run_at": receipt["last_run_at"],
+                "last_completed_budapest_date": today_bp,
+                "target_hour_bp": self.target_hour_bp,
+                "target_minute_bp": self.target_minute_bp,
+                "last_mode": receipt["mode"],
+                "summary": sweep["summary"],
+                "remediations_executed": sweep["remediations_executed"],
+                "promoted_patch_count": len(promotions),
+                "rolled_back_patch_count": len(rollbacks),
+            })
+            self._append_journal(receipt)
+            return receipt
+
+
+def spawn_detached_rsi_run(root: Optional[Path] = None, *, force: bool = False) -> Dict[str, Any]:
+    """Spawns a non-blocking detached background subprocess for AutonomousRSIEngine."""
+    engine = AutonomousRSIEngine(root)
+    if engine.is_locked():
+        return {"started": False, "busy": True, "reason": "daily_rsi_lock_held"}
+    if not force and not engine.is_due_today():
+        return {"started": False, "busy": False, "reason": "already_completed_or_before_target_hour"}
+
+    logs_dir = engine.data_dir / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    log_path = logs_dir / "rsi-daily.log"
+    venv_py = engine.root / ".venv" / "bin" / "python"
+    python_bin = str(venv_py) if venv_py.is_file() else sys.executable
+    flag = "--force" if force else "--run-if-due"
+    env = {**os.environ, "PYTHONPATH": str(engine.root / "src")}
+
+    fd = os.open(str(log_path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        proc = subprocess.Popen(
+            [python_bin, "-m", "betting_engine.autonomous_rsi_engine", flag],
+            cwd=str(engine.root),
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=fd,
+            stderr=fd,
+            start_new_session=True,
+        )
+    finally:
+        os.close(fd)
+
+    return {
+        "started": True,
+        "busy": False,
+        "pid": proc.pid,
+        "flag": flag,
+        "log_path": str(log_path),
+    }
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--force", action="store_true", help="Force immediate daily RSI execution.")
+    group.add_argument("--run-if-due", action="store_true", help="Run only if today's Budapest sweep is due.")
+    group.add_argument("--audit-only", action="store_true", help="Read-only 4-pillar sweep with zero mutations.")
+    group.add_argument(
+        "--remediate-only",
+        action="store_true",
+        help="Execute 4-pillar sweep + deterministic safe remediations and record receipt without AI CLI calls.",
+    )
+    parser.add_argument("--root", type=Path, default=None, help="Optional project root override.")
+    args = parser.parse_args(argv)
+
+    engine = AutonomousRSIEngine(args.root)
+    if args.audit_only:
+        res = engine.run_daily_cycle(audit_only=True)
+    elif args.remediate_only:
+        res = engine.run_daily_cycle(force=True, remediate_only=True)
+    elif args.force:
+        res = engine.run_daily_cycle(force=True)
+    else:
+        res = engine.run_daily_cycle(force=False)
+    print(json.dumps(res, indent=2, sort_keys=True), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

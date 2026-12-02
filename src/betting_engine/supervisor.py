@@ -343,6 +343,7 @@ def compact_summary(result, data_dir=DATA):
         'component_state': result.get('components', {}).get('state'),
         'component_check_count': len(result.get('components', {}).get('checks', [])),
         'delivery_state': result.get('delivery_state'),
+        'rsi_daily': result.get('rsi_daily', {}),
         'stability_audit': result.get('stability_audit', {}),
         'log_rotation': result.get('log_rotation', []),
         'current_json': str(Path(data_dir) / 'supervisor.json')}
@@ -415,6 +416,24 @@ def run_once(data_dir=DATA, *, emit_summary=False):
             result['autonomous_problem_resolver'] = run_autonomous_problem_resolution_cycle(data.parent)
         except Exception as e_apr:
             result['autonomous_problem_resolver'] = {'error': str(e_apr)[:300]}
+        try:
+            from .autonomous_rsi_engine import AutonomousRSIEngine, get_rsi_status_readonly, spawn_detached_rsi_run
+            rsi_eng = AutonomousRSIEngine(data.parent)
+            rsi_spawn = None
+            if 'PYTEST_CURRENT_TEST' not in os.environ and rsi_eng.is_due_today() and not rsi_eng.is_locked():
+                rsi_spawn = spawn_detached_rsi_run(data.parent, force=False)
+            rsi_stat = get_rsi_status_readonly(data)
+            result['rsi_daily'] = {
+                'state': rsi_stat.get('state'),
+                'running': rsi_stat.get('running'),
+                'completed_today': rsi_stat.get('completed_today'),
+                'due_today': rsi_stat.get('due_today'),
+                'last_completed_budapest_date': rsi_stat.get('last_completed_budapest_date'),
+                'last_run_at': rsi_stat.get('last_run_at'),
+                **({'spawned': rsi_spawn} if rsi_spawn else {}),
+            }
+        except Exception as e_rsi:
+            result['rsi_daily'] = {'error': str(e_rsi)[:300]}
         try:
             with urlopen('http://127.0.0.1:8765/api/component-health',timeout=10) as r:result['components']=json.load(r)
         except Exception as e:result['components']={'state':'unavailable','error':str(e)[:300],'checks':[]}

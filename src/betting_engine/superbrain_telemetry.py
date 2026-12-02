@@ -69,6 +69,7 @@ def get_daemon_status() -> Dict[str, Any]:
         "hu.belavarga.betting-quant-supervisor": {"name": "Supervisor & Health Watchdog", "status": "unknown", "pid": None},
         "hu.belavarga.betting-quant-development": {"name": "Continuous Development Worker", "status": "unknown", "pid": None},
         "hu.belavarga.betting-quant-release": {"name": "Autonomous Release Coordinator", "status": "unknown", "pid": None},
+        "hu.belavarga.betting-rsi-daily": {"name": "Autonomous Daily RSI Engine", "status": "unknown", "pid": None},
     }
     try:
         res = subprocess.run(["launchctl", "list"], capture_output=True, text=True, timeout=2.0)
@@ -1163,5 +1164,9 @@ def get_superbrain_state(data_dir: Optional[Path] = None) -> Dict[str, Any]:
                 "updated_at": poly_upd
             }
         ],
-        "funnel_supervision": funnel_supervision
+        "funnel_supervision": funnel_supervision,
+        "rsi_division": __import__(
+            "betting_engine.autonomous_rsi_engine",
+            fromlist=["get_rsi_status_readonly"],
+        ).get_rsi_status_readonly(d, journal_limit=5),
     }

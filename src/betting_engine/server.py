@@ -170,6 +170,18 @@ def self_healing():
     from .autonomous_healing import get_healing_statistics
     return english_payload(get_healing_statistics())
 
+@app.get('/api/rsi/status')
+def rsi_status():
+    from .autonomous_rsi_engine import get_rsi_status_readonly
+    from .providers import DATA
+    return english_payload(get_rsi_status_readonly(DATA, journal_limit=20))
+
+@app.post('/api/rsi/run')
+def rsi_run():
+    from .autonomous_rsi_engine import spawn_detached_rsi_run
+    from .providers import DATA
+    return english_payload(spawn_detached_rsi_run(DATA.parent, force=True))
+
 
 @app.get('/api/tier-transitions')
 def tier_transitions():
