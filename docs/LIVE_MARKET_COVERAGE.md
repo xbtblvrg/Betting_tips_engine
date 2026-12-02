@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-02T07:21:14.440882+00:00
+Checked: 2026-12-02T07:41:04.440030+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -170,8 +170,8 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | Winner & Total (Incl. Overtime) | standard | full_game | offered_now | 0/10 | not_observed 0/44 | not_observed 0/44 | not_observed 0/44 | not_observed 0/44 | not_observed 0/44 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | Winner (Incl. Overtime) | standard | full_game | offered_now | 9/10 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 26/26 | verified 16/16 | verified 16/16 | partial 16/17 | 0 |
 | NBA | Winning Margin (Incl. Overtime) | standard | full_game | offered_now | 0/10 | not_observed 0/66 | not_observed 0/66 | not_observed 0/66 | not_observed 0/66 | not_observed 0/66 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | match rebounds | swishMarkets.matchProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/156 | activity_unverified 0/156 | activity_unverified 0/156 | activity_unverified 0/156 | activity_unverified 0/156 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | first scorer | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/390 | activity_unverified 0/390 | activity_unverified 0/390 | activity_unverified 0/390 | activity_unverified 0/390 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | match rebounds | swishMarkets.matchProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/160 | activity_unverified 0/160 | activity_unverified 0/160 | activity_unverified 0/160 | activity_unverified 0/160 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | first scorer | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/392 | activity_unverified 0/392 | activity_unverified 0/392 | activity_unverified 0/392 | activity_unverified 0/392 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | team turnovers | swishMarkets.teamProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/84 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - 1x2 | standard | half_1 | offered_now | 0/10 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Asian Handicap | standard | half_1 | offered_now | 3/10 | partial 1/2 | verified 2/2 | partial 1/2 | partial 1/2 | partial 1/2 | verified 1/1 | verified 1/1 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
