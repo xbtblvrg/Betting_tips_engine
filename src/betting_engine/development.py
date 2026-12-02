@@ -656,6 +656,8 @@ def schedule_recoveries(plan, state, folder, now=None, input_generation=None):
             document_changes = {}
         refresh_failure = bool(document_changes)
         if gate.get('source_run_id') == rid and gate.get('state') in ('awaiting_changed_evidence', 'evidence_invalid'):
+            if gate.get('gated_by') == 'autonomous_rsi_engine' and not gate.get('diagnostic'):
+                continue
             gate_diagnostic = gate.get('diagnostic', {})
             if not diagnostic_archive_valid(folder, gate_diagnostic):
                 if gate.get('state') != 'evidence_invalid':
@@ -1142,6 +1144,12 @@ class DevelopmentWorker:
                     d_att = dinfo.get('attempts'); m_att = minfo.get('attempts')
                     if d_att is not None and (m_att is None or d_att < m_att) and d_att >= 0:
                         minfo['attempts'] = d_att
+                    d_gate = dinfo.get('runtime_failure_gate')
+                    if (isinstance(d_gate, dict)
+                            and d_gate.get('source_run_id') == minfo.get('run_id')
+                            and d_gate.get('state') in ('awaiting_changed_evidence', 'evidence_invalid')
+                            and not minfo.get('runtime_failure_gate')):
+                        minfo['runtime_failure_gate'] = dict(d_gate)
         except Exception:
             pass
 
@@ -1900,6 +1908,7 @@ PREVIOUS CANDIDATE (read-only repair evidence if present): {self.folder/'runs'/s
                         admission = (self.state['resource_admission'] if once and results else
                                      resource_admission(self.root, self.config, len(futures)))
                         with self._state_lock:
+                            self._sync_disk_state()
                             self.state['resource_admission'] = admission
                             for future in list(futures):
                                 if future.done():

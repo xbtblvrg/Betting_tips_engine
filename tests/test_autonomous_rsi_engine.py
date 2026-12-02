@@ -153,13 +153,14 @@ def test_four_pillar_sweep_and_deterministic_remediations(tmp_path, request):
     logs_dir.mkdir(parents=True)
     dev_dir.mkdir(parents=True)
 
-    # 1. Pillar 1: log traceback + verbose_debug.jsonl ERROR
+    # 1. Pillar 1: log traceback followed by trailing normal log lines + verbose_debug.jsonl ERROR
     (logs_dir / "worker.log").write_text(
         "INFO starting cycle\n"
         "Traceback (most recent call last):\n"
         '  File "src/betting_engine/worker.py", line 42, in run\n'
         "    raise ZeroDivisionError('division by zero in worker')\n"
-        "ZeroDivisionError: division by zero in worker\n",
+        "ZeroDivisionError: division by zero in worker\n"
+        "=== Sync to GitHub completed successfully! ===\n",
         encoding="utf-8",
     )
     (logs_dir / "verbose_debug.jsonl").write_text(
@@ -231,6 +232,10 @@ def test_four_pillar_sweep_and_deterministic_remediations(tmp_path, request):
             ("retrain", "retry", "capacity_busy: transient lock", now_dt.isoformat()),
         )
         conn.execute(
+            "INSERT INTO learning_jobs (kind, status, last_error, updated_at) VALUES (?, ?, ?, ?)",
+            ("player_prop_audit", "superseded", "RuntimeError: Source generation changed before execution", now_dt.isoformat()),
+        )
+        conn.execute(
             "INSERT INTO bets (status, payload) VALUES ('open', ?)",
             (json.dumps({"game_id": "NBA:old", "start": (now_dt - timedelta(hours=8)).isoformat()}),),
         )
@@ -248,29 +253,35 @@ def test_four_pillar_sweep_and_deterministic_remediations(tmp_path, request):
         ev_holder.execute("INSERT INTO t (x) VALUES (?)", (chunk,))
     ev_holder.commit()
 
-    # 3. Pillar 2: shadow_incubator.sqlite3 with ripe Tier 2 segment (N=30, ROI=+20%, delta_brier=+0.02)
+    # 3. Pillar 2: shadow_incubator.sqlite3 initialized via REAL production _init_db schema!
+    from betting_engine.shadow_market_incubator import _init_db
+
     inc_db = data_dir / "shadow_incubator.sqlite3"
+    _init_db(inc_db)
     with sqlite3.connect(str(inc_db)) as conn:
         conn.execute(
-            "CREATE TABLE demoted_markets ("
-            "id INTEGER PRIMARY KEY, segment_key TEXT, league TEXT, scope TEXT, family TEXT, "
-            "incubation_phase TEXT, incubated_model_id TEXT)"
-        )
-        conn.execute(
-            "CREATE TABLE incubated_wagers ("
-            "id INTEGER PRIMARY KEY, league TEXT, scope TEXT, family TEXT, model_id TEXT, "
-            "status TEXT, pnl REAL, brier_model REAL, brier_market REAL, captured_at TEXT)"
-        )
-        conn.execute(
-            "INSERT INTO demoted_markets (segment_key, league, scope, family, incubation_phase, incubated_model_id) "
-            "VALUES ('NBA|quarter_1|totals', 'NBA', 'quarter_1', 'totals', 'incubating_with_new_model', 'cand_nba_q1')"
+            "INSERT INTO demoted_markets (segment_key, league, scope, family, sub_family, demoted_at, rolling_roi, rolling_pnl, games, reason, stats, incubation_phase, incubated_model_id) "
+            "VALUES ('NBA|quarter_1|totals', 'NBA', 'quarter_1', 'totals', 'totals', ?, -0.05, -2.0, 10, 'wobble', '{}', 'incubating_with_new_model', 'nba_cand_q1')",
+            (now_dt.isoformat(),),
         )
         for i in range(30):
             pnl_val = 0.90 if i < 20 else -1.0  # 20*0.90 - 10*1.0 = +8.0 over 30 -> +26.7% ROI
             conn.execute(
-                "INSERT INTO incubated_wagers (league, scope, family, model_id, status, pnl, brier_model, brier_market, captured_at) "
-                "VALUES ('NBA', 'quarter_1', 'totals', 'cand_nba_q1', ?, ?, 0.21, 0.24, ?)",
-                ("won" if i < 20 else "lost", pnl_val, now_dt.isoformat()),
+                "INSERT INTO incubated_wagers ("
+                "id, fixture_id, game_id, league, scope, family, sub_family, raw_market_name, selection, side, line, odds, "
+                "model_prob, push_prob, market_prob, ev, dynamic_sample_power_req, captured_at, status, settled_at, result, "
+                "pnl, brier_model, brier_market, metadata, cohort, model_id"
+                ") VALUES (?, ?, ?, 'NBA', 'quarter_1', 'totals', 'totals', '1st Quarter - Total', 'Over 55.5', 'over', 55.5, 1.90, "
+                "0.58, 0.0, 0.526, 0.102, 25, ?, 'settled', ?, ?, ?, 0.21, 0.24, '{}', 'tournament_challenger', 'nba_cand_q1')",
+                (
+                    f"iw-{i}",
+                    f"fx-{i}",
+                    f"NBA:g{i}",
+                    now_dt.isoformat(),
+                    now_dt.isoformat(),
+                    "won" if i < 20 else "lost",
+                    pnl_val,
+                ),
             )
         conn.commit()
 
@@ -307,9 +318,11 @@ def test_four_pillar_sweep_and_deterministic_remediations(tmp_path, request):
     assert not engine.status_path.exists()
 
     sweep = audit_res["sweep"]
-    # Verify Pillar 1 detections
+    # Verify Pillar 1 detections (including accurate traceback exception extraction ignoring trailing log lines)
     assert len(sweep["pillars"]["errors"]["log_tracebacks"]) == 2
-    assert len(sweep["pillars"]["errors"]["learning_job_exceptions"]) == 1  # transient filtered out!
+    tb_worker = next(t for t in sweep["pillars"]["errors"]["log_tracebacks"] if t.get("log_file") == "worker.log")
+    assert tb_worker["exception"] == "ZeroDivisionError: division by zero in worker"
+    assert len(sweep["pillars"]["errors"]["learning_job_exceptions"]) == 1  # transient & superseded filtered out!
     assert sweep["pillars"]["errors"]["model_load_errors"] == {"WNBA": "missing artifact"}
 
     # Verify Pillar 2 hole classifications
@@ -329,6 +342,9 @@ def test_four_pillar_sweep_and_deterministic_remediations(tmp_path, request):
     # Now execute real remediation pass and verify D_SPIN is deterministically parked while D_FRESH stays runnable
     rem_res = engine.run_daily_cycle(remediate_only=True, now=now_dt)
     assert rem_res["state"] == "completed"
+    # --remediate-only MUST NOT prematurely mark today's full daily sweep completed!
+    assert rem_res["last_completed_budapest_date"] is None
+    assert engine.is_due_today(now=now_dt) is True
     updated_state = json.loads(state_path.read_text(encoding="utf-8"))
     spin_row = updated_state["tasks"]["D_SPIN"]
     fresh_row = updated_state["tasks"]["D_FRESH"]
@@ -338,6 +354,11 @@ def test_four_pillar_sweep_and_deterministic_remediations(tmp_path, request):
     assert "runtime_failure_gate" not in fresh_row
     assert task_due(fresh_row, now_dt) is True
     assert any(r["action"] == "sqlite_wal_passive_checkpoint" for r in rem_res["remediations_executed"])
+    grad_rem = next(
+        (r for r in rem_res["remediations_executed"] if r["action"] == "trigger_tier2_graduation_evaluation"),
+        None,
+    )
+    assert grad_rem is not None and "error" not in grad_rem
 
 
 def test_fail_closed_boundary_rejection_and_atomic_rollback(tmp_path):
@@ -586,11 +607,58 @@ def test_soccer_1st2ndhalfmarkets_route_and_ncaaw_pipeline_repairs():
     assert len(pm_events) == 1 and pm_events[0]["league"] == "NCAAW"
     assert len(pm_markets) == 2 and {m.side for m in pm_markets} == {"home", "away"}
 
-    # 4. NCAA complete-name school aliases match unambiguously
+    # 4. NCAA complete-name & women's Lady school aliases match unambiguously + Polymarket.quotes returns (result, issues)
     assert team_matches("UMASS Minutemen", "Massachusetts Minutemen")
     assert team_matches("USC Upstate Spartans", "South Carolina Upstate Spartans")
     assert team_matches("Tulane Green Waves", "Tulane Green Wave")
     assert team_matches("FIU Panthers", "Florida International Panthers")
+    assert team_matches("Tennessee Volunteers", "Tennessee Lady Volunteers")
+    assert team_matches("SIUE Cougars", "SIU Edwardsville Cougars")
+    assert team_matches("Connecticut Huskies", "UConn Huskies")
+
+    empty_quotes, empty_q_issues = Polymarket(FakePMFetcher()).quotes([])
+    assert empty_quotes == {} and empty_q_issues == []
+
+    # Polymarket (W) suffix on NCAAW outcomes resolves cleanly
+    w_game2 = Game(
+        "NCAAW:402", "NCAAW", start_iso,
+        "Virginia Tech Hokies", "Tennessee Lady Volunteers",
+        "VT", "TENN", "VT", "TENN", "scheduled", 2026,
+    )
+
+    class FakePMWomenSuffixFetcher:
+        def json(self, url, ttl):
+            meta = {"fetched_at": now.isoformat(), "url": url, "sha256": hashlib.sha256(url.encode()).hexdigest()}
+            if url.endswith("/sports"):
+                return [{"sport": "cwbb", "series": "10471"}], meta
+            if "series_id=10471" in url:
+                return [{
+                    "id": "ev-cwbb-2",
+                    "slug": "cwbb-tenn-vt",
+                    "title": "Tennessee Volunteers vs. Virginia Tech Hokies (W)",
+                    "startTime": start_iso,
+                    "teams": [
+                        {"name": "Tennessee Volunteers (W)", "ordering": "away"},
+                        {"name": "Virginia Tech Hokies (W)", "ordering": "home"},
+                    ],
+                    "markets": [{
+                        "id": "m-cwbb-2",
+                        "active": True,
+                        "closed": False,
+                        "acceptingOrders": True,
+                        "sportsMarketType": "moneyline",
+                        "question": "Tennessee Volunteers vs. Virginia Tech Hokies (W)",
+                        "description": "Full game winner including overtime.",
+                        "outcomes": ["Tennessee Volunteers (W)", "Virginia Tech Hokies (W)"],
+                        "clobTokenIds": ["tok_away2", "tok_home2"],
+                        "conditionId": "cond_2",
+                        "feesEnabled": False,
+                    }],
+                }], meta
+            return [], meta
+
+    pm_mkts2, pm_evs2, pm_iss2 = Polymarket(FakePMWomenSuffixFetcher()).discover([w_game2], horizon=48)
+    assert not pm_iss2 and len(pm_evs2) == 1 and len(pm_mkts2) == 2
 
 
 def test_edge_cases_syntax_error_path_traversal_db_guard_health_rollback_and_plist(tmp_path, monkeypatch):
@@ -672,4 +740,120 @@ def test_edge_cases_syntax_error_path_traversal_db_guard_health_rollback_and_pli
     assert plist_cfg["StartCalendarInterval"] == {"Hour": 4, "Minute": 15}
     assert plist_cfg["StartInterval"] == 3600
     assert "--run-if-due" in plist_cfg["ProgramArguments"]
+
+
+def test_zero_anchoring_prompt_handles_real_repo_files_and_rejects_authored_anchors():
+    repo_root = Path(__file__).resolve().parents[1]
+    eng = AutonomousRSIEngine(repo_root)
+    for target in (
+        "src/betting_engine/markets.py",
+        "src/betting_engine/decisions.py",
+        "src/betting_engine/contracts.py",
+        "src/betting_engine/soccer_model.py",
+        "src/betting_engine/presentation.py",
+    ):
+        wins = eng._collect_source_windows([target], max_lines_per_file=250)
+        assert wins, f"Expected window for {target}"
+        prompt = build_first_principles_rsi_prompt(
+            {"pillar": "errors", "code": f"log_traceback:{Path(target).stem}", "target_paths": [target]},
+            wins,
+        )
+        ok, violations = verify_zero_prompt_anchoring(prompt)
+        assert ok is True and violations == [], f"False-positive anchor failure on {target}: {violations}"
+
+    # Authored anchor smuggled into invariants or finding hint MUST still be rejected!
+    with pytest.raises(ValueError, match="zero-anchoring"):
+        build_first_principles_rsi_prompt(
+            {"pillar": "errors", "code": "x", "hint": "Use a Copula formulation"},
+            [],
+        )
+    with pytest.raises(ValueError, match="zero-anchoring"):
+        build_first_principles_rsi_prompt(
+            {"pillar": "errors", "code": "x"},
+            [],
+            invariants={"recipe_override": "Fit a Negative Binomial process"},
+        )
+
+
+def test_deep_source_window_centers_around_traceback_lineno_above_500(tmp_path):
+    root = _write_minimal_test_repo(tmp_path)
+    deep_file = root / "src/betting_engine/deep_module.py"
+    lines = [f"CONST_{i} = {i}" for i in range(1, 651)]
+    lines[539] = "def buggy_deep_function(prob, odds): return prob * odds - 99.0"
+    deep_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    eng = AutonomousRSIEngine(root)
+    finding = {
+        "pillar": "errors",
+        "code": "log_traceback:deep_module",
+        "target_paths": ["src/betting_engine/deep_module.py"],
+        "target_lines": {"src/betting_engine/deep_module.py": [540]},
+    }
+    wins = eng._collect_source_windows(finding["target_paths"], max_lines_per_file=180, finding=finding)
+    assert len(wins) == 1
+    w = wins[0]
+    assert w["start_line"] <= 540 <= w["end_line"]
+    assert w["start_line"] > 400
+    assert "def buggy_deep_function(prob, odds): return prob * odds - 99.0" in w["content"]
+
+
+def test_development_worker_absorbs_and_preserves_rsi_parked_runtime_failure_gate(tmp_path):
+    from betting_engine.development import DevelopmentWorker
+
+    (tmp_path / "config").mkdir(parents=True, exist_ok=True)
+    atomic_json(tmp_path / "config/development_runner.json", {"enabled": True})
+    plan = {"milestones": [], "tasks": [{"id": "D_SPIN", "milestone": "M1", "priority": 1, "title": "Spin"}]}
+    atomic_json(tmp_path / "config/development_plan.json", plan)
+
+    now_dt = datetime(2026, 12, 2, 11, 0, tzinfo=timezone.utc)
+    dev_dir = tmp_path / "data/development"
+    run_dir = dev_dir / "runs/20261202T100000-D_SPIN"
+    run_dir.mkdir(parents=True, exist_ok=True)
+    atomic_json(
+        run_dir / "result.json",
+        {
+            "id": "20261202T100000-D_SPIN",
+            "task_id": "D_SPIN",
+            "state": "failed",
+            "failure_class": "evidence_required",
+            "error": "Task remains incomplete: missing export",
+            "finished_at": (now_dt - timedelta(minutes=20)).isoformat(),
+        },
+    )
+    atomic_json(
+        dev_dir / "state.json",
+        {
+            "tasks": {
+                "D_SPIN": {
+                    "state": "retry",
+                    "attempts": 4,
+                    "run_id": "20261202T100000-D_SPIN",
+                    "next_attempt_at": (now_dt - timedelta(minutes=5)).isoformat(),
+                    "last_error": "Task remains incomplete: missing export",
+                    "failure_class": "evidence_required",
+                }
+            },
+            "runs": [],
+        },
+    )
+
+    # Worker loads initial un-gated state into memory BEFORE RSI parks the spinning task
+    worker = DevelopmentWorker(tmp_path)
+    assert "runtime_failure_gate" not in worker.state["tasks"]["D_SPIN"]
+
+    # AutonomousRSIEngine parks D_SPIN on disk
+    rsi = AutonomousRSIEngine(tmp_path)
+    rsi._scan_pillar4_stalls(now_dt, execute_remediations=True)
+
+    # Simulate DevelopmentWorker loop maintenance + save; gate MUST be absorbed & preserved!
+    worker._sync_disk_state()
+    worker._schedule_recoveries(plan)
+    worker.save()
+
+    reloaded = json.loads((dev_dir / "state.json").read_text(encoding="utf-8"))
+    row = reloaded["tasks"]["D_SPIN"]
+    assert row["runtime_failure_gate"]["state"] == "awaiting_changed_evidence"
+    assert row["runtime_failure_gate"]["gated_by"] == "autonomous_rsi_engine"
+    assert task_due(row, now_dt) is False
+
 

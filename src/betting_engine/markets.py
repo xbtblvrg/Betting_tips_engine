@@ -151,13 +151,18 @@ def _stake_joint_side(base, name, game):
     return None
 
 
+def _clean_pm_team(label, league):
+    text = str(label or '')
+    return re.sub(r'\s*\(W\)\s*$', '', text, flags=re.I) if league == 'NCAAW' else text
+
+
 def match_event(event,games,league):
     try:start=parse_time(event.get('startTime') or event['markets'][0]['gameStartTime'])
     except (ValueError,KeyError,IndexError,TypeError):return None
     teams=event.get('teams',[])
     home=[t for t in teams if t.get('ordering')=='home'];away=[t for t in teams if t.get('ordering')=='away']
     if len(home)!=1 or len(away)!=1:return None
-    def agrees(t,name,abbr):return any(team_matches(t.get(k,''),name,abbr) for k in ('name','alias','abbreviation'))
+    def agrees(t,name,abbr):return any(team_matches(_clean_pm_team(t.get(k,''),league),name,abbr) for k in ('name','alias','abbreviation'))
     matches=[g for g in games if g.league==league and abs((parse_time(g.start)-start).total_seconds())<=900 and agrees(home[0],g.home,g.home_abbr) and agrees(away[0],g.away,g.away_abbr)]
     return matches[0] if len(matches)==1 else None
 
@@ -180,7 +185,8 @@ def parse_market(event,m,g,fetched_at):
     for outcome in outcomes:
         if kind=='totals':side={'over':'over','under':'under'}.get(outcome.lower())
         else:
-            hs=team_matches(outcome,g.home,g.home_abbr);aws=team_matches(outcome,g.away,g.away_abbr)
+            clean_outcome=_clean_pm_team(outcome,g.league)
+            hs=team_matches(clean_outcome,g.home,g.home_abbr);aws=team_matches(clean_outcome,g.away,g.away_abbr)
             side='home' if hs and not aws else ('away' if aws and not hs else None)
         if not side:return [],'unmatched_outcome'
         sides.append(side)
@@ -188,7 +194,7 @@ def parse_market(event,m,g,fetched_at):
     if kind!='moneyline' and (line is None or line%1==0):return [],'integer_line_needs_settlement_rule'
     if kind=='spreads':
         anchor=re.search(r'^Spread:\s*(.*?)\s*\(([+-]?\d+(?:\.\d+)?)\)',question)
-        if not anchor or not team_matches(anchor[1],g.home if sides[0]=='home' else g.away,g.home_abbr if sides[0]=='home' else g.away_abbr):return [],'spread_anchor_ambiguous'
+        if not anchor or not team_matches(_clean_pm_team(anchor[1],g.league),g.home if sides[0]=='home' else g.away,g.home_abbr if sides[0]=='home' else g.away_abbr):return [],'spread_anchor_ambiguous'
         if float(anchor[2])!=line:return [],'line_conflict'
         # Explicit numerical description must agree with the structured line.
         described=re.search(r'win(?:s)?(?: the game)? by (\d+(?:\.\d+)?) or more',desc,re.I)
@@ -272,6 +278,9 @@ class Polymarket:
                         issues.append({'market':m.id,'reason':'insufficient_top_level_depth'});continue
                     result[m.id]=Quote(m.id,token,price,fee,price+fee,size,m.minimum_notional,fetched,str(b.get('timestamp','')))
             except Exception as e:issues.append({'reason':'orderbook_error','detail':str(e)[:200]})
+        return result,issues
+
+
 def _market_is_graduated(g_meta, league, scope, base, name):
     if g_meta.get('league') != league or g_meta.get('scope') != scope:
         return False

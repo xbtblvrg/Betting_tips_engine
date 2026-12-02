@@ -54,6 +54,7 @@ MANDATORY_REGRESSION_TESTS: Tuple[str, ...] = (
     "tests/test_native_test_protocol.py",
     "tests/test_governance.py",
     "tests/test_portfolio_invariants.py",
+    "tests/test_autonomous_rsi_engine.py",
 )
 
 EXPANSION_INCUBATING_LEAGUES = frozenset({"LALIGA", "BUNDESLIGA", "SERIEA", "CHALLENGER"})
@@ -102,16 +103,75 @@ _TRANSIENT_JOB_MARKERS: Tuple[str, ...] = (
     "lock busy",
     "timed out",
     "timeout",
+    "source generation changed",
 )
+
+_PAYLOAD_MARKER = "\nTELEMETRY_AND_SOURCE_PAYLOAD:\n"
+_VERBATIM_TELEMETRY_KEYS = frozenset({
+    "location",
+    "exception",
+    "error",
+    "errors",
+    "message",
+    "samples",
+    "sample",
+    "detail",
+    "path",
+    "target_paths",
+    "off_limits_paths",
+})
+
+
+def _strip_verbatim_source_and_logs_for_anchor_check(prompt: str) -> str:
+    """Strips only verbatim disk source-window code and raw runtime exception text when scanning structured RSI prompts.
+
+    All authored prompt instructions, schema directives, hard_system_invariants, and non-verbatim finding fields
+    remain 100% subject to _FORBIDDEN_ANCHOR_RULES.
+    """
+    if _PAYLOAD_MARKER not in prompt:
+        return prompt
+    header, raw_json = prompt.split(_PAYLOAD_MARKER, 1)
+    try:
+        payload = json.loads(raw_json)
+    except ValueError:
+        return prompt
+    if not isinstance(payload, dict):
+        return prompt
+
+    sanitized: Dict[str, Any] = {}
+    for top_k, top_v in payload.items():
+        if top_k == "source_windows" and isinstance(top_v, list):
+            clean_wins = []
+            for win in top_v:
+                if isinstance(win, dict):
+                    clean_wins.append({
+                        k: ("<verbatim_source_window>" if k in ("content", "path") else v)
+                        for k, v in win.items()
+                    })
+            sanitized[top_k] = clean_wins
+        elif top_k == "empirical_finding" and isinstance(top_v, dict):
+            sanitized[top_k] = {
+                k: ("<verbatim_runtime_telemetry>" if k in _VERBATIM_TELEMETRY_KEYS else v)
+                for k, v in top_v.items()
+            }
+        elif top_k == "hard_system_invariants" and isinstance(top_v, dict):
+            sanitized[top_k] = {
+                k: ("<verbatim_paths>" if k == "off_limits_paths" else v)
+                for k, v in top_v.items()
+            }
+        else:
+            sanitized[top_k] = top_v
+    return header + _PAYLOAD_MARKER + json.dumps(sanitized, sort_keys=True)
 
 
 def verify_zero_prompt_anchoring(prompt: str) -> Tuple[bool, List[str]]:
     """Programmatically verifies that an AI prompt contains zero anchored recipes or exemplars."""
     if not isinstance(prompt, str) or not prompt.strip():
         return False, ["empty_or_non_string_prompt"]
+    scannable = _strip_verbatim_source_and_logs_for_anchor_check(prompt)
     violations: List[str] = []
     for code, pattern in _FORBIDDEN_ANCHOR_RULES:
-        match = pattern.search(prompt)
+        match = pattern.search(scannable)
         if match:
             violations.append(f"{code}:{match.group(0).strip()}")
     return len(violations) == 0, violations
@@ -421,22 +481,68 @@ class AutonomousRSIEngine:
                     continue
                 chunks = tail.split("Traceback (most recent call last):")
                 for chunk in chunks[1:]:
-                    lines = [ln.strip() for ln in chunk.strip().splitlines() if ln.strip()]
-                    if not lines:
+                    frame_lines: List[str] = []
+                    exc_line = ""
+                    for raw_ln in chunk.splitlines():
+                        stripped = raw_ln.strip()
+                        if not stripped:
+                            continue
+                        if raw_ln[:1].isspace():
+                            if stripped.startswith('File "'):
+                                frame_lines.append(stripped)
+                            continue
+                        if not frame_lines:
+                            break
+                        if stripped.startswith((
+                            "--- Logging error ---",
+                            "Call stack:",
+                            "===",
+                            "During handling of the above exception",
+                            "The above exception was the direct cause",
+                            "INFO:",
+                            "WARNING:",
+                            "DEBUG:",
+                        )):
+                            break
+                        exc_line = stripped[:240]
+                        break
+                    if not frame_lines or not exc_line:
                         continue
-                    exc_line = lines[-1][:240]
-                    loc_line = next((ln for ln in reversed(lines[:-1]) if ln.startswith("File ")), "")[:240]
+                    loc_line = frame_lines[-1][:240]
+                    repo_rel: Optional[str] = None
+                    repo_lineno: Optional[int] = None
+                    for fln in reversed(frame_lines):
+                        m_f = re.match(r'^File "([^"]+)", line (\d+)', fln)
+                        if not m_f:
+                            continue
+                        raw_fp, raw_lno = m_f.group(1), int(m_f.group(2))
+                        cand_p = Path(raw_fp)
+                        if not cand_p.is_absolute():
+                            cand_p = (self.root / cand_p).resolve()
+                        else:
+                            cand_p = cand_p.resolve()
+                        if cand_p.is_relative_to(self.root):
+                            rel_cand = cand_p.relative_to(self.root).as_posix()
+                            if rel_cand.startswith(("src/", "scripts/")):
+                                repo_rel = rel_cand
+                                repo_lineno = raw_lno
+                                break
                     sig = f"{log_file.name}|{loc_line}|{exc_line}"
                     seen_tb_sigs[sig] += 1
                     if seen_tb_sigs[sig] == 1:
-                        log_tracebacks.append({
+                        tb_entry: Dict[str, Any] = {
                             "log_file": log_file.name,
                             "location": loc_line,
                             "exception": exc_line,
-                        })
+                        }
+                        if repo_rel:
+                            tb_entry["repo_path"] = repo_rel
+                            tb_entry["lineno"] = repo_lineno
+                        log_tracebacks.append(tb_entry)
             for item in log_tracebacks:
-                sig = f"{item['log_file']}|{item['location']}|{item['exception']}"
-                item["occurrences_in_tail"] = seen_tb_sigs[sig]
+                if "log_file" in item:
+                    sig = f"{item['log_file']}|{item['location']}|{item['exception']}"
+                    item["occurrences_in_tail"] = seen_tb_sigs[sig]
 
             verbose_jsonl = logs_dir / "verbose_debug.jsonl"
             if verbose_jsonl.is_file():
@@ -553,6 +659,8 @@ class AutonomousRSIEngine:
                                 f" FROM learning_jobs WHERE {err_col} IS NOT NULL AND {err_col} != '' ORDER BY id DESC LIMIT 100"
                             )
                             for jid, jkind, jstat, jerr, jts in conn.execute(q).fetchall():
+                                if str(jstat or "").lower() in ("superseded", "completed", "resolved"):
+                                    continue
                                 err_str = str(jerr or "")
                                 if any(m in err_str.lower() for m in _TRANSIENT_JOB_MARKERS):
                                     continue
@@ -573,6 +681,26 @@ class AutonomousRSIEngine:
                 log.debug("learning_jobs error scan warning: %s", exc)
 
         findings: List[Dict[str, Any]] = []
+        for tb in log_tracebacks[:10]:
+            repo_p = tb.get("repo_path")
+            mod_name = tb.get("module")
+            if not repo_p and isinstance(mod_name, str) and re.fullmatch(r"[a-zA-Z0-9_]+", mod_name):
+                cand_mod = f"src/betting_engine/{mod_name}.py"
+                if (self.root / cand_mod).is_file():
+                    repo_p = cand_mod
+            if repo_p and repo_p not in OFF_LIMITS_PATHS:
+                lno = tb.get("lineno")
+                t_lines = {repo_p: [int(lno)]} if isinstance(lno, int) and lno > 0 else {}
+                findings.append({
+                    "pillar": "errors",
+                    "code": f"log_traceback:{Path(repo_p).stem}",
+                    "location": tb.get("location") or f"{repo_p}:{lno}",
+                    "exception": tb.get("exception") or tb.get("message") or "",
+                    "func": tb.get("func"),
+                    "target_paths": [repo_p],
+                    "target_lines": t_lines,
+                })
+
         for code_s, count in guard_clusters.items():
             if code_s == "model_pick_website_route_unconfirmed" or count >= 10:
                 # Re-verify against current presentation logic if evaluated_candidates exist in pub
@@ -594,6 +722,7 @@ class AutonomousRSIEngine:
                     findings.append({
                         "pillar": "errors",
                         "code": f"guard_rejection_cluster:{code_s}",
+                        "error_code": code_s,
                         "count": count,
                         "sample": guard_samples.get(code_s),
                         "target_paths": ["src/betting_engine/presentation.py", "src/betting_engine/markets.py"],
@@ -612,6 +741,21 @@ class AutonomousRSIEngine:
                 "count": len(forecast_errors),
                 "samples": forecast_errors[:5],
                 "target_paths": ["src/betting_engine/engine.py", "src/betting_engine/decisions.py"],
+            })
+        if segment_errors:
+            findings.append({
+                "pillar": "errors",
+                "code": "segment_errors",
+                "errors": segment_errors,
+                "target_paths": ["src/betting_engine/engine.py", "src/betting_engine/scope_markets.py"],
+            })
+        if learning_job_exceptions:
+            findings.append({
+                "pillar": "errors",
+                "code": "learning_job_exceptions",
+                "count": len(learning_job_exceptions),
+                "samples": learning_job_exceptions[:5],
+                "target_paths": ["src/betting_engine/learning.py"],
             })
 
         report = {
@@ -732,9 +876,15 @@ class AutonomousRSIEngine:
                         if "incubated_wagers" in tables and {"segment_key", "league", "scope", "family", "incubated_model_id"} <= dm_cols:
                             iw_cols = {r[1] for r in conn.execute("PRAGMA table_info(incubated_wagers)").fetchall()}
                             if {"league", "scope", "family", "model_id", "status", "pnl", "brier_model", "brier_market"} <= iw_cols:
+                                sub_clause = (
+                                    "AND (dm.sub_family IS NULL OR dm.sub_family = '' OR iw.sub_family = dm.sub_family)"
+                                    if ("sub_family" in dm_cols and "sub_family" in iw_cols)
+                                    else ""
+                                )
+                                sub_sel = "dm.sub_family" if "sub_family" in dm_cols else "''"
                                 rows = conn.execute(
-                                    """
-                                    SELECT dm.segment_key, dm.league, dm.scope, dm.family, dm.incubated_model_id,
+                                    f"""
+                                    SELECT dm.segment_key, dm.league, dm.scope, dm.family, {sub_sel}, dm.incubated_model_id,
                                            COUNT(iw.id) AS n_settled,
                                            COALESCE(SUM(iw.pnl), 0.0) AS net_pnl,
                                            COALESCE(AVG(iw.brier_market - iw.brier_model), 0.0) AS delta_brier
@@ -742,24 +892,31 @@ class AutonomousRSIEngine:
                                     JOIN incubated_wagers iw
                                       ON iw.league = dm.league
                                      AND iw.scope = dm.scope
+                                     AND iw.family = dm.family
+                                     {sub_clause}
                                      AND iw.model_id = dm.incubated_model_id
-                                     AND iw.status IN ('won', 'lost')
+                                     AND iw.status IN ('settled', 'won', 'lost')
                                     WHERE dm.incubation_phase = 'incubating_with_new_model'
                                       AND dm.incubated_model_id IS NOT NULL
                                       AND dm.incubated_model_id != ''
-                                    GROUP BY dm.segment_key, dm.league, dm.scope, dm.family, dm.incubated_model_id
+                                    GROUP BY dm.segment_key, dm.league, dm.scope, dm.family, {sub_sel}, dm.incubated_model_id
                                     HAVING COUNT(iw.id) >= 25
                                     """
                                 ).fetchall()
-                                for seg_key, lg_v, sc_v, fam_v, mid_v, n_set, net_pnl, d_brier in rows:
+                                from .contracts import canonical_segment_aliases
+                                for seg_key, lg_v, sc_v, fam_v, sub_v, mid_v, n_set, net_pnl, d_brier in rows:
                                     # Virtual wagers use $1.00 unit stake when stake column is absent
                                     roi = float(net_pnl) / float(n_set) if n_set else 0.0
-                                    if roi >= 0.035 and float(d_brier) > 0.0 and str(seg_key) not in graduated_keys:
+                                    base_tok = str(sub_v or fam_v or "").split(":")[-1]
+                                    aliases = canonical_segment_aliases(str(lg_v), str(sc_v), base_tok) if base_tok else set()
+                                    already_grad = str(seg_key) in graduated_keys or bool(aliases & graduated_keys)
+                                    if roi >= 0.035 and float(d_brier) > 0.0 and not already_grad:
                                         ripe_tier2_segments.append({
                                             "segment_key": seg_key,
                                             "league": lg_v,
                                             "scope": sc_v,
                                             "family": fam_v,
+                                            "sub_family": sub_v or None,
                                             "model_id": mid_v,
                                             "n_settled": int(n_set),
                                             "roi": round(roi, 4),
@@ -873,13 +1030,15 @@ class AutonomousRSIEngine:
             if inc_db.is_file():
                 try:
                     from .shadow_market_incubator import ShadowMarketIncubator
-                    incubator = ShadowMarketIncubator(inc_db)
+                    incubator = ShadowMarketIncubator(data_dir=self.data_dir, db_path=inc_db)
+                    grad_list = incubator.evaluate_graduation()
                     eval_res = incubator.evaluate_demotions_and_substitutions(
                         engine_db_path=eng_db if eng_db.is_file() else None
                     )
                     remediations.append({
                         "action": "trigger_tier2_graduation_evaluation",
                         "ripe_segment_count": len(ripe_tier2_segments),
+                        "graduations_triggered": len(grad_list or []),
                         "result_summary": {
                             k: (len(v) if isinstance(v, list) else v)
                             for k, v in (eval_res or {}).items()
@@ -887,7 +1046,12 @@ class AutonomousRSIEngine:
                         },
                     })
                 except Exception as exc:
-                    log.debug("Tier 2 graduation trigger warning: %s", exc)
+                    log.warning("Tier 2 graduation trigger warning: %s", exc)
+                    remediations.append({
+                        "action": "trigger_tier2_graduation_evaluation",
+                        "ripe_segment_count": len(ripe_tier2_segments),
+                        "error": str(exc)[:240],
+                    })
 
         congestion_count = (
             int(pub_stale)
@@ -1032,27 +1196,53 @@ class AutonomousRSIEngine:
         inc_db = self.data_dir / "shadow_incubator.sqlite3"
         if inc_db.is_file():
             try:
+                game_starts: Dict[str, datetime] = {}
+                games_json = self.data_dir / "games.json"
+                if games_json.is_file():
+                    raw_games = read_json_safe(games_json, [])
+                    if isinstance(raw_games, list):
+                        for g in raw_games:
+                            if isinstance(g, dict) and g.get("id") and g.get("start"):
+                                try:
+                                    game_starts[str(g["id"])] = parse_time(str(g["start"]))
+                                except Exception:
+                                    continue
                 with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
                     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                     if "incubated_wagers" in tables:
                         iw_cols = {r[1] for r in conn.execute("PRAGMA table_info(incubated_wagers)").fetchall()}
                         if {"status", "captured_at"} <= iw_cols:
-                            cutoff_capture = (now_dt - timedelta(hours=78)).isoformat()
-                            row = conn.execute(
-                                "SELECT COUNT(*) FROM incubated_wagers WHERE status = 'open' AND captured_at < ?",
-                                (cutoff_capture,),
-                            ).fetchone()
-                            overdue_incubated_wagers = int(row[0] or 0) if row else 0
+                            cutoff_capture = now_dt - timedelta(hours=78)
+                            gid_sel = "game_id" if "game_id" in iw_cols else "NULL"
+                            for gid_v, cap_v in conn.execute(
+                                f"SELECT {gid_sel}, captured_at FROM incubated_wagers WHERE status = 'open'"
+                            ).fetchall():
+                                g_start = game_starts.get(str(gid_v)) if gid_v else None
+                                if g_start is not None:
+                                    if g_start < overdue_cutoff:
+                                        overdue_incubated_wagers += 1
+                                elif cap_v:
+                                    try:
+                                        if parse_time(str(cap_v)) < cutoff_capture:
+                                            overdue_incubated_wagers += 1
+                                    except Exception:
+                                        continue
             except Exception as exc:
                 log.debug("Overdue incubated_wagers check warning: %s", exc)
 
-        stall_count = len(spinning_tasks) + int(overdue_bets > 0) + int(overdue_decisions > 0)
+        stall_count = (
+            len(spinning_tasks)
+            + int(overdue_bets > 0)
+            + int(overdue_decisions > 0)
+            + int(overdue_incubated_wagers > 0)
+        )
         report = {
             "spinning_development_tasks": spinning_tasks,
             "parked_task_ids": parked_task_ids,
             "overdue_unsettled": {
                 "bets_over_6h": overdue_bets,
                 "system_decisions_over_6h": overdue_decisions,
+                "incubated_wagers_over_6h": overdue_incubated_wagers,
                 "incubated_wagers_over_78h": overdue_incubated_wagers,
             },
             "stall_count": stall_count,
@@ -1111,8 +1301,30 @@ class AutonomousRSIEngine:
             },
         }
 
-    def _collect_source_windows(self, paths: List[str], max_lines_per_file: int = 180) -> List[Dict[str, Any]]:
+    def _collect_source_windows(
+        self,
+        paths: List[str],
+        max_lines_per_file: int = 180,
+        *,
+        finding: Optional[Dict[str, Any]] = None,
+    ) -> List[Dict[str, Any]]:
         windows: List[Dict[str, Any]] = []
+        target_lines_map = (finding or {}).get("target_lines") or {}
+        search_tokens: List[str] = []
+        if isinstance(finding, dict):
+            for key in ("func", "error_code"):
+                val = finding.get(key)
+                if isinstance(val, str) and len(val.strip()) >= 3:
+                    search_tokens.append(val.strip())
+            detail = finding.get("detail")
+            if isinstance(detail, dict) and isinstance(detail.get("league"), str) and len(detail["league"]) >= 3:
+                search_tokens.append(detail["league"])
+            code_v = str(finding.get("code") or "")
+            if ":" in code_v:
+                tok = code_v.split(":", 1)[1].strip()
+                if len(tok) >= 3:
+                    search_tokens.append(tok)
+
         for rel in paths[:4]:
             if rel in OFF_LIMITS_PATHS:
                 continue
@@ -1121,13 +1333,45 @@ class AutonomousRSIEngine:
                 continue
             try:
                 lines = full.read_text(encoding="utf-8").splitlines()
-                excerpt = "\n".join(lines[:max_lines_per_file])
+                total = len(lines)
+                if total <= max_lines_per_file:
+                    windows.append({
+                        "path": rel,
+                        "start_line": 1,
+                        "end_line": total,
+                        "total_lines": total,
+                        "content": "\n".join(lines),
+                    })
+                    continue
+
+                center_line: Optional[int] = None
+                explicit_lines = target_lines_map.get(rel) if isinstance(target_lines_map, dict) else None
+                if isinstance(explicit_lines, list) and explicit_lines:
+                    try:
+                        center_line = int(explicit_lines[0])
+                    except (TypeError, ValueError):
+                        center_line = None
+
+                if center_line is None and search_tokens:
+                    for idx_ln, raw_ln in enumerate(lines, start=1):
+                        if any(tok in raw_ln for tok in search_tokens):
+                            center_line = idx_ln
+                            break
+
+                if center_line is not None and center_line > 0:
+                    half = max_lines_per_file // 2
+                    start_idx = max(0, min(center_line - 1 - half, total - max_lines_per_file))
+                    end_idx = min(total, start_idx + max_lines_per_file)
+                else:
+                    start_idx = 0
+                    end_idx = min(total, max_lines_per_file)
+
                 windows.append({
                     "path": rel,
-                    "start_line": 1,
-                    "end_line": min(len(lines), max_lines_per_file),
-                    "total_lines": len(lines),
-                    "content": excerpt,
+                    "start_line": start_idx + 1,
+                    "end_line": end_idx,
+                    "total_lines": total,
+                    "content": "\n".join(lines[start_idx:end_idx]),
                 })
             except OSError:
                 continue
@@ -1152,7 +1396,7 @@ class AutonomousRSIEngine:
         if not self._ai_calls_allowed():
             return {"synthesized": False, "reason": "skipped_unmocked_cli_in_pytest", "attempts_used": 0}
 
-        windows = self._collect_source_windows(finding.get("target_paths") or [])
+        windows = self._collect_source_windows(finding.get("target_paths") or [], finding=finding)
         prompt = build_first_principles_rsi_prompt(finding, windows)
         ok, violations = verify_zero_prompt_anchoring(prompt)
         if not ok:
@@ -1260,6 +1504,8 @@ class AutonomousRSIEngine:
             rel_posix = Path(rel_str).as_posix()
             if rel_posix in OFF_LIMITS_PATHS:
                 return False, f"protected_file_forbidden:{rel_posix}", []
+            if Path(rel_posix).name in ("conftest.py", "sitecustomize.py", "usercustomize.py"):
+                return False, f"environment_hook_forbidden:{rel_posix}", []
 
             lower_p = rel_posix.lower()
             if lower_p.startswith("data/") or any(
@@ -1400,6 +1646,7 @@ class AutonomousRSIEngine:
                 atomic_bytes(self.root / rel_posix, new_bytes)
 
             # Assemble pytest suite: target_tests + new auto tests + mandatory regression gates
+            tests_root = (self.root / "tests").resolve()
             candidate_test_paths: List[str] = []
             for t_path in [
                 *target_tests,
@@ -1407,7 +1654,13 @@ class AutonomousRSIEngine:
                 *MANDATORY_REGRESSION_TESTS,
             ]:
                 norm_t = Path(t_path.strip().lstrip("/")).as_posix()
-                if norm_t not in candidate_test_paths and (self.root / norm_t).is_file():
+                t_full = (self.root / norm_t).resolve()
+                if (
+                    norm_t.endswith(".py")
+                    and norm_t not in candidate_test_paths
+                    and t_full.is_relative_to(tests_root)
+                    and t_full.is_file()
+                ):
                     candidate_test_paths.append(norm_t)
 
             if not candidate_test_paths:
@@ -1460,15 +1713,18 @@ class AutonomousRSIEngine:
             )
             reloaded_services: List[str] = []
             if do_reload:
-                label = "hu.belavarga.betting-quant-engine"
-                ks = subprocess.run(
-                    ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                )
-                if ks.returncode == 0:
-                    reloaded_services.append(label)
+                labels = ["hu.belavarga.betting-quant-engine"]
+                if "src/betting_engine/supervisor.py" in proposed_contents:
+                    labels.append("hu.belavarga.betting-quant-supervisor")
+                for label in labels:
+                    ks = subprocess.run(
+                        ["launchctl", "kickstart", "-k", f"gui/{os.getuid()}/{label}"],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    if ks.returncode == 0:
+                        reloaded_services.append(label)
 
             if health_checker is not None:
                 if not health_checker():
@@ -1570,6 +1826,7 @@ class AutonomousRSIEngine:
                     "last_completed_budapest_date": self._read_status().get("last_completed_budapest_date"),
                 }
 
+            prev_status = self._read_status()
             cycle_id = f"rsi-{now_dt.strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
             sweep = self.discover_system_anomalies(now=now_dt, execute_remediations=True)
 
@@ -1581,10 +1838,19 @@ class AutonomousRSIEngine:
             for finding in sweep.get("actionable_findings") or []:
                 if attempts_remaining <= 0:
                     break
-                syn = self.synthesize_patch_for_finding(
-                    finding,
-                    attempt_budget_remaining=attempts_remaining,
-                )
+                try:
+                    syn = self.synthesize_patch_for_finding(
+                        finding,
+                        attempt_budget_remaining=attempts_remaining,
+                    )
+                except Exception as syn_exc:
+                    synthesis_results.append({
+                        "finding_code": finding.get("code"),
+                        "synthesized": False,
+                        "reason": f"synthesis_exception:{type(syn_exc).__name__}:{str(syn_exc)[:200]}",
+                        "attempts_used": 0,
+                    })
+                    continue
                 attempts_remaining -= int(syn.get("attempts_used") or 0)
                 if not syn.get("synthesized"):
                     synthesis_results.append({
@@ -1610,13 +1876,18 @@ class AutonomousRSIEngine:
                     rollbacks.append(rec)
 
             finished_dt = utcnow()
+            completed_bp_date = (
+                prev_status.get("last_completed_budapest_date")
+                if remediate_only
+                else today_bp
+            )
             receipt = {
                 "state": "completed",
                 "mode": "remediate_only" if remediate_only else ("forced" if force else "scheduled_daily"),
                 "cycle_id": cycle_id,
                 "started_at": now_dt.isoformat(),
                 "last_run_at": finished_dt.isoformat(),
-                "last_completed_budapest_date": today_bp,
+                "last_completed_budapest_date": completed_bp_date,
                 "target_hour_bp": self.target_hour_bp,
                 "target_minute_bp": self.target_minute_bp,
                 "summary": sweep["summary"],
@@ -1632,7 +1903,7 @@ class AutonomousRSIEngine:
                 "state": "completed",
                 "last_cycle_id": cycle_id,
                 "last_run_at": receipt["last_run_at"],
-                "last_completed_budapest_date": today_bp,
+                "last_completed_budapest_date": completed_bp_date,
                 "target_hour_bp": self.target_hour_bp,
                 "target_minute_bp": self.target_minute_bp,
                 "last_mode": receipt["mode"],
