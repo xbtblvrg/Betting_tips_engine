@@ -657,7 +657,9 @@ def evaluate_crucible_candidate(
         # 5. AI-Formulated Empirical Calibration & EV Gates (First-Principles Continuous Rules)
         elif cat in ('empirical_calibration', 'empirical_ev_gate'):
             from .quant_crucible import parse_continuous_hypothesis_params, _apply_continuous_calibration
-            ai_p = parse_continuous_hypothesis_params(f"{r.proposed_formula_or_rule or ''}; {r.rationale or ''}")
+            prop_rule = r.get('proposed_formula_or_rule', '') if isinstance(r, dict) else getattr(r, 'proposed_formula_or_rule', '')
+            rat_text = r.get('rationale', '') if isinstance(r, dict) else getattr(r, 'rationale', '')
+            ai_p = parse_continuous_hypothesis_params(prop_rule or '', fallback_rationale=rat_text or '')
             t_side = ai_p.get('target_side')
             if t_side is None or side == t_side:
                 def_damp = 0.88 if (cat == 'empirical_calibration' and not any(k in ai_p for k in ('temperature', 'alpha', 'damping', 'bias'))) else None

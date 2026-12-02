@@ -15,19 +15,36 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from .hypothesis_engine import ResearchRecord
 
 
-def parse_continuous_hypothesis_params(text: str) -> Dict[str, Any]:
-    """Extracts continuous calibration & EV-hurdle parameters from an AI-formulated hypothesis string."""
+def _parse_single_spec_params(raw_text: str, allow_bare_ev: bool = True) -> Dict[str, Any]:
+    """Extracts continuous parameters from a single formula/rationale clause."""
     params: Dict[str, Any] = {}
-    if not text:
+    if not raw_text:
         return params
-    s = str(text)
+    # Normalize inline markdown wrappers (`param` or **param**) without altering numeric tokens
+    s = re.sub(r'[`*]+', '', str(raw_text))
 
-    m_ev_pct = re.search(r'(?:ev_hurdle|min_ev|ev|edge|hurdle)\s*(?:>=|>|=|:)\s*\+?(\d+(?:\.\d+)?)\s*%', s, re.IGNORECASE)
-    m_ev_dec = re.search(r'(?:ev_hurdle|min_ev|ev|edge|hurdle)\s*(?:>=|>|=|:)\s*\+?(0\.\d+)', s, re.IGNORECASE)
-    if m_ev_pct:
-        params['ev_hurdle'] = max(0.0, min(0.25, float(m_ev_pct.group(1)) / 100.0))
-    elif m_ev_dec:
-        params['ev_hurdle'] = max(0.0, min(0.25, float(m_ev_dec.group(1))))
+    # 1. Explicit hurdle identifiers take strict precedence over generic 'ev >= ...'
+    m_exp_pct = re.search(r'\b(?:ev_hurdle|min_ev|hurdle)\s*(?:>=|>|=|:)\s*\+?(\d+(?:\.\d+)?)\s*%', s, re.IGNORECASE)
+    m_exp_dec = re.search(r'\b(?:ev_hurdle|min_ev|hurdle)\s*(?:>=|>|=|:)\s*\+?(0\.\d+)', s, re.IGNORECASE)
+    if m_exp_pct:
+        params['ev_hurdle'] = max(0.0, min(0.25, float(m_exp_pct.group(1)) / 100.0))
+    elif m_exp_dec:
+        params['ev_hurdle'] = max(0.0, min(0.25, float(m_exp_dec.group(1))))
+    elif allow_bare_ev:
+        m_ev_pct = re.search(r'\b(?:ev|edge)\s*(?:>=|>|=)\s*\+?(\d+(?:\.\d+)?)\s*%', s, re.IGNORECASE)
+        m_ev_dec = re.search(r'\b(?:ev|edge)\s*(?:>=|>|=)\s*\+?(0\.\d+)', s, re.IGNORECASE)
+        if m_ev_pct:
+            params['ev_hurdle'] = max(0.0, min(0.25, float(m_ev_pct.group(1)) / 100.0))
+        elif m_ev_dec:
+            params['ev_hurdle'] = max(0.0, min(0.25, float(m_ev_dec.group(1))))
+    else:
+        # In free-form rationale prose, only accept inequality gates (ev >= X, edge > X), never 'EV: X%' observations
+        m_ineq_pct = re.search(r'\b(?:ev|edge)\s*(?:>=|>)\s*\+?(\d+(?:\.\d+)?)\s*%', s, re.IGNORECASE)
+        m_ineq_dec = re.search(r'\b(?:ev|edge)\s*(?:>=|>)\s*\+?(0\.\d+)', s, re.IGNORECASE)
+        if m_ineq_pct:
+            params['ev_hurdle'] = max(0.0, min(0.25, float(m_ineq_pct.group(1)) / 100.0))
+        elif m_ineq_dec:
+            params['ev_hurdle'] = max(0.0, min(0.25, float(m_ineq_dec.group(1))))
 
     m_temp = re.search(r'\b(?:temperature|temp|tau)\s*(?:=|:)\s*(\d+(?:\.\d+)?)', s, re.IGNORECASE)
     if m_temp:
@@ -41,30 +58,55 @@ def parse_continuous_hypothesis_params(text: str) -> Dict[str, Any]:
         if 0.01 <= val_a <= 5.00:
             params['alpha'] = val_a
 
-    m_damp = re.search(r'\b(?:damping|model_weight|weight)\s*(?:=|:)\s*(0\.\d+)', s, re.IGNORECASE)
+    m_damp = re.search(r'\b(?:damping|model_weight|weight)\s*(?:=|:)\s*(\d+(?:\.\d+)?)\s*(%)?', s, re.IGNORECASE)
     if m_damp:
-        val_d = float(m_damp.group(1))
+        raw_d = float(m_damp.group(1))
+        val_d = (raw_d / 100.0) if (m_damp.group(2) or raw_d > 1.0) else raw_d
         if 0.30 <= val_d <= 0.995:
-            params['damping'] = val_d
+            params['damping'] = round(val_d, 4)
 
     m_shrink = re.search(r'\b(?:shrinkage|prior_weight)\s*(?:=|:)\s*(\d+(?:\.\d+)?)\s*(%)?', s, re.IGNORECASE)
     if m_shrink:
         raw_sh = float(m_shrink.group(1))
-        sh_val = raw_sh / 100.0 if m_shrink.group(2) else raw_sh
+        sh_val = (raw_sh / 100.0) if (m_shrink.group(2) or raw_sh > 1.0) else raw_sh
         if 0.005 <= sh_val <= 0.65:
             params['damping'] = round(1.0 - sh_val, 4)
 
-    m_bias = re.search(r'\b(?:bias|shift|intercept)\s*(?:=|:)\s*([-+]?\d+(?:\.\d+)?)', s, re.IGNORECASE)
+    m_bias = re.search(r'\b(?:bias|shift|intercept)\s*(?:=|:)\s*([-+]?\d+(?:\.\d+)?)\s*(%)?', s, re.IGNORECASE)
     if m_bias:
-        val_b = float(m_bias.group(1))
+        raw_b = float(m_bias.group(1))
+        val_b = (raw_b / 100.0) if m_bias.group(2) else raw_b
         if -0.25 <= val_b <= 0.25:
-            params['bias'] = val_b
+            params['bias'] = round(val_b, 4)
 
-    side_match = re.search(r"\bside\s*==\s*['\"](over|under|home|away|draw)['\"]", s, re.IGNORECASE)
+    side_match = re.search(
+        r"\b(?:target_side|side)\s*(?:==|=|:)\s*['\"]?(over|under|home|away|draw)['\"]?\b",
+        s,
+        re.IGNORECASE,
+    )
     if side_match:
         params['target_side'] = side_match.group(1).lower()
 
     return params
+
+
+def parse_continuous_hypothesis_params(text: str, fallback_rationale: str = "") -> Dict[str, Any]:
+    """Extracts continuous calibration & EV-hurdle parameters from an AI-formulated hypothesis string.
+
+    Parameters explicitly stated in `text` (`proposed_formula_or_rule`) take strict precedence
+    over `fallback_rationale`, preventing diagnostic observations in rationale prose (e.g.
+    'Observed phantom EV: 9.5%') from hijacking `ev_hurdle`.
+    """
+    primary = _parse_single_spec_params(text, allow_bare_ev=True)
+    if fallback_rationale:
+        secondary = _parse_single_spec_params(fallback_rationale, allow_bare_ev=False)
+        for k, v in secondary.items():
+            if k not in primary:
+                # Do not inject an unrequested ev_hurdle from rationale prose when primary already defines calibration
+                if k == 'ev_hurdle' and any(c in primary for c in ('temperature', 'alpha', 'damping', 'bias')):
+                    continue
+                primary[k] = v
+    return primary
 
 
 def _apply_continuous_calibration(p_orig: float, params: Dict[str, Any], default_damping: Optional[float] = None) -> float:
@@ -128,9 +170,11 @@ def apply_hypothesis_simulation(
     p_orig = float(payload.get('probability') or decision.get('probability') or 0.5)
     p_orig = max(0.01, min(0.99, p_orig))
     cat = record.category
-    rule = record.proposed_formula_or_rule.lower()
-    combined_spec = f"{record.proposed_formula_or_rule or ''}; {record.rationale or ''}"
-    ai_params = parse_continuous_hypothesis_params(combined_spec)
+    rule = (record.proposed_formula_or_rule or '').lower()
+    ai_params = parse_continuous_hypothesis_params(
+        record.proposed_formula_or_rule or '',
+        fallback_rationale=record.rationale or '',
+    )
     side = str(payload.get('side') or '').lower()
 
     # 0. AI-Formulated Continuous Calibration & Empirical EV Gate Evaluation
@@ -144,8 +188,11 @@ def apply_hypothesis_simulation(
         if hurdle is None and cat == 'empirical_ev_gate':
             hurdle = 0.040
         if hurdle is not None and side_applies:
-            raw_ev = payload.get('expected_roi') if payload.get('expected_roi') is not None else payload.get('ev')
-            eff_ev = float(raw_ev) if raw_ev is not None else (p_cal * odds - 1.0)
+            if abs(p_cal - p_orig) > 1e-6:
+                eff_ev = p_cal * odds - 1.0
+            else:
+                raw_ev = payload.get('expected_roi') if payload.get('expected_roi') is not None else payload.get('ev')
+                eff_ev = float(raw_ev) if raw_ev is not None else (p_cal * odds - 1.0)
             if eff_ev < float(hurdle):
                 return None, False
         return p_cal, True

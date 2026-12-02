@@ -122,19 +122,19 @@ class MarketAutopsyAnalyzer:
                         if max_settled_at is not None:
                             cols = {c[1] for c in cur.execute("PRAGMA table_info(incubated_wagers)").fetchall()}
                             if 'settled_at' in cols and 'captured_at' in cols:
-                                ts_expr = "COALESCE(settled_at, captured_at, '')"
+                                ts_expr = "COALESCE(NULLIF(settled_at, ''), NULLIF(captured_at, ''))"
                             elif 'settled_at' in cols:
-                                ts_expr = "COALESCE(settled_at, '')"
+                                ts_expr = "NULLIF(settled_at, '')"
                             elif 'captured_at' in cols:
-                                ts_expr = "COALESCE(captured_at, '')"
+                                ts_expr = "NULLIF(captured_at, '')"
                             else:
-                                ts_expr = "''"
+                                ts_expr = "NULL"
                             cur.execute(
                                 f"""
                                 SELECT selection, line, odds, model_prob, market_prob, side, result, pnl
                                 FROM incubated_wagers
                                 WHERE league = ? AND scope = ? AND (family IN (?, ?) OR sub_family IN (?, ?))
-                                  AND status = 'settled' AND {ts_expr} <= ?
+                                  AND status = 'settled' AND {ts_expr} IS NOT NULL AND {ts_expr} <= ?
                                 ORDER BY rowid DESC
                                 LIMIT ?
                                 """,
@@ -152,21 +152,36 @@ class MarketAutopsyAnalyzer:
                 except Exception:
                     pass
 
-            # Enrich with live settled wagers from engine.sqlite3 if present (bounded by max_settled_at if set)
+            # Enrich with live settled wagers from engine.sqlite3 if present (bounded by settlement timestamp if max_settled_at set)
             engine_db = self.db_path.parent / "engine.sqlite3"
             if engine_db.exists():
                 try:
                     with closing(sqlite3.connect(f"file:{engine_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as e_conn:
                         if max_settled_at is not None:
-                            rows_live = e_conn.execute("""
+                            sd_cols = {c[1] for c in e_conn.execute("PRAGMA table_info(system_decisions)").fetchall()}
+                            ts_candidates: List[str] = []
+                            if 'settled_at' in sd_cols:
+                                ts_candidates.append("NULLIF(settled_at, '')")
+                            if 'outcome_evidence' in sd_cols:
+                                ts_candidates.append("NULLIF(json_extract(outcome_evidence, '$.score_scope.fetched_at'), '')")
+                                ts_candidates.append("NULLIF(json_extract(outcome_evidence, '$.fetched_at'), '')")
+                            if not ts_candidates and 'issued_at' in sd_cols:
+                                ts_candidates.append("NULLIF(issued_at, '')")
+                            sd_ts_expr = f"COALESCE({', '.join(ts_candidates)})" if ts_candidates else "NULL"
+                            rows_live = e_conn.execute(
+                                f"""
                                 SELECT payload, status, pnl
                                 FROM system_decisions
                                 WHERE status IN ('won', 'lost', 'push')
                                   AND json_extract(payload, '$.league') = ?
-                                  AND COALESCE(issued_at, '') <= ?
+                                  AND {sd_ts_expr} IS NOT NULL
+                                  AND {sd_ts_expr} <= ?
+                                  AND (json_extract(payload, '$.start') IS NULL OR json_extract(payload, '$.start') <= ?)
                                 ORDER BY issued_at DESC
                                 LIMIT 200
-                            """, (league, max_settled_at)).fetchall()
+                                """,
+                                (league, max_settled_at, max_settled_at),
+                            ).fetchall()
                         else:
                             rows_live = e_conn.execute("""
                                 SELECT payload, status, pnl

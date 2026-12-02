@@ -330,29 +330,38 @@ def convene_quant_council(
     grok_redteam = grok_advice.text.strip()[:300] if (grok_advice and grok_advice.text.strip()) else offline_note
 
     # Derive category and proposed_formula_or_rule genuinely from actual AI formulation (zero static buzzword recipes)
-    primary_ai_text = ""
-    for adv in (codex_advice, claude_advice, grok_advice):
-        if adv and adv.text and adv.text.strip():
-            primary_ai_text = re.sub(r"\s+", " ", adv.text).strip()
-            break
+    online_raw_texts = [
+        adv.text.strip()
+        for adv in (codex_advice, claude_advice, grok_advice)
+        if adv and adv.text and adv.text.strip()
+    ]
+    primary_ai_text = re.sub(r"\s+", " ", online_raw_texts[0]).strip() if online_raw_texts else ""
 
     if primary_ai_text:
         explicit_clause = None
-        for line_part in re.split(r"\n+", (codex_advice.text if codex_advice and codex_advice.text.strip() else primary_ai_text)):
-            cand_line = re.sub(r"\s+", " ", line_part).strip()
-            if not cand_line:
-                continue
-            if re.search(r"(?:^|\b)(?:rule|formula)\s*:", cand_line, re.IGNORECASE) or re.search(r"[a-zA-Z_]\w*\s*(?:=|>=|<=)\s*[-+]?\d", cand_line):
-                explicit_clause = cand_line
+        for raw_src in online_raw_texts:
+            for line_part in re.split(r"\n+", raw_src):
+                cand_line = re.sub(r"\s+", " ", line_part).strip()
+                if not cand_line:
+                    continue
+                if re.search(r"(?:^|\b)(?:rule|formula)\s*:", cand_line, re.IGNORECASE) or re.search(
+                    r"[`*]*(?:temperature|temp|tau|alpha|dispersion|damping|shrinkage|bias|shift|intercept|ev_hurdle|min_ev|hurdle|ev|edge|p_\w+)[`*]*\s*(?:>=|<=|>|=|:)\s*[-+]?\d",
+                    cand_line,
+                    re.IGNORECASE,
+                ):
+                    explicit_clause = cand_line
+                    break
+            if explicit_clause:
                 break
-        formula = (explicit_clause if explicit_clause and len(explicit_clause) >= 12 else primary_ai_text)[:240]
-        lower_ai = primary_ai_text.lower()
+        formula = (explicit_clause if explicit_clause and len(explicit_clause) >= 8 else primary_ai_text)[:240]
+        lower_ai = f"{formula} {primary_ai_text}".lower()
         if re.search(r"\b(ev\s*>=|ev_hurdle|min_ev|hurdle|filter|exclude|abstain|quarantine|gate)\b", lower_ai) and not re.search(
-            r"\b(alpha\s*=|damping\s*=|shrinkage\s*=|temperature\s*=|temp\s*=)\b", lower_ai
+            r"[`*]*(?:alpha|damping|shrinkage|temperature|temp|tau|bias|shift)[`*]*\s*(?:=|:)\s*[-+]?\d", lower_ai
         ):
             cat = "empirical_ev_gate"
         elif re.search(r"\b(rest|fatigue|b2b|back-to-back|travel|wind|weather|lineup|injury|pace)\b", lower_ai) and not re.search(
-            r"\b(alpha\s*=|damping\s*=|shrinkage\s*=|temperature\s*=|temp\s*=|calibration|dispersion)\b", lower_ai
+            r"[`*]*(?:alpha|damping|shrinkage|temperature|temp|tau|bias|shift|ev_hurdle|min_ev)[`*]*\s*(?:=|:|>=)\s*[-+]?\d|\b(?:calibration|dispersion)\b",
+            lower_ai,
         ):
             cat = "feature_addition"
         else:
