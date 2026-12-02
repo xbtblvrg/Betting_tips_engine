@@ -64,6 +64,7 @@ from .historical_trainer import (
     enrich_wager_context,
     extract_wager_game_id,
     get_default_segment_context,
+    split_wagers_chronologically_by_game,
 )
 from .market_autopsy import MarketAutopsy, MarketAutopsyAnalyzer, TargetedSynthesisBriefBuilder
 from .providers import DATA
@@ -2186,33 +2187,22 @@ class {cls_3}(BaseCandidateModel):
             all_wagers = all_wagers[-500:]
         tot_distinct_games = count_distinct_wager_games(all_wagers)
 
-        is_pytest_env = ("PYTEST_CURRENT_TEST" in os.environ) and not getattr(self, "_strict_walk_forward_split", False)
-        if len(all_wagers) >= 15:
-            split_idx = max(5, min(int(len(all_wagers) * 0.60), len(all_wagers) - 10))
-            train_wagers = all_wagers[:split_idx]
-            oos_wagers = all_wagers[split_idx:]
-        elif len(all_wagers) >= 13 and not is_pytest_env:
-            split_idx = 5
-            train_wagers = all_wagers[:split_idx]
-            oos_wagers = all_wagers[split_idx:]
-        elif is_pytest_env:
-            split_idx = max(1, int(len(all_wagers) * 0.60)) if all_wagers else 0
-            train_wagers = all_wagers[:split_idx]
-            oos_wagers = list(all_wagers)
-        else:
-            split_idx = min(len(all_wagers), 5)
-            train_wagers = all_wagers[:split_idx]
-            oos_wagers = all_wagers[split_idx:]
+        train_wagers, oos_wagers = split_wagers_chronologically_by_game(
+            all_wagers,
+            train_ratio=0.60,
+            strict_split=bool(getattr(self, "_strict_walk_forward_split", False)),
+        )
 
-        # -1. Leak-Free Empirical Market Autopsy (computed STRICTLY on train_wagers [:split_idx], ZERO OOS access)
+        # -1. Leak-Free Empirical Market Autopsy (computed STRICTLY on game-disjoint train_wagers, ZERO OOS access)
         autopsy = self.autopsy_analyzer.analyze_market(canonical_seg, wagers_override=train_wagers)
         parents = [] if force_archetype else self._get_evolutionary_parent_champions(league, scope, family, limit=2)
 
         # -0.5. Stage-0 Distilled AI Fast-Lane Accelerator (<50ms CPU Walk-Forward Crucible Screen BEFORE 60-90s LLM Calls):
         fast_lane_winner: Optional[Tuple[str, str, str, Any]] = None
+        screened_fast_trials = 0
         if allow_fast_lane and not force_archetype and len(all_wagers) >= 5 and self.trainer.db_path.exists():
             try:
-                fast_oos = oos_wagers[-120:] if len(oos_wagers) > 120 else list(oos_wagers)
+                fast_oos = list(oos_wagers)
                 already_bound_cls: set[str] = set()
                 try:
                     with sqlite3.connect(f"file:{self.trainer.db_path.resolve()}?mode=ro", uri=True, timeout=2.0) as _c_dm:
@@ -2260,6 +2250,7 @@ class {cls_3}(BaseCandidateModel):
                         continue
 
                 fast_trials = max(1, len(prepared_fast))
+                screened_fast_trials = len(prepared_fast)
                 best_fast_comp = -999.0
                 min_fast_oos = 15 if len(all_wagers) >= 40 else 10
                 for f_code, f_cls, d_arch, f_inst in prepared_fast:
@@ -2607,7 +2598,10 @@ class {cls_3}(BaseCandidateModel):
             evo_pool = self._synthesize_evolutionary_crossover_candidates(
                 league, scope, family, model_id, autopsy=autopsy, parents=parents
             )
-        tournament_trials = (1 + len(evo_pool)) if evo_pool else 1
+        if provider == "distilled_ai_fast_lane":
+            tournament_trials = max(1, screened_fast_trials)
+        else:
+            tournament_trials = screened_fast_trials + ((1 + len(evo_pool)) if evo_pool else 1)
 
         primary_metrics = self._evaluate_candidate_hypothesis_on_oos(
             canonical_seg,

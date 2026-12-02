@@ -643,3 +643,226 @@ def test_production_small_sample_never_recycles_in_sample_wagers_as_fake_oos(tmp
     assert rec.crucible_passed is False
     assert any("disjoint OOS" in err or "Insufficient" in err for err in rec.validation_errors)
 
+
+def test_deployed_council_rules_dict_execution_and_calibrated_ev_consistency(tmp_path: Path, monkeypatch):
+    """Proves deployed JSON-dict council rules execute cleanly in crucible_rules and match quant_crucible EV math."""
+    import betting_engine.quant_council as qc
+    from betting_engine.crucible_rules import evaluate_crucible_candidate
+    from betting_engine.quant_crucible import parse_continuous_hypothesis_params
+
+    monkeypatch.setattr(qc, "SESSIONS_FILE", tmp_path / "sessions_claude_only.jsonl")
+
+    # 1. Codex offline (None), Claude returns multi-line response with markdown/percentage rule on line 3,
+    #    and Grok mentions 'phantom EV: 19.5%' in red-team prose (must NOT hijack ev_hurdle!).
+    def fake_claude_grok(provider, kind, brief, policy, timeout=45):
+        if provider == "codex":
+            return None
+        if provider == "claude":
+            txt = (
+                "Late-game pace variance inflates raw Over forecasts.\n"
+                "Situational rotations widen scoring dispersion.\n"
+                "RULE: `damping`=86%; **bias**=-1.5%; ev_hurdle=4.8%; side=over"
+            )
+            return CouncilAdvice(provider="claude", role="advisory", kind=kind, text=txt, sha256="sha_cl")
+        txt = "Beware of phantom EV: 19.5% illusions on thin alternate lines."
+        return CouncilAdvice(provider="grok", role="advisory", kind=kind, text=txt, sha256="sha_gr")
+
+    monkeypatch.setattr(qc, "_query_council_member", fake_claude_grok)
+    dossier = ForensicDossier(
+        segment="NBA|full_game|totals",
+        league="NBA",
+        scope="full_game",
+        family="totals",
+        evaluated_at="2026-12-01T12:00:00Z",
+        total_bets=20,
+        losses=13,
+        wins=7,
+        pushes=0,
+        win_rate_pct=35.0,
+        total_staked=20.0,
+        total_pnl=-5.8,
+        roi_pct=-14.5,
+        primary_failure_mode="CALIBRATION_OVERCONFIDENCE",
+        confidence_score=0.90,
+        actionable_remedy="Recalibrate",
+        failure_breakdown={},
+    )
+    sess = convene_quant_council(dossier, force_refresh=True)
+    assert sess is not None and sess.synthesized_hypothesis is not None
+    hyp = sess.synthesized_hypothesis
+    assert "damping" in hyp["proposed_formula_or_rule"].lower()
+    assert "unavailable (provider offline or circuit-open)" in hyp["rationale"]
+
+    parsed = parse_continuous_hypothesis_params(hyp["proposed_formula_or_rule"], fallback_rationale=hyp["rationale"])
+    assert parsed["damping"] == pytest.approx(0.86, abs=1e-4)
+    assert parsed["bias"] == pytest.approx(-0.015, abs=1e-4)
+    assert parsed["ev_hurdle"] == pytest.approx(0.048, abs=1e-4)  # NOT hijacked by Grok's 'EV: 19.5%'!
+    assert parsed["target_side"] == "over"
+
+    # Pure calibration rule without ev_hurdle must NOT inherit 'EV: 19.5%' from rationale prose
+    parsed_cal_only = parse_continuous_hypothesis_params("damping=85%", fallback_rationale="Grok Red-Team: phantom EV: 19.5% trap")
+    assert parsed_cal_only["damping"] == pytest.approx(0.85, abs=1e-4)
+    assert "ev_hurdle" not in parsed_cal_only
+
+    # 2. Consistency between quant_crucible (with real system_decisions 'expected_roi' populated!) and crucible_rules (JSON dict)
+    deployed_dict = {
+        "hypothesis_id": hyp["hypothesis_id"],
+        "segment": "NBA|full_game|totals",
+        "league": "NBA",
+        "category": hyp["category"],
+        "proposed_formula_or_rule": "temperature=1.45; ev_hurdle=0.048",
+        "rationale": hyp["rationale"],
+        "status": "deployed",
+    }
+    rec = ResearchRecord(
+        hypothesis_id=hyp["hypothesis_id"],
+        segment="NBA|full_game|totals",
+        league="NBA",
+        category=hyp["category"],
+        title=hyp["title"],
+        rationale=hyp["rationale"],
+        proposed_formula_or_rule="temperature=1.45; ev_hurdle=0.048",
+        status="deployed",
+        created_at="2026-12-01T12:00:00Z",
+        updated_at="2026-12-01T12:00:00Z",
+    )
+
+    # Real system_decisions payload includes pre-calibration expected_roi = 0.58 * 1.85 - 1 = +0.073 (> 0.048),
+    # while post-calibration p_cal = ~0.5553 gives eff_ev = +0.0273 (< 0.048) -> BOTH backtest AND live must reject!
+    cand_low = {
+        "league": "NBA",
+        "market": "totals",
+        "model_scope": "full_game",
+        "side": "over",
+        "probability": 0.58,
+        "reference_odds": 1.85,
+        "expected_roi": 0.073,
+    }
+    p_sim_low, inc_sim_low = apply_hypothesis_simulation({"payload": cand_low}, rec)
+    ok_live_low, reason_low, p_live_low = evaluate_crucible_candidate(cand_low, rules=[deployed_dict])
+    assert inc_sim_low is False and p_sim_low is None
+    assert ok_live_low is False and p_live_low is None and "below_hurdle" in str(reason_low)
+
+    cand_high = {
+        "league": "NBA",
+        "market": "totals",
+        "model_scope": "full_game",
+        "side": "over",
+        "probability": 0.70,
+        "reference_odds": 1.95,
+        "expected_roi": 0.365,
+    }
+    p_sim_hi, inc_sim_hi = apply_hypothesis_simulation({"payload": cand_high}, rec)
+    ok_live_hi, reason_hi, p_live_hi = evaluate_crucible_candidate(cand_high, rules=[deployed_dict])
+    assert inc_sim_hi is True and ok_live_hi is True and reason_hi is None
+    assert p_sim_hi == pytest.approx(p_live_hi, abs=1e-4)
+
+
+def test_cross_split_same_game_disjointness_and_mixed_push_multiline_math(tmp_path: Path):
+    """Proves multi-day / straddling alt-line captures never share game_id across train/OOS, and mixed push+win math is exact."""
+    from betting_engine.historical_trainer import (
+        compute_game_aggregated_oos_metrics,
+        extract_wager_game_id,
+        split_wagers_chronologically_by_game,
+    )
+
+    db_file = tmp_path / "shadow_incubator.sqlite3"
+    with sqlite3.connect(str(db_file)) as conn:
+        conn.execute("""
+            CREATE TABLE incubated_wagers (
+                id TEXT PRIMARY KEY, game_id TEXT, league TEXT, scope TEXT, family TEXT, sub_family TEXT,
+                selection TEXT, side TEXT, line REAL, odds REAL, model_prob REAL, market_prob REAL,
+                captured_at TEXT, settled_at TEXT, status TEXT, result TEXT, pnl REAL
+            )
+        """)
+        # Insert 12 games x 4 alt-lines = 48 rows, including multi-day UTC midnight captures of the same game
+        # and a game right at the 60% boundary (row 28..31)
+        idx = 0
+        for g in range(12):
+            settle_ts = f"2026-11-{(g + 10):02d}T23:30:00Z"
+            for alt in range(4):
+                lv = -1.5 - alt * 1.0
+                cap_day = g + 9 if alt < 2 else g + 10  # Crosses UTC midnight!
+                cap_ts = f"2026-11-{cap_day:02d}T{(22 if alt < 2 else 1):02d}:15:00Z"
+                conn.execute(
+                    "INSERT INTO incubated_wagers VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'settled', 'won', 0.95)",
+                    (f"w_{idx}", f"game_{g}", "NBA", "full_game", "spreads", "spreads", f"Home {lv}", "home", lv, 1.95, 0.58, 0.50, cap_ts, settle_ts),
+                )
+                idx += 1
+            # Also insert a duplicate cross-midnight snapshot of the exact same (game_id, line=-1.5, side='home')
+            conn.execute(
+                "INSERT INTO incubated_wagers VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'settled', 'won', 0.95)",
+                (f"w_dup_{g}", f"game_{g}", "NBA", "full_game", "spreads", "spreads", "Home -1.5", "home", -1.5, 1.95, 0.58, 0.50, f"2026-11-{(g + 10):02d}T03:00:00Z", settle_ts),
+            )
+        conn.commit()
+
+    trainer = HistoricalCandidateTrainer(db_path=db_file)
+    fetched = trainer._fetch_settled_wagers("NBA", "full_game", "spreads")
+    # Duplicate cross-midnight (game_id, line=-1.5, side='home') rows must be deduplicated (12 * 4 = 48, not 60)
+    assert len(fetched) == 48
+    tr_w, oos_w = split_wagers_chronologically_by_game(fetched, train_ratio=0.60, strict_split=True)
+    tr_gids = {extract_wager_game_id(r, i, True) for i, r in enumerate(tr_w)} - {None}
+    oos_gids = {extract_wager_game_id(r, i, True) for i, r in enumerate(oos_w)} - {None}
+    assert len(tr_gids & oos_gids) == 0, f"Leaked overlapping game_ids across train/OOS: {tr_gids & oos_gids}"
+
+    # Verify mixed push + won alternate lines on the same game_id (Asian -1.0 push + -0.5 win @ 2.00)
+    # Game 0: 1 push (r=0.0) + 1 win @ 2.00 (r=+1.0) -> r_g = +0.50, Brier computed strictly on the 1 non-push line!
+    accepted = [("g_asian_0", 0.60, 0.50, 2.00, "push"), ("g_asian_0", 0.60, 0.50, 2.00, "won")]
+    loss_indices = {2, 4, 7, 9}
+    for g_i in range(1, 10):
+        accepted.append((f"g_asian_{g_i}", 0.60, 0.50, 2.00, "lost" if g_i in loss_indices else "won"))
+    dummy_oos = [WagerRow(("Home", -0.5, 2.00, 0.60, 0.50, "home", "won", 1.0, "2026-11-20T12:00:00Z"), game_id=f"g_asian_{k}") for k in range(10)]
+    agg = compute_game_aggregated_oos_metrics(accepted, dummy_oos, total_wagers_count=30, total_distinct_games=20, num_trials=1, strict_split=True)
+    # Total game returns: +0.50 (g0) + 5*(+1.0) + 4*(-1.0) = +1.50 across 10 games -> sim_roi = +0.15
+    # Exact Brier check: 6 winning games (including g0's single non-push win) have (0.60-1)^2 = 0.16; 4 losing games have (0.60-0)^2 = 0.36 -> mean = (6*0.16 + 4*0.36)/10 = 0.240
+    assert agg["oos_distinct_games"] == 10
+    assert agg["sim_roi"] == pytest.approx(0.15, abs=1e-6)
+    assert agg["brier_model"] == pytest.approx(0.240, abs=1e-6)
+    assert agg["brier_market"] == pytest.approx(0.250, abs=1e-6)
+    assert agg["crucible_ok"] is True
+
+
+def test_autopsy_max_settled_at_excludes_null_timestamps_and_post_cutoff_settlements(tmp_path: Path):
+    """Proves analyze_market(max_settled_at=...) excludes NULL timestamps and 72h pre-issued tickets settled after cutoff."""
+    import json
+
+    inc_db = tmp_path / "shadow_incubator.sqlite3"
+    eng_db = tmp_path / "engine.sqlite3"
+
+    with sqlite3.connect(str(inc_db)) as conn:
+        conn.execute("""
+            CREATE TABLE incubated_wagers (
+                id TEXT PRIMARY KEY, selection TEXT, line REAL, odds REAL, model_prob REAL,
+                market_prob REAL, side TEXT, result TEXT, pnl REAL, league TEXT, scope TEXT,
+                family TEXT, sub_family TEXT, status TEXT, captured_at TEXT, settled_at TEXT
+            )
+        """)
+        conn.execute(
+            "INSERT INTO incubated_wagers VALUES ('w_pre', 'Over 220.5', 220.5, 1.95, 0.55, 0.50, 'over', 'won', 0.95, 'NBA', 'full_game', 'totals', 'totals', 'settled', '2026-11-10T10:00:00Z', '2026-11-10T23:00:00Z')"
+        )
+        # Undated NULL row & post-cutoff row must BOTH be excluded when max_settled_at='2026-11-15T00:00:00Z'
+        conn.execute(
+            "INSERT INTO incubated_wagers VALUES ('w_null', 'Over 220.5', 220.5, 1.95, 0.95, 0.50, 'over', 'lost', -1.0, 'NBA', 'full_game', 'totals', 'totals', 'settled', NULL, NULL)"
+        )
+        conn.execute(
+            "INSERT INTO incubated_wagers VALUES ('w_post', 'Over 220.5', 220.5, 1.95, 0.95, 0.50, 'over', 'lost', -1.0, 'NBA', 'full_game', 'totals', 'totals', 'settled', '2026-11-14T10:00:00Z', '2026-11-16T03:00:00Z')"
+        )
+        conn.commit()
+
+    with sqlite3.connect(str(eng_db)) as econn:
+        econn.execute("CREATE TABLE system_decisions (issued_at TEXT, payload TEXT, status TEXT, pnl REAL, outcome_evidence TEXT)")
+        # Ticket issued BEFORE cutoff (Nov 14), but game started & settled AFTER cutoff (Nov 16) -> MUST NOT LEAK!
+        future_pl = json.dumps({
+            "league": "NBA", "model_scope": "full_game", "market": "totals", "side": "over",
+            "selection": "Over 222.5", "line": 222.5, "probability": 0.90, "reference_odds": 1.95,
+            "stake": 1.0, "start": "2026-11-16T00:30:00Z",
+        })
+        future_ev = json.dumps({"score_scope": {"fetched_at": "2026-11-16T03:15:00Z"}})
+        econn.execute("INSERT INTO system_decisions VALUES ('2026-11-14T08:00:00Z', ?, 'lost', -1.0, ?)", (future_pl, future_ev))
+        econn.commit()
+
+    aut = MarketAutopsyAnalyzer(inc_db).analyze_market("NBA|full_game|totals", max_settled_at="2026-11-15T00:00:00Z")
+    assert aut.sample_size == 1
+    assert aut.win_rate == 1.0
+
+
