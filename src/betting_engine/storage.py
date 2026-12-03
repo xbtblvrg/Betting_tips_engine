@@ -236,21 +236,33 @@ class Store:
                 yield c
                 return
         from urllib.parse import quote as _uri_quote
+        # mode=rw (not mode=ro): under WAL a reader must be able to recreate the
+        # -wal/-shm sidecars that the last writer deletes on close; a mode=ro handle
+        # cannot, and fails with 'unable to open database file'. mode=rw never
+        # creates the main file, and query_only keeps this handle read-only.
+        target_uri = f"file:{_uri_quote(str(Path(path_str).expanduser().resolve()))}?mode=rw"
         c = None
-        try:
-            c = sqlite3.connect(f"file:{_uri_quote(str(Path(path_str).resolve()))}?mode=ro", uri=True, timeout=60.0)
-            c.row_factory = sqlite3.Row
-            c.execute('PRAGMA busy_timeout=60000')
-            c.execute('PRAGMA cache_size=-32000')
-            # Force the real file/WAL open now so failures surface before yield.
-            c.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
-        except sqlite3.OperationalError:
-            if c is not None:
-                try:
-                    c.close()
-                except Exception:
-                    pass
-            c = None
+        for _attempt in range(4):
+            try:
+                c = sqlite3.connect(target_uri, uri=True, timeout=60.0)
+                c.row_factory = sqlite3.Row
+                c.execute('PRAGMA busy_timeout=60000')
+                c.execute('PRAGMA cache_size=-32000')
+                c.execute('PRAGMA query_only=1')
+                # Force the real file/WAL open now so failures surface before yield.
+                c.execute('SELECT 1 FROM sqlite_master LIMIT 1').fetchone()
+                break
+            except sqlite3.OperationalError as _exc:
+                if c is not None:
+                    try:
+                        c.close()
+                    except Exception:
+                        pass
+                c = None
+                if 'unable to open' not in str(_exc).lower():
+                    break
+                if _attempt < 3:
+                    time_mod.sleep(0.05 * (2 ** _attempt))
         if c is None:
             # Read-only open is impossible (missing WAL/SHM sidecars, race, etc.):
             # fall back to the locked read-write connection, as for a missing file.

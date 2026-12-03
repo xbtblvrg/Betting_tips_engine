@@ -107,6 +107,14 @@ def verify_publication(tip,now,active_settings=None,max_quote_age=MAX_QUOTE_AGE_
         reviewed=guard.get('sizing_settings')
         if reviewed and (any(settings[k]!=reviewed[k] for k in ('bankroll','unit_stake','kelly_fraction','max_bankroll_fraction')) or settings['max_bet']>reviewed['max_bet']):
             raise ValueError('Publication blocked: sizing settings changed after evidence review')
+        # Reproduce under the complete reviewed sizing configuration, exactly as
+        # the funding check above does via policy_settings. Reverting unlisted
+        # reviewed keys to DEFAULT_SETTINGS changes the reproduced amount and
+        # falsely blocks a reviewed receipt. Fields bound to the stake_sizing
+        # receipt stay sourced from it and were already compared above.
+        _receipt_bound=('bankroll','unit_stake','max_bet','kelly_fraction','max_bankroll_fraction')
+        for key,value in (reviewed or {}).items():
+            if key not in _receipt_bound:settings[key]=value
         settings.update(minimum_roi=guard['minimum_roi'],recommendation_policy=policy,model_pick_sizing_policy=model_sizing,model_pick_allocation_policy=guard.get('model_pick_allocation_policy','one_per_game_v1'))
         if selection_policy in ('continuous_probability_v2', 'continuous_probability_v3', 'continuous_probability_v4'):settings['family_selection_policy']=selection_policy
         if outcome!='legacy':settings['outcome_sizing_policy']=outcome

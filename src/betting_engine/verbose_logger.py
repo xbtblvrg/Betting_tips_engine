@@ -276,8 +276,33 @@ class QuantVerboseLogger:
         except OSError:
             pass
 
+    def _detach_stale_handlers(self) -> None:
+        """Remove and close handlers previously installed for this instance's log files.
+
+        Every construction creates fresh handler objects; without this, earlier handlers
+        (each holding an open file descriptor) accumulate on the root/betting_engine
+        loggers until the process exhausts RLIMIT_NOFILE (EMFILE).
+        """
+        text_target = os.path.realpath(str(self.log_file))
+        jsonl_target = os.path.realpath(str(self.jsonl_file))
+        for lg in (logging.getLogger(), logging.getLogger("betting_engine")):
+            for handler in list(lg.handlers):
+                stale = False
+                if isinstance(handler, _MultiProcessSafeRotatingFileHandler):
+                    stale = os.path.realpath(str(handler.baseFilename)) == text_target
+                elif isinstance(handler, JsonlLogHandler):
+                    stale = os.path.realpath(str(handler.filepath)) == jsonl_target
+                if not stale:
+                    continue
+                lg.removeHandler(handler)
+                try:
+                    handler.close()
+                except Exception:
+                    pass
+
     def _init_logging(self) -> None:
         with _LOCK:
+            self._detach_stale_handlers()
             is_prod_root = self.data_dir.resolve() == (ROOT / "data").resolve()
             # Text rotating handler
             self.text_handler = _MultiProcessSafeRotatingFileHandler(
