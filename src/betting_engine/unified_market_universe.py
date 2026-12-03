@@ -34,6 +34,30 @@ from contextlib import closing
 
 from .providers import DATA
 
+
+# Economically equivalent contract families. Activity on any member proves the others are not dormant.
+_DORMANCY_EQUIVALENT_FAMILIES: Tuple[Tuple[str, ...], ...] = (
+    ('spreads', 'handicap', 'asian_handicap'),
+    ('totals', 'asian_total', 'asian_totals'),
+)
+
+
+def dormancy_sibling_alias_keys(league: Any, scope: Any, family: Any) -> List[str]:
+    """Segment keys under which equivalent sibling contracts of `family` may book live decisions.
+
+    Used by the Tier 3 dormancy guard so that e.g. asian_lines:asian_handicap is not judged
+    dormant while its spreads siblings (bare, scope-prefixed, wrapper-prefixed) are actively betting.
+    """
+    base = str(family or '').lower().strip().split(':')[-1]
+    lg = str(league or '').upper().strip()
+    sc = str(scope or '').strip()
+    group = next((g for g in _DORMANCY_EQUIVALENT_FAMILIES if base in g), ())
+    keys: List[str] = []
+    for sib in group:
+        for pref in ('', f"{sc}:", 'asian_lines:', 'american_derivatives:'):
+            keys.append(f"{lg}|{sc}|{pref}{sib}")
+    return list(dict.fromkeys(keys))
+
 logger = logging.getLogger(__name__)
 
 # Canonical segment keys for empirically proven profitable markets that produce positive alpha.
@@ -1100,6 +1124,9 @@ class UnifiedMarketUniverse:
                             for mem_fam in wrapper_members:
                                 open_alias_keys.append(self.get_canonical_key(prof.league, prof.scope, mem_fam))
                                 open_alias_keys.extend(canonical_segment_aliases(prof.league, prof.scope, mem_fam))
+                        # Equivalent-contract siblings (e.g. asian_handicap <-> spreads under bare, scope-prefixed and
+                        # wrapper-prefixed keys) book the same live activity; judge dormancy across all of them.
+                        open_alias_keys.extend(dormancy_sibling_alias_keys(prof.league, prof.scope, base_fam_chk))
                         latest_open_ts = max((open_decisions_ts_map.get(ok, '') for ok in open_alias_keys), default='')
                         has_open_post_grad = bool(latest_open_ts and latest_open_ts >= grad_ts)
 
