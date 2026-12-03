@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-03T05:23:17.140902+00:00
+Checked: 2026-12-03T05:41:16.838180+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -9,7 +9,7 @@ Observed feed titles; not proof of complete Stake website coverage. Funding supp
 | NFL | 74 | 1 | 43 | 0 | 43 | 17 | 3 | 2 | 1 |
 | NHL | 70 | 5 | 62 | 0 | 62 | 43 | 2 | 1 | 7 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| NBA | 132 | 3 | 97 | 0 | 97 | 45 | 3 | 2 | 7 |
+| NBA | 131 | 3 | 97 | 0 | 97 | 45 | 3 | 2 | 7 |
 | WNBA | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 Current stages require outcome-level evidence; original issuance, settlement and feedback are explicitly historical. 10/10 records observed execution, not proven profitability or automatic model promotion.
@@ -64,12 +64,10 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | 1st quarter 1x2 & 1st quarter total | standard | quarter_1 | offered_now | 0/10 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 1st quarter handicap & 1st quarter total | standard | quarter_1 | offered_now | 0/10 | not_observed 0/16 | not_observed 0/16 | not_observed 0/16 | not_observed 0/16 | not_observed 0/16 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 1x2 & Total | standard | regulation | offered_now | 1/10 | not_observed 0/24 | verified 24/24 | partial 16/24 | partial 16/24 | not_observed 0/24 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | 200th Point (Incl. Overtime) | standard | full_game | catalogue_only | 0/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | 225th Point (Incl. Overtime) | standard | full_game | catalogue_only | 0/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 2nd Half - 1x2 | standard | half_2 | offered_now | 7/10 | verified 9/9 | verified 9/9 | verified 9/9 | verified 9/9 | verified 9/9 | verified 9/9 | verified 9/9 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | 2nd Half - Handicap (Incl. Overtime) | standard | half_2_ot | catalogue_only | 0/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 2nd Half - Odd/Even | standard | half_2 | offered_now | 1/10 | not_observed 0/6 | verified 6/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 2nd Half - Odd/Even (Incl. Overtime) | standard | half_2_ot | catalogue_only | 0/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | 2nd Half - Total (Incl. Overtime) | standard | half_2_ot | catalogue_only | 0/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 2nd Quarter - 1x2 | standard | quarter_2 | offered_now | 1/10 | not_observed 0/12 | verified 12/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 2nd Quarter - Draw No Bet | standard | quarter_2 | offered_now | 7/10 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 2nd Quarter - Handicap | standard | quarter_2 | offered_now | 9/10 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 3/3 | verified 3/3 | partial 3/4 | 0 |
@@ -85,8 +83,9 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | 4th Quarter - 1x2 | standard | quarter_4 | offered_now | 3/10 | not_observed 0/12 | verified 12/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/0 | not_observed 0/0 | verified 19/19 | verified 19/19 | awaiting_measurement 19/20 | 0 |
 | NBA | 4th Quarter - Draw No Bet | standard | quarter_4 | offered_now | 9/10 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | partial 8/9 | 0 |
 | NBA | 4th Quarter - Handicap | standard | quarter_4 | offered_now | 9/10 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 10/10 | verified 10/10 | partial 10/11 | 0 |
+| NBA | 4th Quarter - Los Angeles Clippers total | standard | quarter_4 | catalogue_only | 0/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | 4th Quarter - Minnesota Timberwolves total | standard | quarter_4 | catalogue_only | 0/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 4th Quarter - Odd/Even | standard | quarter_4 | offered_now | 1/10 | not_observed 0/8 | verified 8/8 | not_observed 0/8 | not_observed 0/8 | not_observed 0/8 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | 4th Quarter - Total | standard | quarter_4 | catalogue_only | 0/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 4th Quarter - Winning Margin | standard | quarter_4 | offered_now | 0/10 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | Any Team Total Maximum Consecutive Points | standard | regulation | offered_now | 0/10 | not_observed 0/8 | not_observed 0/8 | not_observed 0/8 | not_observed 0/8 | not_observed 0/8 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | Any team to win both halves | standard | regulation | offered_now | 0/10 | not_observed 0/8 | not_observed 0/8 | not_observed 0/8 | not_observed 0/8 | not_observed 0/8 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
