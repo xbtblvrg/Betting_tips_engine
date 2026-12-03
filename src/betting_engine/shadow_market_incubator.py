@@ -536,9 +536,60 @@ def evaluate_tier2_lifecycle(data_dir: Path = DATA, db_path: Optional[Path] = No
 
 
 
+def _is_synthetic_zero_bet_dormancy(info: Any) -> bool:
+    """True for synthetic 0-bet dormancy rows that must apply only to their exact segment_key."""
+    if not isinstance(info, dict):
+        return False
+    try:
+        games_v = int(info.get('games') or 0)
+    except (TypeError, ValueError):
+        games_v = 0
+    reason_v = str(info.get('reason') or '')
+    return games_v == 0 and ("Dormant Market Eviction" in reason_v or "Silent Market Discovery" in reason_v)
+
+
 def get_demoted_segments(data_dir: Path = DATA) -> set:
-    """Returns set of all segment_keys and canonical aliases currently demoted to research / capital defense."""
-    demoted = load_demoted_markets(data_dir)
+    """Returns set of all segment_keys and canonical aliases currently demoted to research / capital defense.
+
+    Synthetic 0-bet dormancy rows (Dormant Market Eviction / Silent Market Discovery) are isolated to
+    their exact segment_key and never expanded into active sibling aliases.
+    """
+    demoted_all = load_demoted_markets(data_dir)
+    if not demoted_all:
+        return set()
+    genuine = {k: v for k, v in demoted_all.items() if not _is_synthetic_zero_bet_dormancy(v)}
+    synthetic = {k: v for k, v in demoted_all.items() if _is_synthetic_zero_bet_dormancy(v)}
+    result: set = set(_get_demoted_segments_impl(genuine, data_dir)) if genuine else set()
+    if synthetic:
+        def _syn_epoch(val: Any) -> float:
+            if not val:
+                return 0.0
+            try:
+                s_v = str(val).strip().replace("Z", "+00:00")
+                dt_v = datetime.fromisoformat(s_v)
+                if dt_v.tzinfo is None:
+                    dt_v = dt_v.replace(tzinfo=timezone.utc)
+                return dt_v.timestamp()
+            except Exception:
+                return 0.0
+        try:
+            grad_map = load_graduated_markets(data_dir) or {}
+        except Exception:
+            grad_map = {}
+        for s_k, s_info in synthetic.items():
+            if not s_k:
+                continue
+            g_info = grad_map.get(s_k)
+            if isinstance(g_info, dict):
+                g_ep = _syn_epoch(g_info.get('graduated_at'))
+                if g_ep > 0.0 and g_ep > _syn_epoch((s_info or {}).get('demoted_at')):
+                    continue
+            result.add(s_k)
+    return result
+
+
+def _get_demoted_segments_impl(demoted: Dict[str, Dict[str, Any]], data_dir: Path = DATA) -> set:
+    """Alias-expanding demoted segment resolution for genuine (non-synthetic) demotions."""
     if not demoted:
         return set()
 

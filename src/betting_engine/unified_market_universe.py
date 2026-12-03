@@ -1088,6 +1088,18 @@ class UnifiedMarketUniverse:
                             if base_fam_chk in ('home_total', 'away_total') and al_k.endswith(('|team_total', ':team_total')):
                                 continue
                             open_alias_keys.append(al_k)
+                        # Wrapper container families never emit bets under their own key; their activity is
+                        # booked under concrete member sub-families. Judge dormancy across those members.
+                        wrapper_members = {
+                            'asian_lines': ('asian_handicap', 'spreads', 'handicap', 'asian_total', 'totals'),
+                            'american_derivatives': ('spreads', 'moneyline', 'totals'),
+                        }.get(base_fam_chk, ())
+                        if wrapper_members:
+                            wrap_prefix = f"{(prof.league or '').upper().strip()}|{prof.scope}|{base_fam_chk}:"
+                            open_alias_keys.extend(ok_k for ok_k in open_decisions_ts_map.keys() if str(ok_k).startswith(wrap_prefix))
+                            for mem_fam in wrapper_members:
+                                open_alias_keys.append(self.get_canonical_key(prof.league, prof.scope, mem_fam))
+                                open_alias_keys.extend(canonical_segment_aliases(prof.league, prof.scope, mem_fam))
                         latest_open_ts = max((open_decisions_ts_map.get(ok, '') for ok in open_alias_keys), default='')
                         has_open_post_grad = bool(latest_open_ts and latest_open_ts >= grad_ts)
 
