@@ -1,15 +1,15 @@
 # Live Stake market coverage
 
-Checked: 2026-12-03T16:42:39.494389+00:00
+Checked: 2026-12-03T17:02:46.461332+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
 | League | Observed titles | Activity unverified | Offered now | Complete 10/10 | Incomplete offered | Evaluated | Funding supported | Ready now | Issued today |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| NFL | 74 | 1 | 43 | 0 | 43 | 16 | 3 | 0 | 1 |
-| NHL | 70 | 5 | 62 | 0 | 62 | 43 | 2 | 0 | 7 |
+| NFL | 74 | 1 | 43 | 0 | 43 | 16 | 3 | 2 | 1 |
+| NHL | 70 | 5 | 62 | 0 | 62 | 43 | 2 | 1 | 7 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| NBA | 132 | 3 | 103 | 0 | 103 | 46 | 3 | 0 | 10 |
+| NBA | 132 | 3 | 103 | 0 | 103 | 46 | 3 | 2 | 10 |
 | WNBA | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 Current stages require outcome-level evidence; original issuance, settlement and feedback are explicitly historical. 10/10 records observed execution, not proven profitability or automatic model promotion.
@@ -82,7 +82,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | 4th Quarter - Draw No Bet | standard | quarter_4 | offered_now | 9/10 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | verified 8/8 | verified 8/8 | partial 8/9 | 0 |
 | NBA | 4th Quarter - Handicap | standard | quarter_4 | offered_now | 9/10 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | verified 10/10 | verified 10/10 | partial 10/11 | 0 |
 | NBA | 4th Quarter - Odd/Even | standard | quarter_4 | offered_now | 1/10 | not_observed 0/12 | verified 12/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | 4th Quarter - Total | standard | quarter_4 | offered_now | 7/10 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | 4th Quarter - Total | standard | quarter_4 | offered_now | 7/10 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | verified 4/4 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | 4th Quarter - Winning Margin | standard | quarter_4 | offered_now | 0/10 | not_observed 0/18 | not_observed 0/18 | not_observed 0/18 | not_observed 0/18 | not_observed 0/18 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | Any Team Total Maximum Consecutive Points | standard | regulation | offered_now | 0/10 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | Any team to win both halves | standard | regulation | offered_now | 0/10 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
@@ -103,7 +103,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | Halftime/Fulltime | standard | regulation | offered_now | 0/10 | not_observed 0/54 | not_observed 0/54 | not_observed 0/54 | not_observed 0/54 | not_observed 0/54 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | Handicap (Incl. Overtime) | standard | full_game | offered_now | 9/10 | verified 66/66 | verified 66/66 | verified 66/66 | verified 66/66 | verified 66/66 | verified 66/66 | verified 66/66 | verified 89/89 | verified 89/89 | partial 89/90 | 0 |
 | NBA | Handicap (including OT) & Total (including OT) | standard | regulation | offered_now | 0/10 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/24 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | Highest Scoring Half | standard | regulation | offered_now | 0/10 | not_observed 0/9 | not_observed 0/9 | not_observed 0/9 | not_observed 0/9 | not_observed 0/9 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | Highest Scoring Half | standard | regulation | offered_now | 0/10 | not_observed 0/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | Highest Scoring Quarter | standard | regulation | offered_now | 0/10 | not_observed 0/25 | not_observed 0/25 | not_observed 0/25 | not_observed 0/25 | not_observed 0/25 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | Highest scoring quarter - total | standard | regulation | offered_now | 0/10 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | Indiana Pacers Total (Incl. Overtime) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
@@ -169,7 +169,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NFL | 2nd Quarter - 1x2 | standard | quarter_2 | offered_now | 1/10 | not_observed 0/3 | verified 3/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 2nd Quarter - Draw No Bet | standard | quarter_2 | offered_now | 3/10 | partial 1/2 | verified 2/2 | partial 1/2 | partial 1/2 | partial 1/2 | verified 1/1 | verified 1/1 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 2nd Quarter - Handicap | standard | quarter_2 | offered_now | 5/10 | partial 2/6 | verified 6/6 | partial 2/6 | partial 2/6 | partial 2/6 | verified 2/2 | verified 2/2 | verified 25/25 | verified 23/23 | partial 23/24 | 1 |
-| NFL | 2nd Quarter - Total | standard | quarter_2 | offered_now | 5/10 | partial 3/6 | verified 6/6 | partial 3/6 | partial 3/6 | partial 3/6 | verified 3/3 | verified 3/3 | verified 9/9 | verified 9/9 | partial 9/10 | 0 |
+| NFL | 2nd Quarter - Total | standard | quarter_2 | offered_now | 5/10 | partial 2/6 | verified 6/6 | partial 2/6 | partial 2/6 | partial 2/6 | verified 2/2 | verified 2/2 | verified 9/9 | verified 9/9 | partial 9/10 | 0 |
 | NFL | 3rd Quarter - 1x2 | standard | quarter_3 | offered_now | 1/10 | not_observed 0/3 | verified 3/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 3rd Quarter - Draw No Bet | standard | quarter_3 | offered_now | 1/10 | not_observed 0/2 | verified 2/2 | not_observed 0/2 | not_observed 0/2 | not_observed 0/2 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 3rd Quarter - Handicap | standard | quarter_3 | offered_now | 3/10 | not_observed 0/6 | verified 6/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/0 | not_observed 0/0 | verified 19/19 | verified 19/19 | awaiting_measurement 19/20 | 0 |
@@ -289,6 +289,6 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | Winnipeg Jets Total | standard | regulation | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NHL | moneyline | swishMarkets.matchMarkets | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/52 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | spread | swishMarkets.matchMarkets | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/60 | activity_unverified 0/60 | activity_unverified 0/60 | activity_unverified 0/60 | activity_unverified 0/60 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NHL | goals against | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/876 | activity_unverified 0/876 | activity_unverified 0/876 | activity_unverified 0/876 | activity_unverified 0/876 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NHL | plus minus | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/1412 | activity_unverified 0/1412 | activity_unverified 0/1412 | activity_unverified 0/1412 | activity_unverified 0/1412 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NHL | goals against | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/878 | activity_unverified 0/878 | activity_unverified 0/878 | activity_unverified 0/878 | activity_unverified 0/878 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NHL | plus minus | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/1414 | activity_unverified 0/1414 | activity_unverified 0/1414 | activity_unverified 0/1414 | activity_unverified 0/1414 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | shutouts | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/102 | activity_unverified 0/102 | activity_unverified 0/102 | activity_unverified 0/102 | activity_unverified 0/102 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
