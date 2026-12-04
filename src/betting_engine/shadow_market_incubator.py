@@ -345,9 +345,11 @@ def load_graduated_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
                         d_ep = _iso_epoch_or_zero(d_at) or 1.0
                         if d_sk:
                             demoted_ts_map[d_sk] = max(demoted_ts_map.get(d_sk, 0.0), d_ep)
+                        # Dormant Market Eviction is emitted only when 0 bets occurred; its games column may carry the
+                        # post-grad fixture count (e.g. 7), so classify by reason rather than games == 0.
                         is_synthetic_zero_bet = (
-                            int(d_games or 0) == 0
-                            and ("Dormant Market Eviction" in str(d_reason or "") or "Silent Market Discovery" in str(d_reason or ""))
+                            "Dormant Market Eviction" in str(d_reason or "")
+                            or (int(d_games or 0) == 0 and "Silent Market Discovery" in str(d_reason or ""))
                         )
                         if is_synthetic_zero_bet:
                             # Synthetic 0-bet dormancy applies only to its exact segment_key, never cross-purging active sibling aliases
@@ -540,6 +542,9 @@ def _is_synthetic_zero_bet_dormancy(info: Any) -> bool:
     """True for synthetic 0-bet dormancy rows that must apply only to their exact segment_key."""
     if not isinstance(info, dict):
         return False
+    if 'Dormant Market Eviction' in str(info.get('reason') or ''):
+        # Dormancy eviction is by construction 0 bets; games may hold the fixture count.
+        return True
     try:
         games_v = int(info.get('games') or 0)
     except (TypeError, ValueError):

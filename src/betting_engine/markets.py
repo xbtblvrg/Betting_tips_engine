@@ -230,11 +230,14 @@ class Polymarket:
                 allrows.extend((e,m) for e in d)
                 if len(d)<100:return allrows,False
             return allrows,True
-        POLYMARKET_SPORT_ALIASES={'CFB':'NCAAF','CBB':'NCAAM','NCAAB':'NCAAM','CWBB':'NCAAW'}
+        POLYMARKET_SPORT_ALIASES={'CFB':'NCAAF','CBB':'NCAAM','NCAAB':'NCAAM','CWBB':'NCAAW',
+                                  'LAL':'LALIGA','BUN':'BUNDESLIGA','SEA':'SERIEA'}
         def _pm_league(s):
-            raw=s.get('sport','').upper()
+            raw=str(s.get('sport') or '').upper()
             return POLYMARKET_SPORT_ALIASES.get(raw,raw)
-        wanted=[s for s in sports if _pm_league(s) in LEAGUES]
+        # Gate on the full supported universe: the module-level LEAGUES binding is the
+        # core set imported before extended game leagues are enabled.
+        wanted=[s for s in sports if _pm_league(s) in SUPPORTED_MODEL_LEAGUES]
         with ThreadPoolExecutor(max_workers=5) as pool:
             futures={pool.submit(league_events,s):_pm_league(s) for s in wanted}
             for f in as_completed(futures):

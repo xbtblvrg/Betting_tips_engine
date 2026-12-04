@@ -1162,8 +1162,61 @@ class UnifiedMarketUniverse:
                         # Synonym spellings (e.g. both_teams_score <-> both_score) book identical live activity; count
                         # any same-league/same-scope open decision whose terminal family token is a synonym.
                         open_alias_keys.extend(_dormancy_synonym_open_keys(prof.league, prof.scope, base_fam_chk, list(open_decisions_ts_map.keys())))
-                        latest_open_ts = max((open_decisions_ts_map.get(ok, '') for ok in open_alias_keys), default='')
-                        has_open_post_grad = bool(latest_open_ts and latest_open_ts >= grad_ts)
+                        # Format-robust synonym scan: same league (case-insensitive), same normalized scope, terminal family
+                        # token in the same synonym group (e.g. both_teams_score <-> both_score), across any key prefix.
+                        _dorm_syn_groups = (
+                            ('both_score', 'both_teams_score', 'both_teams_to_score', 'btts'),
+                            ('draw_no_bet', 'dnb'),
+                            ('three_way', '1x2'),
+                        )
+                        _dorm_syn = {base_fam_chk}
+                        for _grp in _dorm_syn_groups:
+                            if base_fam_chk in _grp:
+                                _dorm_syn = set(_grp)
+                                break
+                        try:
+                            _dorm_scope = self.normalize_scope(prof.scope)
+                        except Exception:
+                            _dorm_scope = str(prof.scope or '').lower().strip()
+                        for ok_k in list(open_decisions_ts_map.keys()):
+                            _parts = str(ok_k).split('|')
+                            if len(_parts) < 3 or _parts[0].upper().strip() != wrap_lg:
+                                continue
+                            try:
+                                _ok_scope = self.normalize_scope(_parts[1])
+                            except Exception:
+                                _ok_scope = _parts[1].lower().strip()
+                            if _ok_scope == _dorm_scope and _parts[-1].split(':')[-1].lower().strip() in _dorm_syn:
+                                open_alias_keys.append(ok_k)
+
+                        def _dorm_ts_epoch(ts_v: Any) -> float:
+                            if not ts_v:
+                                return 0.0
+                            try:
+                                s_v = str(ts_v).strip().replace('Z', '+00:00')
+                                if len(s_v) > 10 and s_v[10] == ' ':
+                                    s_v = s_v[:10] + 'T' + s_v[11:]
+                                dt_v = datetime.fromisoformat(s_v)
+                                if dt_v.tzinfo is None:
+                                    dt_v = dt_v.replace(tzinfo=timezone.utc)
+                                return dt_v.timestamp()
+                            except Exception:
+                                return 0.0
+
+                        latest_open_ts = max((open_decisions_ts_map.get(ok, '') or '' for ok in open_alias_keys), default='')
+                        grad_ep_chk = _dorm_ts_epoch(grad_ts)
+                        has_open_post_grad = False
+                        for ok in dict.fromkeys(open_alias_keys):
+                            o_ts = open_decisions_ts_map.get(ok, '')
+                            if not o_ts:
+                                continue
+                            o_ep = _dorm_ts_epoch(o_ts)
+                            if o_ep > 0.0 and (grad_ep_chk <= 0.0 or o_ep >= grad_ep_chk):
+                                has_open_post_grad = True
+                                break
+                            if str(o_ts) >= str(grad_ts):
+                                has_open_post_grad = True
+                                break
 
                         MIN_FIXTURE_OPPORTUNITIES = 5
                         if games_since_grad >= MIN_FIXTURE_OPPORTUNITIES and not has_open_post_grad:

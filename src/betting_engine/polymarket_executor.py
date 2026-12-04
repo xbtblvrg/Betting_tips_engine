@@ -465,12 +465,13 @@ class PolymarketAutonomousExecutor:
                         continue
                     d_games_cnt = int((d_info or {}).get("games") or 0)
                     d_reason_str = str((d_info or {}).get("reason") or "")
-                    if (
-                        has_grad_match
-                        and d_k not in graduated
-                        and d_games_cnt == 0
-                        and ("Dormant Market Eviction" in d_reason_str or "Silent Market Discovery" in d_reason_str)
-                    ):
+                    is_synthetic_dormancy = (
+                        "Dormant Market Eviction" in d_reason_str
+                        or (d_games_cnt == 0 and "Silent Market Discovery" in d_reason_str)
+                    )
+                    if is_synthetic_dormancy and (d_k not in seg_keys or (has_grad_match and d_k not in graduated)):
+                        # Synthetic 0-bet dormancy applies only to its exact segment_key; a row matched merely via
+                        # normalize_segment_key (e.g. bivariate_derivatives:both_teams_score) never blocks an active sibling (both_score).
                         # Synthetic 0-bet dormancy on an alias (e.g. asian_lines) must not block an actively graduated sibling (e.g. spreads)
                         continue
                     if not has_grad_match and has_active_tier34_universe and not is_in_active_demoted:
