@@ -32,6 +32,31 @@ import sqlite3
 from typing import Any, Dict, List, Optional, Set, Tuple
 from contextlib import closing
 
+
+# Contract families that are the same wager under different spellings. Live activity booked under any
+# spelling (bare, scope-prefixed or wrapper-prefixed key) is activity for every member of the group.
+_DORMANCY_SYNONYM_FAMILY_GROUPS: Tuple[frozenset, ...] = (
+    frozenset(('both_score', 'both_teams_score', 'both_teams_to_score', 'btts')),
+    frozenset(('draw_no_bet', 'dnb')),
+    frozenset(('three_way', '1x2')),
+)
+
+
+def _dormancy_synonym_open_keys(league: Any, scope: Any, base_family: Any, open_keys: Any) -> List[Any]:
+    """Return keys from open_keys in the same league/scope whose terminal family token is a synonym of base_family."""
+    fam = str(base_family or '').lower().strip().split(':')[-1]
+    group = next((g for g in _DORMANCY_SYNONYM_FAMILY_GROUPS if fam in g), None)
+    if not group:
+        return []
+    prefix = f"{str(league or '').upper().strip()}|{scope}|"
+    out: List[Any] = []
+    for ok_k in open_keys:
+        ok_s = str(ok_k)
+        if ok_s.startswith(prefix) and ok_s[len(prefix):].split(':')[-1].lower().strip() in group:
+            out.append(ok_k)
+    return out
+
+
 from .providers import DATA
 
 
@@ -1134,6 +1159,9 @@ class UnifiedMarketUniverse:
                         # Equivalent-contract siblings (e.g. asian_handicap <-> spreads under bare, scope-prefixed and
                         # wrapper-prefixed keys) book the same live activity; judge dormancy across all of them.
                         open_alias_keys.extend(dormancy_sibling_alias_keys(prof.league, prof.scope, base_fam_chk))
+                        # Synonym spellings (e.g. both_teams_score <-> both_score) book identical live activity; count
+                        # any same-league/same-scope open decision whose terminal family token is a synonym.
+                        open_alias_keys.extend(_dormancy_synonym_open_keys(prof.league, prof.scope, base_fam_chk, list(open_decisions_ts_map.keys())))
                         latest_open_ts = max((open_decisions_ts_map.get(ok, '') for ok in open_alias_keys), default='')
                         has_open_post_grad = bool(latest_open_ts and latest_open_ts >= grad_ts)
 
