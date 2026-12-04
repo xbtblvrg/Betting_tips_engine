@@ -1117,13 +1117,20 @@ class UnifiedMarketUniverse:
                         wrapper_members = {
                             'asian_lines': ('asian_handicap', 'spreads', 'handicap', 'asian_total', 'totals'),
                             'american_derivatives': ('spreads', 'moneyline', 'totals'),
+                            'bivariate_derivatives': ('both_score', 'both_teams_score', 'both_teams_to_score', 'draw_no_bet', 'double_chance', 'three_way'),
                         }.get(base_fam_chk, ())
+                        # Any '<family>:<member>' keys booked under this family count as its own activity
+                        # (generic for every container family, including ones not enumerated above).
+                        wrap_lg = (prof.league or '').upper().strip()
+                        wrap_prefix = f"{wrap_lg}|{prof.scope}|{base_fam_chk}:"
+                        open_alias_keys.extend(ok_k for ok_k in open_decisions_ts_map.keys() if str(ok_k).startswith(wrap_prefix))
                         if wrapper_members:
-                            wrap_prefix = f"{(prof.league or '').upper().strip()}|{prof.scope}|{base_fam_chk}:"
-                            open_alias_keys.extend(ok_k for ok_k in open_decisions_ts_map.keys() if str(ok_k).startswith(wrap_prefix))
                             for mem_fam in wrapper_members:
                                 open_alias_keys.append(self.get_canonical_key(prof.league, prof.scope, mem_fam))
                                 open_alias_keys.extend(canonical_segment_aliases(prof.league, prof.scope, mem_fam))
+                                open_alias_keys.append(f"{wrap_lg}|{prof.scope}|{mem_fam}")
+                                open_alias_keys.append(f"{wrap_lg}|{prof.scope}|{prof.scope}:{mem_fam}")
+                                open_alias_keys.append(f"{wrap_lg}|{prof.scope}|{base_fam_chk}:{mem_fam}")
                         # Equivalent-contract siblings (e.g. asian_handicap <-> spreads under bare, scope-prefixed and
                         # wrapper-prefixed keys) book the same live activity; judge dormancy across all of them.
                         open_alias_keys.extend(dormancy_sibling_alias_keys(prof.league, prof.scope, base_fam_chk))
