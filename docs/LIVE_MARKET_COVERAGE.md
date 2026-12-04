@@ -1,13 +1,13 @@
 # Live Stake market coverage
 
-Checked: 2026-12-04T21:16:14.602554+00:00
+Checked: 2026-12-04T23:27:30.997217+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
 | League | Observed titles | Activity unverified | Offered now | Complete 10/10 | Incomplete offered | Evaluated | Funding supported | Ready now | Issued today |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| NFL | 19 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 |
-| NHL | 19 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 5 |
+| NFL | 19 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| NHL | 19 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | NBA | 58 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | WNBA | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
@@ -74,12 +74,12 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | Utah Jazz Total (Incl. Overtime) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NBA | Washington Wizards Total (Incl. Overtime) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NBA | Winner (Incl. Overtime) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 16/16 | verified 16/16 | awaiting_measurement 16/17 | 0 |
-| NFL | 1st Quarter - Handicap | standard | quarter_1 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 25/25 | verified 20/20 | awaiting_measurement 20/21 | 1 |
+| NFL | 1st Quarter - Handicap | standard | quarter_1 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 25/25 | verified 20/20 | awaiting_measurement 20/21 | 0 |
 | NFL | 2nd Half - 1x2 (Incl. Overtime) | standard | half_2_ot | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 2/2 | verified 2/2 | awaiting_measurement 2/3 | 0 |
-| NFL | 2nd Quarter - Handicap | standard | quarter_2 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 30/30 | verified 25/25 | awaiting_measurement 25/26 | 2 |
+| NFL | 2nd Quarter - Handicap | standard | quarter_2 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 30/30 | verified 25/25 | awaiting_measurement 25/26 | 0 |
 | NFL | 2nd Quarter - Total | standard | quarter_2 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 9/9 | verified 9/9 | awaiting_measurement 9/10 | 0 |
 | NFL | 3rd Quarter - Handicap | standard | quarter_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 19/19 | verified 19/19 | awaiting_measurement 19/20 | 0 |
-| NFL | 4th Quarter - Handicap | standard | quarter_4 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 27/27 | verified 27/27 | awaiting_measurement 27/28 | 1 |
+| NFL | 4th Quarter - Handicap | standard | quarter_4 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 27/27 | verified 27/27 | awaiting_measurement 27/28 | 0 |
 | NFL | Baltimore Ravens Total (Incl. Overtime) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NFL | Cincinnati Bengals Total (Incl. Overtime) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NFL | Handicap (Incl. Overtime) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 16/16 | verified 16/16 | awaiting_measurement 16/17 | 0 |
@@ -100,9 +100,9 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | 2nd Period - Total | standard | period_2 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 27/27 | verified 27/27 | awaiting_measurement 27/28 | 0 |
 | NHL | 3rd Period - 1x2 | standard | period_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 10/10 | verified 10/10 | awaiting_measurement 10/11 | 0 |
 | NHL | 3rd Period - Double Chance | standard | period_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 2/2 | verified 2/2 | awaiting_measurement 2/3 | 0 |
-| NHL | 3rd Period - Handicap | standard | period_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 59/59 | verified 56/56 | awaiting_measurement 56/57 | 3 |
+| NHL | 3rd Period - Handicap | standard | period_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 59/59 | verified 56/56 | awaiting_measurement 56/57 | 0 |
 | NHL | 3rd Period - Total | standard | period_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 26/26 | verified 26/26 | awaiting_measurement 26/27 | 0 |
-| NHL | Double Chance | standard | regulation | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 11/11 | verified 9/9 | awaiting_measurement 9/10 | 2 |
+| NHL | Double Chance | standard | regulation | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 11/11 | verified 9/9 | awaiting_measurement 9/10 | 0 |
 | NHL | Handicap (Incl. Overtime and Penalties) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 28/28 | verified 28/28 | awaiting_measurement 28/29 | 0 |
 | NHL | Minnesota Wild Total | standard | regulation | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NHL | New York Rangers Total | standard | regulation | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
