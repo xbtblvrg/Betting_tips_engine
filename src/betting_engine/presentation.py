@@ -219,8 +219,29 @@ _KNOWN_TABS_DEFAULT = frozenset(set(_GROUP_LABELS) - {'winner', 'outright'})
 _KNOWN_TABS_NHL = frozenset({'main', 'player props', 'periods', 'goals', 'combo'})
 
 
+_GAME_ID_LEAGUE_RE = re.compile(r'^([A-Z][A-Z0-9_]*):')
+
+
+def _tip_league(t):
+    """Return the tip's league, falling back to the verified game_id prefix.
+
+    An explicit non-empty league is always authoritative. The fallback is used
+    only when league is missing, and only for prefixes that are known Stake
+    leagues, e.g. 'NBA:401909452' -> 'NBA'.
+    """
+    league = t.get('league')
+    if isinstance(league, str) and league.strip():
+        return league
+    game_id = t.get('game_id')
+    if isinstance(game_id, str):
+        match = _GAME_ID_LEAGUE_RE.match(game_id)
+        if match and match.group(1) in STAKE_LEAGUE_PATHS:
+            return match.group(1)
+    return league if league else None
+
+
 def stake_market(t):
-    league=t.get('league')
+    league=_tip_league(t)
     note=_LEAGUE_SCOPE_NOTES.get(league, _DEFAULT_SCOPE_NOTE)
     scope,kind=split_market(t['market'])
     if kind in ('three_way','double_chance','both_score') or t.get('market') in ('three_way','double_chance','both_score'):
