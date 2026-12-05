@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import copy
+import logging
 import fcntl
 import hashlib
 import json
@@ -390,6 +391,8 @@ class ProviderRouter:
         entry = self._entry(state, route); entry['failures'] += 1
         entry.update(status=kind, evidence_sha256=evidence, last_observed_at=now,
                      next_probe_at=now + self._backoff(entry['failures'], preferred_probe=kind in {'weekly_quota', 'quota'}))
+        logging.getLogger(__name__).warning('[PROVIDER_ROUTE] %s (%s) %s; failures=%d, next probe in %.0fs',
+            route['id'], route['provider'], kind, entry['failures'], entry['next_probe_at'] - now)
         if route['provider'] == 'codex' and kind in {'weekly_quota', 'quota'}:
             episode = state['quota_episode']
             if not episode or episode.get('resolved_at') is not None:
@@ -408,6 +411,9 @@ class ProviderRouter:
         if not _pin(evidence) or model != route['model']:
             raise ValueError('Provider success must bind the exact verified model and retained evidence')
         entry = self._entry(state, route)
+        if entry.get('status') != 'available':
+            logging.getLogger(__name__).info('[PROVIDER_ROUTE] %s (%s) available again after %s failures (was %s)',
+                route['id'], route['provider'], entry.get('failures'), entry.get('status'))
         entry.update(status='available', verified_at=now, last_observed_at=now, evidence_sha256=evidence, failures=0,
                      next_probe_at=now + self.policy['verification_ttl_seconds'])
         if route['id'] == self.policy['routes'][0]['id'] and state['quota_episode']:

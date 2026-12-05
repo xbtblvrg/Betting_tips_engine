@@ -5,6 +5,7 @@ outside every coding workspace; the live sports workers do not depend on it.
 """
 import hashlib
 import json
+import logging
 from pathlib import Path
 import re
 import tempfile
@@ -17,6 +18,15 @@ from datetime import datetime
 from .delivery import read_json
 from .io_utils import atomic_json
 from .ai_delegation import file_lock
+
+log = logging.getLogger(__name__)
+_last_selection = {'id': None}
+
+
+def _excerpt(result, limit=300):
+    """Readable one-line provider CLI error excerpt for the verbose log."""
+    text = str(result.get('stderr') or '').strip() or str(result.get('stdout') or '').strip()
+    return ' '.join(text.split())[:limit]
 
 
 class ProviderUnavailable(RuntimeError):
@@ -123,6 +133,11 @@ class RuntimeTransport:
                     'Reply exactly OK. Do not call any tools.', timeout=timeout_seconds)
             status_code, answer = decode('agy', result, expected_model=model)
             ok = (status_code == 'received_unreviewed' and answer is not None and answer.strip().startswith('OK'))
+            if ok:
+                log.debug('[PROVIDER_PROBE] agy %s OK', model)
+            else:
+                log.warning('[PROVIDER_PROBE] agy %s unavailable (rc=%s, state=%s): %s', model,
+                            result.get('returncode'), status_code, _excerpt(result))
             if str(uuid.UUID(operation_id)) != operation_id:
                 raise ValueError('Invalid provider probe operation ID')
             record = {'operation_id': operation_id, 'provider': provider, 'requested_model': model,
@@ -159,6 +174,11 @@ class RuntimeTransport:
                   and list(models) == [model] and models[model].get('canonicalModel') == model)
         except (ValueError, TypeError, AttributeError):
             ok = False
+        if ok:
+            log.debug('[PROVIDER_PROBE] claude %s OK', model)
+        else:
+            log.warning('[PROVIDER_PROBE] claude %s unavailable (rc=%s): %s', model,
+                        result.get('returncode'), _excerpt(result))
         if str(uuid.UUID(operation_id)) != operation_id:
             raise ValueError('Invalid provider probe operation ID')
         record = {'operation_id': operation_id, 'provider': provider, 'requested_model': model,
@@ -252,6 +272,10 @@ class ProviderRuntime:
             'claude_fallback' if selected['provider'] == 'claude' else
             'codex_fallback' if selected['provider'] == 'codex' else
             'agy_fallback' if selected['provider'] == 'agy' else 'gpt_fallback')
+        selected_id = selected['id'] if selected else None
+        if selected_id != _last_selection['id']:
+            log.info('[PROVIDER_SELECTION] %s -> %s (%s)', _last_selection['id'], selected_id, status['state'])
+            _last_selection['id'] = selected_id
         atomic_json(self.folder / 'status.json', status)
         return status
 
@@ -371,6 +395,7 @@ def run_ai_step(worker, schema, output, prefix, prompt, timeout=1200,
                 # across startup, reset, fallback and subprocess execution.
                 reserve = getattr(router, 'policy', {}).get('transport_timeout_seconds', 35) + 15
                 if deadline - time.monotonic() <= reserve:
+                    log.warning('[AI_STEP] %s: no provider available within remaining step budget (tried=%s)', prefix.name, tried)
                     raise ProviderUnavailable('Provider unavailable within remaining step budget; retry retains all prior evidence')
                 progress = router.periodic_tick(max_actions=1)
                 route = router.get_selection()
@@ -382,6 +407,7 @@ def run_ai_step(worker, schema, output, prefix, prompt, timeout=1200,
             if not route or tried.get(route['id'], 0) >= 2 or (require_codex and route['provider'] not in ('codex', 'agy')):
                 if isinstance(progress, dict) and progress.get('actions', 0) > 0:
                     continue
+                log.warning('[AI_STEP] %s: no provider available (tried=%s)', prefix.name, tried)
                 raise ProviderUnavailable('Provider unavailable; retained step will retry after the next bounded availability check')
             # Controlled deputy delegation (project_contract.json:947): when an implementation
             # task's target source files exceed the bounded CLI ARG_MAX source bundle (>175 KB)
@@ -415,6 +441,7 @@ def run_ai_step(worker, schema, output, prefix, prompt, timeout=1200,
                       'started_at_epoch': time.time(), 'log_prefix': step.name,
                       'phase': prefix.name, 'state': 'running'}
             records.append(record)
+            log.info('[AI_STEP] %s start provider=%s model=%s', step.name, route['provider'], route['model'])
             atomic_json(Path(str(prefix) + '.providers.json'), records)
             if output.exists():
                 if output.is_symlink() or not output.is_file():
@@ -546,10 +573,13 @@ def run_ai_step(worker, schema, output, prefix, prompt, timeout=1200,
                 record.update(state='completed', finished_at_epoch=time.time(),
                               output_sha256=hashlib.sha256(output.read_bytes()).hexdigest())
                 router.report_success(route['id'], record['output_sha256'], route['model'])
+                log.info('[AI_STEP] %s completed provider=%s model=%s in %.0fs', step.name, route['provider'],
+                         route['model'], record['finished_at_epoch'] - record['started_at_epoch'])
                 worker._last_ai_provider = {'provider': route['provider'], 'model': route['model']}
                 return record
             except ProviderUnavailable as exc:
                 record.update(state='capacity_wait', finished_at_epoch=time.time())
+                log.info('[AI_STEP] %s capacity_wait provider=%s model=%s: %s', step.name, route['provider'], route['model'], exc)
                 # If capacity is locally in use (lock busy), do not burn secondary quotas via cascade.
                 # Raise ProviderUnavailable so controller reschedules a clean retry for this provider.
                 if 'capacity is in use' in str(exc) or 'in use' in str(exc):
@@ -559,6 +589,8 @@ def run_ai_step(worker, schema, output, prefix, prompt, timeout=1200,
             except (RuntimeError, TimeoutError) as exc:
                 observation = failure_observation(step, exc)
                 record.update(state='failed', finished_at_epoch=time.time(), observation=observation)
+                log.warning('[AI_STEP] %s failed provider=%s model=%s kind=%s code=%s: %s', step.name, route['provider'],
+                            route['model'], observation.get('kind'), observation.get('code'), str(exc)[:300])
                 router.report_failure(route['id'], observation)
                 # A provider failure cannot turn a code/test defect into a retry.
                 # Only verified quota errors merit immediate in-step failover.
@@ -567,6 +599,8 @@ def run_ai_step(worker, schema, output, prefix, prompt, timeout=1200,
             except Exception as exc:
                 record.update(state='failed', finished_at_epoch=time.time(),
                               exception_type=type(exc).__name__)
+                log.warning('[AI_STEP] %s error provider=%s model=%s %s: %s', step.name, route['provider'],
+                            route['model'], type(exc).__name__, str(exc)[:300])
                 raise
     finally:
         atomic_json(Path(str(prefix) + '.providers.json'), records)

@@ -14,7 +14,7 @@
   "engineering_poll_seconds": 3600,
   "resource_capacity": {
     "enabled": true,
-    "max_workers": 1,
+    "max_workers": 3,
     "cpu_soft_target": 75,
     "cpu_high_water": 80,
     "memory_reserve_gib": 2,

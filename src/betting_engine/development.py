@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import fcntl
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -144,8 +145,9 @@ def _maintenance_path_token(path):
         return ('missing',)
 
 
-def _run_observed_quota(run):
-    """True when a provider quota was hit, or no provider produced any output.
+def _run_provider_block(run):
+    """'quota' when a provider quota was hit, 'all_failed' when no provider produced
+    any output, else None.
 
     Either way every further attempt would copy a fresh workspace and fail the
     same way, so admissions must pause globally instead of per-task retries.
@@ -156,12 +158,22 @@ def _run_observed_quota(run):
             loaded = json.loads(path.read_text(encoding='utf-8'))
             rows.extend(row for row in (loaded if isinstance(loaded, list) else []) if isinstance(row, dict))
     except (OSError, ValueError, TypeError):
-        return False
+        return None
     for row in rows:
         observation = row.get('observation')
         if isinstance(observation, dict) and observation.get('kind') in ('quota', 'weekly_quota'):
-            return True
-    return bool(rows) and all(row.get('state') == 'failed' for row in rows)
+            return 'quota'
+    return 'all_failed' if rows and all(row.get('state') == 'failed' for row in rows) else None
+
+
+def _run_observed_quota(run):
+    """Backward-compatible boolean form of :func:`_run_provider_block`."""
+    return _run_provider_block(run) is not None
+
+
+# A transient non-quota provider failure pauses admissions briefly; a verified
+# quota (or explicit provider_failure) keeps the long cadence-based pause.
+TRANSIENT_PROVIDER_BACKOFF_SECONDS = 1800
 
 
 CLAUDE_CAPACITY_DEFER_SECONDS = 1800
@@ -1629,6 +1641,7 @@ class DevelopmentWorker:
                 self.state.setdefault('recovery_events', []).append({'task_id': task['id'], **row['recovery_work']})
                 self.state['recovery_events'] = self.state['recovery_events'][-100:]
             row.update(state='running', attempts=row.get('attempts', 0) + 1, started_at=now.isoformat(), previous_run_id=row.get('run_id'), run_id=rid)
+            logging.getLogger(__name__).info('[DEV_RUN] start task=%s run=%s attempt=%s', task['id'], rid, row['attempts'])
             self.save()
             if self._parallel_child:
                 self.workspace = self.folder / 'workspaces' / rid
@@ -1778,6 +1791,15 @@ class DevelopmentWorker:
                     self.state['recovery_events'] = self.state['recovery_events'][-100:]
                 row.update(updated_at=result['finished_at'], summary=result.get('summary'), remaining=result.get('remaining', []))
                 atomic_json(run / 'run.json', result)
+                try:
+                    _dur = (parse_time(result['finished_at']) - parse_time(result['started_at'])).total_seconds()
+                except Exception:
+                    _dur = -1.0
+                logging.getLogger(__name__).log(
+                    logging.INFO if result.get('state') == 'candidate_ready' else logging.WARNING,
+                    '[DEV_RUN] finish task=%s run=%s state=%s class=%s phase=%s in %.0fs: %s', task['id'], rid,
+                    result.get('state'), result.get('failure_class'), result.get('failure_phase'), _dur,
+                    str(result.get('error') or result.get('summary') or '')[:300])
                 self.state.setdefault('runs', []).append(result)
                 self.state['runs'] = self.state['runs'][-100:]
                 # Infrastructure failures apply a global admission backoff;
@@ -1787,12 +1809,16 @@ class DevelopmentWorker:
                 completed_provider = _run_last_completed_provider(run)
                 if completed_provider:
                     self.state['last_ai_provider'] = completed_provider
-                if result.get('failure_class') == 'provider_failure' or (
-                        result.get('state') != 'candidate_ready' and _run_observed_quota(run)):
+                block = None if result.get('state') == 'candidate_ready' else _run_provider_block(run)
+                if result.get('failure_class') == 'provider_failure' or block:
                     # An exhausted provider quota must pause all admissions; otherwise
                     # every task retry copies a fresh workspace and fails again.
-                    self.state['infrastructure_retry_at'] = (utcnow() + timedelta(
-                        seconds=self.config.get('cadence_seconds', 3600))).isoformat()
+                    pause = (self.config.get('cadence_seconds', 3600)
+                             if result.get('failure_class') == 'provider_failure' or block == 'quota'
+                             else min(TRANSIENT_PROVIDER_BACKOFF_SECONDS, self.config.get('cadence_seconds', 3600)))
+                    self.state['infrastructure_retry_at'] = (utcnow() + timedelta(seconds=pause)).isoformat()
+                    logging.getLogger(__name__).warning('[DEV_ADMISSION] global admission backoff until %s after task=%s (%s)',
+                        self.state['infrastructure_retry_at'], task['id'], result.get('failure_class'))
                 elif not self._parallel_child:
                     self.state.pop('infrastructure_retry_at', None)
                 delay = (max(30, self.config.get('queue_poll_seconds', 60)) if report else
@@ -1984,6 +2010,9 @@ PREVIOUS CANDIDATE (read-only repair evidence if present): {self.folder/'runs'/s
                                     wait_at = self.state.get('claude_capacity_wait_at')
                                     if (wait_at and (utcnow() - parse_time(wait_at)).total_seconds() < CLAUDE_CAPACITY_DEFER_SECONDS
                                             and _claude_lock_busy(self.root)):
+                                        if time.monotonic() - getattr(self, '_claude_defer_logged', 0.0) > 600:
+                                            self._claude_defer_logged = time.monotonic()
+                                            logging.getLogger(__name__).info('[DEV_ADMISSION] deferring new runs: single Claude slot busy after capacity wait')
                                         break
                                     # Claude has a single slot: while it is the provider actually
                                     # serving, extra lanes only copy workspaces and capacity-wait.

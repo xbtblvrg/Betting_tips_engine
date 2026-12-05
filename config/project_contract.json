@@ -949,6 +949,12 @@
     "token_leak_remediation": "Quota-aware candidate selection, probe reasoning effort set to low, max_parallel reduced from 6 to 2, context bundling pruned.",
     "safety_guards": "EvidenceGuard, 294 DOM tests, 307 Python tests, and score regression checks remain mandatory. Betting forecasting and decisions remain 100% deterministic local Python/ML algorithms without LLM dependencies."
   },
+  "ai_primary_brain_directive_20261206": {
+    "directive": "User directive (2026-12-06): agy CLI 1.5.25 removed gemini-4-argon-high and gemini-3.8-flash-high. Google Antigravity (agy / Gemini 4 Carbon High, gemini-4-carbon-high) is the Primary Quant Brain, lead developer and final supervisor. Its fallback on the development/review layer is Codex (gpt-6-astra), with Claude (claude-opus-5-5) also available alongside Codex. Model synthesis defaults to Codex (gpt-6-astra), then Claude, then agy. This supersedes the model names in ai_primary_fallback_directive_20261005 and ai_primary_brain_directive_20261006.",
+    "hierarchy": "Primary Brain: Google Antigravity (agy / gemini-4-carbon-high); Fallback: Codex (gpt-6-astra); Also available: Claude (claude-opus-5-5); Tertiary: Grok.",
+    "configuration": "config/provider_recovery.json routes and config/ai_delegation.json providers.agy are the runtime source of truth.",
+    "safety_guards": "EvidenceGuard, score regression checks and full test suites remain mandatory. Betting forecasting and decisions remain deterministic local Python/ML algorithms without LLM dependencies."
+  },
   "smart_autonomous_self_improving_engine_20261005": {
     "directive": "Smart autonomous self-improving quant engine. Prime optimization objectives: positive ROI, high bet volume (minimum 100 distinct funded recommendations per Budapest calendar day), deep market coverage, portfolio diversification, and a consistent daily cumulative PnL uptrend.",
     "dual_strategy": {

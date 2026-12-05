@@ -484,12 +484,15 @@ def test_development_runner_single_worker_config_and_learning_guard(tmp_path: Pa
     root = Path(__file__).resolve().parents[1]
     runner_cfg = json.loads((root / "config/development_runner.json").read_text(encoding="utf-8"))
 
-    # Preserves ledger max_parallel=6 while bounding actual adaptive workers to 1 (eliminating claude.lock self-collision)
+    # Preserves ledger max_parallel=6 while bounding adaptive workers to at most one per AI provider
+    # (Gemini, Codex, Claude). claude.lock self-collision is handled by the development admission gate
+    # (single lane while Claude is the serving provider; deferral while the Claude slot is busy).
     assert runner_cfg["max_parallel"] == 6
     assert runner_cfg["resource_capacity"]["enabled"] is True
-    assert runner_cfg["resource_capacity"]["max_workers"] == 1
-    assert parallel_limit(runner_cfg) == 1
-    assert parse_resource_config(runner_cfg)["slots"] == 1
+    workers = runner_cfg["resource_capacity"]["max_workers"]
+    assert 1 <= workers <= 3
+    assert parallel_limit(runner_cfg) == workers
+    assert parse_resource_config(runner_cfg)["slots"] == workers
 
     # Null max_task_retry_backoff_seconds activates development.py's 1h..24h (86400s) exponential backoff branch
     assert runner_cfg.get("max_task_retry_backoff_seconds") is None

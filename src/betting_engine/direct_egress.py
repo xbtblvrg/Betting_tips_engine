@@ -38,6 +38,7 @@ _IFACE_TTL = 60.0
 _CONFIG_TTL = 60.0
 
 _lock = threading.Lock()
+_logged_hosts: set = set()
 _iface_cache: tuple[float, str | None] = (0.0, None)
 _config_cache: tuple[float, tuple[str, ...]] = (0.0, ())
 
@@ -122,6 +123,7 @@ try:  # httpcore is an httpx dependency; its stream class is internal.
     class _BoundBackend(httpcore.SyncBackend):
         def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
             try:
+                _log_route(host.decode() if isinstance(host, bytes) else str(host))
                 sock = _connect(host, port, timeout, physical_interface())
             except OSError as exc:
                 raise httpcore.ConnectError(str(exc)) from exc
@@ -176,11 +178,18 @@ class _Response:
         return False
 
 
+def _log_route(host: str) -> None:
+    if host not in _logged_hosts:
+        _logged_hosts.add(host)
+        log.info('[DIRECT_EGRESS] %s routed via %s (bypassing VPN)', host, physical_interface() or 'default route')
+
+
 def urlopen(request, timeout=10):
     """``urllib.request.urlopen`` replacement: direct hosts bypass the VPN."""
     url = request.full_url if isinstance(request, urllib.request.Request) else str(request)
     if not (is_direct(url) and _AVAILABLE and sys.platform == 'darwin'):
         return urllib.request.urlopen(request, timeout=timeout)
+    _log_route(urllib.parse.urlsplit(url).hostname or '')
     headers = dict(request.header_items()) if isinstance(request, urllib.request.Request) else {}
     method = request.get_method() if isinstance(request, urllib.request.Request) else 'GET'
     data = request.data if isinstance(request, urllib.request.Request) else None
