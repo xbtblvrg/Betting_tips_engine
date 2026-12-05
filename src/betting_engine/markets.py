@@ -8,7 +8,11 @@ import json,re,hashlib,unicodedata,math
 from .domain import Game,utcnow,parse_time,LEAGUES
 from .contracts import _enable_extended_game_leagues
 _enable_extended_game_leagues()
-SUPPORTED_MODEL_LEAGUES = frozenset((*LEAGUES, 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'CHALLENGER'))
+from . import domain as _domain
+# `LEAGUES` above was bound before extended leagues were enabled; union the live
+# post-extension universe and pin NCAAW (extended league, CWBB series) explicitly.
+SUPPORTED_MODEL_LEAGUES = frozenset((*LEAGUES, *tuple(getattr(_domain, 'LEAGUES', ()) or ()),
+                                     'LALIGA', 'BUNDESLIGA', 'SERIEA', 'CHALLENGER', 'NCAAW'))
 from .providers import Fetcher,DATA
 from .team_identity import exact_team_name_match, team_name_variants
 
@@ -230,7 +234,7 @@ class Polymarket:
                 allrows.extend((e,m) for e in d)
                 if len(d)<100:return allrows,False
             return allrows,True
-        POLYMARKET_SPORT_ALIASES={'CFB':'NCAAF','CBB':'NCAAM','NCAAB':'NCAAM','CWBB':'NCAAW',
+        POLYMARKET_SPORT_ALIASES={'CFB':'NCAAF','CBB':'NCAAM','NCAAB':'NCAAM','CWBB':'NCAAW','WCBB':'NCAAW','NCAAWB':'NCAAW',
                                   'LAL':'LALIGA','BUN':'BUNDESLIGA','SEA':'SERIEA'}
         def _pm_league(s):
             raw=str(s.get('sport') or '').upper()
@@ -350,7 +354,7 @@ class StakeSportsbook:
     }
     TOURNAMENT_BY_LEAGUE = {
         'NBA':'nba','WNBA':'wnba','MLB':'mlb','NHL':'nhl','NFL':'nfl',
-        'NCAAF':'ncaa','NCAAM':'ncaa','NCAAW':'ncaa-women-regular-season',
+        'NCAAF':'ncaa-regular','NCAAM':'ncaa-regular-season','NCAAW':'ncaa-women-regular-season',
         'MLS':'major-league-soccer','EPL':'premier-league','UCL':'uefa-champions-league',
         'LALIGA':'la-liga','BUNDESLIGA':'bundesliga','SERIEA':'serie-a',
     }
@@ -358,7 +362,7 @@ class StakeSportsbook:
         'NBA': 'basketball/usa/nba', 'WNBA': 'basketball/usa/wnba',
         'MLB': 'baseball/usa/mlb', 'NHL': 'ice-hockey/usa/nhl',
         'NFL': 'american-football/usa/nfl',
-        'NCAAF':'american-football/usa/ncaa-regular','NCAAM':'basketball/usa/ncaa','NCAAW':'basketball/usa/ncaa-women-regular-season',
+        'NCAAF':'american-football/usa/ncaa-regular','NCAAM':'basketball/usa/ncaa-regular-season','NCAAW':'basketball/usa/ncaa-women-regular-season',
         'MLS': 'soccer/usa/major-league-soccer',
         'EPL': 'soccer/england/premier-league',
         'UCL': 'soccer/international-clubs/uefa-champions-league',

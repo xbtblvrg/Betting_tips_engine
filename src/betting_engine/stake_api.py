@@ -15,7 +15,10 @@ SPORTS={'NBA':'basketball','NFL':'american-football','MLB':'baseball','NHL':'ice
         'NCAAF':'american-football','NCAAM':'basketball','EPL':'soccer','UCL':'soccer','MLS':'soccer',
         'LALIGA':'soccer','BUNDESLIGA':'soccer','SERIEA':'soccer',
         'ATP':'tennis','WTA':'tennis','NCAAW':'basketball','CHALLENGER':'tennis'}
-TOURNAMENTS={'NBA':'nba','NFL':'nfl','MLB':'mlb','NHL':'nhl','WNBA':'wnba','NCAAF':'ncaa','NCAAM':'ncaa',
+# College leagues use Stake's observed in-season slugs (mirrors markets LEAGUE_PATH).
+# The bare 'ncaa' basketball slug is the postseason container; it stays
+# reachable via TOURNAMENT_ALIASES and college_league() discovery.
+TOURNAMENTS={'NBA':'nba','NFL':'nfl','MLB':'mlb','NHL':'nhl','WNBA':'wnba','NCAAF':'ncaa-regular','NCAAM':'ncaa-regular-season',
              'NCAAW':'ncaa-women-regular-season',
              'EPL':'premier-league','UCL':'uefa-champions-league','MLS':'major-league-soccer',
              'LALIGA':'la-liga','BUNDESLIGA':'bundesliga','SERIEA':'serie-a'}
@@ -59,9 +62,10 @@ def archived_json(fetcher,url,ttl):
 
 def college_league(sport,t):
     text=(str(t.get('name',''))+' '+str(t.get('slug',''))).lower()
-    if not re.search(r'\bncaa\b',text):return None
+    # Accept compact college tokens ('ncaaw', 'ncaam') used in some Stake slugs.
+    if not re.search(r'\bncaa[wm]?\b',text):return None
     if sport=='american-football':return 'NCAAF'
-    if sport=='basketball':return 'NCAAW' if re.search(r'\bwomen(?:s)?\b|\bwbb\b',text) else 'NCAAM'
+    if sport=='basketball':return 'NCAAW' if re.search(r'\bwomen(?:s)?\b|\bwbb\b|\bwcbb\b|\bncaaw\b',text) else 'NCAAM'
     # Preserve every other observed college sport as inventory. This label does
     # not opt it into a different sport's probability or settlement model.
     return 'NCAA_'+sport.upper().replace('-','_')+('_WOMEN' if re.search(r'\bwomen(?:s)?\b',text) else '')
@@ -314,7 +318,11 @@ def _seed_titles_compatible(old_name, r_name):
 def league_fixtures(fetcher,league,registry=None):
     """Union schedule and tournament fixture list; conflicts remain blocked."""
     cat=TOURNAMENT_CATEGORIES.get(league, 'usa')
-    registry=registry if registry is not None else [{'slug':TOURNAMENTS[league],'sport':SPORTS[league],'category':cat,'league_path':f'{SPORTS[league]}/{cat}/{TOURNAMENTS[league]}'}]
+    # An empty discovered registry (tournaments() default when discovery
+    # faulted or the row was missing) must not suppress the documented path
+    # of a fixed league; that would silently yield zero fixtures/markets.
+    if not registry and (registry is None or league in TOURNAMENTS):
+        registry=[{'slug':TOURNAMENTS[league],'sport':SPORTS[league],'category':cat,'league_path':f'{SPORTS[league]}/{cat}/{TOURNAMENTS[league]}'}]
     merged={};sources=[];issues=[];success=0
     for t in registry:
         category=t.get('category') or cat

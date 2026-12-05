@@ -118,26 +118,42 @@ def verify_publication(tip,now,active_settings=None,max_quote_age=MAX_QUOTE_AGE_
         settings.update(minimum_roi=guard['minimum_roi'],recommendation_policy=policy,model_pick_sizing_policy=model_sizing,model_pick_allocation_policy=guard.get('model_pick_allocation_policy','one_per_game_v1'))
         if selection_policy in ('continuous_probability_v2', 'continuous_probability_v3', 'continuous_probability_v4'):settings['family_selection_policy']=selection_policy
         if outcome!='legacy':settings['outcome_sizing_policy']=outcome
+        _active_injected=[]
         for key in ('fallback_clv_gate','clv_min_games','min_odds','capital_defense','alpha_acceleration','solid_alpha_ceiling'):
             if key in guard.get('sizing_settings',{}):settings[key]=guard['sizing_settings'][key]
-            elif active_settings is not None and key in active_settings:settings[key]=active_settings[key]
+            elif active_settings is not None and key in active_settings:
+                settings[key]=active_settings[key];_active_injected.append(key)
         receipt_cap=sizing['maximum_stake']
         receipt_max_bet=settings['max_bet']
-        rem_cap=receipt_cap
-        if settings.get('alpha_acceleration') and sizing.get('outcome_adjustment',{}).get('caps',{}).get('remaining') is not None:
-            rem_cap=max(rem_cap,sizing['outcome_adjustment']['caps']['remaining'])
-        if settings.get('alpha_acceleration') and guard.get('sizing_settings',{}).get('max_bet'):
-            settings['max_bet']=max(settings['max_bet'],guard['sizing_settings']['max_bet'])
-        def _reproduce(cap,max_bet):
-            trial={**settings,'max_bet':max_bet}
+        def _reproduce(base,cap,max_bet):
+            trial={**base,'max_bet':max_bet}
             return size_recommendation(tip,trial,cap,sizing['related_contracts']) if policy!='strict' or outcome!='legacy' else stake_assessment(tip['stress_probability'],tip['push_probability'],tip['reference_odds'],trial,sizing['maximum_stake'],sizing['related_contracts'])
         # Alpha acceleration may widen the caps, but a receipt clamped at its
         # own recorded maximum_stake must still reproduce under that recorded
         # cap. Every candidate comes from the receipt or the reviewed guard,
         # and acceptance still requires an exact match with the full receipt.
-        candidates=[(rem_cap,settings['max_bet'])]
-        for candidate in ((receipt_cap,receipt_max_bet),(rem_cap,receipt_max_bet),(receipt_cap,settings['max_bet'])):
-            if candidate not in candidates:candidates.append(candidate)
+        def _plans(base):
+            base=dict(base)
+            rem_cap=receipt_cap
+            if base.get('alpha_acceleration') and sizing.get('outcome_adjustment',{}).get('caps',{}).get('remaining') is not None:
+                rem_cap=max(rem_cap,sizing['outcome_adjustment']['caps']['remaining'])
+            if base.get('alpha_acceleration') and guard.get('sizing_settings',{}).get('max_bet'):
+                base['max_bet']=max(base['max_bet'],guard['sizing_settings']['max_bet'])
+            caps=[(rem_cap,base['max_bet'])]
+            for candidate in ((receipt_cap,receipt_max_bet),(rem_cap,receipt_max_bet),(receipt_cap,base['max_bet'])):
+                if candidate not in caps:caps.append(candidate)
+            return [(base,cap,max_bet) for cap,max_bet in caps]
+        candidates=_plans(settings)
+        # Live active_settings fallbacks were never part of the reviewed
+        # evidence. A receipt sized before such a key existed or changed must
+        # still reproduce under the purely reviewed configuration.
+        if _active_injected:
+            reviewed_only=dict(settings)
+            for key in _active_injected:
+                if key in DEFAULT_SETTINGS:reviewed_only[key]=DEFAULT_SETTINGS[key]
+                else:reviewed_only.pop(key,None)
+            for candidate in _plans(reviewed_only):
+                if candidate not in candidates:candidates.append(candidate)
         reproduced=_reproduce(*candidates[0])
         if reproduced!=sizing or stake!=reproduced.get('amount'):
             for candidate in candidates[1:]:
