@@ -320,3 +320,42 @@ def test_auto_sync_clears_graduated_json_and_sqlite(isolated_env):
     # Verify JSON file is purged
     loaded_json = json.loads(grad_json.read_text(encoding="utf-8"))
     assert 'MLB|full_game|totals' not in loaded_json, "Degraded market must be removed from graduated_markets.json"
+
+
+def _insert_silent_candidate(db_path, seg_key, admitted_at):
+    league, scope, family = seg_key.split('|')
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("INSERT INTO incubated_wagers (id, league, scope, family, captured_at, status) VALUES ('w_act_' || ?, 'NBA', 'full_game', 'spreads', datetime('now'), 'open')", (seg_key,))
+        conn.execute("""
+            INSERT INTO demoted_markets (
+                id, segment_key, league, scope, family, sub_family,
+                demoted_at, rolling_roi, rolling_pnl, games, reason, stats,
+                incubated_model_id, model_archetype, historical_roi, historical_sample_size,
+                incubation_phase, admitted_to_incubator_at
+            ) VALUES (?, ?, ?, ?, ?, ?, '2026-10-20T00:00:00Z', -0.10, -2.00, 5, 'Demoted', '{}',
+                      ?, 'ExtremeValueGumbelModel', 0.06, 20, 'incubating_with_new_model', ?)
+        """, ('d_' + seg_key, seg_key, league, scope, family, family, 'model_' + seg_key, admitted_at))
+
+
+def test_tier2_silent_model_released_after_one_week(isolated_env):
+    """A Tier 2 model with 0 wagers for >7 days in an in-season league frees its market slot."""
+    tmp_path, db_path, eng_db = isolated_env
+    incubator = ShadowMarketIncubator(data_dir=tmp_path, db_path=db_path)
+    _insert_silent_candidate(db_path, 'NBA|quarter_2|three_way', '2026-10-31T00:00:00Z')   # 8 days before as_of
+    res = incubator.evaluate_tier2_lifecycle(as_of="2026-11-08T00:00:00Z")
+    assert any(e['segment_key'] == 'NBA|quarter_2|three_way' for e in res['evicted_stagnant'])
+    with sqlite3.connect(str(db_path)) as conn:
+        row = conn.execute("SELECT incubation_phase, reason FROM demoted_markets WHERE segment_key = 'NBA|quarter_2|three_way'").fetchone()
+    assert row[0] == 'research_training' and 'Inactivity Eviction' in row[1]
+
+
+def test_tier2_silent_model_kept_within_first_week(isolated_env):
+    """A Tier 2 model incubating for less than a week is not evicted for inactivity."""
+    tmp_path, db_path, eng_db = isolated_env
+    incubator = ShadowMarketIncubator(data_dir=tmp_path, db_path=db_path)
+    _insert_silent_candidate(db_path, 'NBA|quarter_4|three_way', '2026-11-03T00:00:00Z')   # 5 days before as_of
+    res = incubator.evaluate_tier2_lifecycle(as_of="2026-11-08T00:00:00Z")
+    assert not any(e['segment_key'] == 'NBA|quarter_4|three_way' for e in res['evicted_stagnant'])
+    with sqlite3.connect(str(db_path)) as conn:
+        row = conn.execute("SELECT incubation_phase FROM demoted_markets WHERE segment_key = 'NBA|quarter_4|three_way'").fetchone()
+    assert row[0] == 'incubating_with_new_model'

@@ -1148,7 +1148,17 @@ class DevelopmentWorker:
                     if (isinstance(d_gate, dict)
                             and d_gate.get('source_run_id') == minfo.get('run_id')
                             and d_gate.get('state') in ('awaiting_changed_evidence', 'evidence_invalid')
-                            and not minfo.get('runtime_failure_gate')):
+                            and (not minfo.get('runtime_failure_gate')
+                                 or (minfo['runtime_failure_gate'] or {}).get('state') == 'released')):
+                        minfo['runtime_failure_gate'] = dict(d_gate)
+                    # An operator/governor release of a parked task (the blocking
+                    # cause was fixed) must reach the in-memory row; otherwise the
+                    # next save would silently restore the stale gate.
+                    m_gate = minfo.get('runtime_failure_gate')
+                    if (isinstance(d_gate, dict) and d_gate.get('state') == 'released'
+                            and isinstance(m_gate, dict)
+                            and m_gate.get('source_run_id') == d_gate.get('source_run_id')
+                            and m_gate.get('state') in ('awaiting_changed_evidence', 'evidence_invalid')):
                         minfo['runtime_failure_gate'] = dict(d_gate)
         except Exception:
             pass

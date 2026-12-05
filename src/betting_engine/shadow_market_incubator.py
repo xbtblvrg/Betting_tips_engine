@@ -531,6 +531,12 @@ def load_demoted_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
         return {}
 
 
+# Tier 2 slot recycling: silent/low-activity incubating models release their market
+# so model synthesis can try a new candidate (previously 14d / 21d).
+TIER2_INACTIVITY_EVICT_HOURS = 168.0
+TIER2_LOW_ACTIVITY_EVICT_HOURS = 336.0
+
+
 def evaluate_tier2_lifecycle(data_dir: Path = DATA, db_path: Optional[Path] = None, as_of: Optional[str] = None) -> Dict[str, Any]:
     """Convenience module-level entrypoint for Tier 2 lifecycle and eviction review."""
     incubator = ShadowMarketIncubator(data_dir=data_dir, db_path=db_path)
@@ -2932,19 +2938,20 @@ class ShadowMarketIncubator:
                             continue
 
                         # Rule 3D: Inactivity Eviction (Dead / Silent Model Guard)
-                        # Requires at least 14 days (336 hours) of total inactivity across multiple weekly game cycles
-                        # to protect models against regular sports calendar gaps (e.g. NFL midweek, NCAAF weekly cadence, tennis breaks).
+                        # A silent model in an in-season league blocks new synthesis for its market.
+                        # One full week (covers weekly NFL/NCAAF cadence) without a single shadow
+                        # wager frees the slot; off-season leagues are protected above (dormant).
                         if league in active_leagues:
-                            if inc_hours > 336.0 and n_live == 0 and n_open == 0:
-                                reason_msg = f"Tier 2 Inactivity Eviction: 0 wagers generated across {inc_hours:.1f}h (>=14d) incubation; reset to Tier 1 R&D"
+                            if inc_hours > TIER2_INACTIVITY_EVICT_HOURS and n_live == 0 and n_open == 0:
+                                reason_msg = f"Tier 2 Inactivity Eviction: 0 wagers generated across {inc_hours:.1f}h (>={TIER2_INACTIVITY_EVICT_HOURS/24:.0f}d) incubation; reset to Tier 1 R&D"
                                 updates.append(('research_training', None, None, None, reason_msg, d_id, seg_key))
                                 evicted_stagnant.append({'segment_key': seg_key, 'live_roi': 0.0, 'live_pnl': 0.0, 'n_live': 0})
                                 if mid:
                                     evicted_models_to_reject.append((seg_key, str(mid), reason_msg))
                                     evicted_jobs_to_enqueue.append((seg_key, league, reason_msg, 0.0, 0.0, 0))
                                 continue
-                            if inc_hours > 504.0 and n_live < 5 and n_open == 0:
-                                reason_msg = f"Tier 2 Insufficient Activity Eviction: Only {n_live} wagers across {inc_hours:.1f}h (>=21d) incubation; reset to Tier 1 R&D"
+                            if inc_hours > TIER2_LOW_ACTIVITY_EVICT_HOURS and n_live < 5 and n_open == 0:
+                                reason_msg = f"Tier 2 Insufficient Activity Eviction: Only {n_live} wagers across {inc_hours:.1f}h (>={TIER2_LOW_ACTIVITY_EVICT_HOURS/24:.0f}d) incubation; reset to Tier 1 R&D"
                                 updates.append(('research_training', None, None, None, reason_msg, d_id, seg_key))
                                 evicted_stagnant.append({'segment_key': seg_key, 'live_roi': live_roi, 'live_pnl': live_pnl, 'n_live': n_live})
                                 if mid:

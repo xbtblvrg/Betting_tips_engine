@@ -1804,7 +1804,7 @@ class {class_name}(BaseCandidateModel):
                     agy_cfg = dict(policy.get('providers', {}).get('agy', {}))
                     if agy_cfg.get('enabled') and not self._is_provider_circuit_open('agy'):
                         from .agy_development import acquire_agy_slot
-                        agy_model = agy_cfg.get('primary_fallback_model') or agy_cfg.get('model', 'gemini-3.8-flash-high')
+                        agy_model = agy_cfg.get('primary_fallback_model') or agy_cfg.get('model', 'gemini-4-carbon-high')
                         locks_dir = self._locks_dir()
                         with acquire_agy_slot(locks_dir, timeout=30.0) as (acq_ok, slot_id):
                             if acq_ok:
