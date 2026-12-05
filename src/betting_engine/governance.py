@@ -121,12 +121,30 @@ def verify_publication(tip,now,active_settings=None,max_quote_age=MAX_QUOTE_AGE_
         for key in ('fallback_clv_gate','clv_min_games','min_odds','capital_defense','alpha_acceleration','solid_alpha_ceiling'):
             if key in guard.get('sizing_settings',{}):settings[key]=guard['sizing_settings'][key]
             elif active_settings is not None and key in active_settings:settings[key]=active_settings[key]
-        rem_cap=sizing['maximum_stake']
+        receipt_cap=sizing['maximum_stake']
+        receipt_max_bet=settings['max_bet']
+        rem_cap=receipt_cap
         if settings.get('alpha_acceleration') and sizing.get('outcome_adjustment',{}).get('caps',{}).get('remaining') is not None:
             rem_cap=max(rem_cap,sizing['outcome_adjustment']['caps']['remaining'])
         if settings.get('alpha_acceleration') and guard.get('sizing_settings',{}).get('max_bet'):
             settings['max_bet']=max(settings['max_bet'],guard['sizing_settings']['max_bet'])
-        reproduced=size_recommendation(tip,settings,rem_cap,sizing['related_contracts']) if policy!='strict' or outcome!='legacy' else stake_assessment(tip['stress_probability'],tip['push_probability'],tip['reference_odds'],settings,sizing['maximum_stake'],sizing['related_contracts'])
+        def _reproduce(cap,max_bet):
+            trial={**settings,'max_bet':max_bet}
+            return size_recommendation(tip,trial,cap,sizing['related_contracts']) if policy!='strict' or outcome!='legacy' else stake_assessment(tip['stress_probability'],tip['push_probability'],tip['reference_odds'],trial,sizing['maximum_stake'],sizing['related_contracts'])
+        # Alpha acceleration may widen the caps, but a receipt clamped at its
+        # own recorded maximum_stake must still reproduce under that recorded
+        # cap. Every candidate comes from the receipt or the reviewed guard,
+        # and acceptance still requires an exact match with the full receipt.
+        candidates=[(rem_cap,settings['max_bet'])]
+        for candidate in ((receipt_cap,receipt_max_bet),(rem_cap,receipt_max_bet),(receipt_cap,settings['max_bet'])):
+            if candidate not in candidates:candidates.append(candidate)
+        reproduced=_reproduce(*candidates[0])
+        if reproduced!=sizing or stake!=reproduced.get('amount'):
+            for candidate in candidates[1:]:
+                alternative=_reproduce(*candidate)
+                if alternative==sizing and stake==alternative.get('amount'):
+                    reproduced=alternative
+                    break
         if reproduced!=sizing or stake!=reproduced['amount']:
             _missing='<missing>'
             def _leaf_diffs(a,b,path=''):

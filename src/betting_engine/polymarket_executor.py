@@ -187,17 +187,7 @@ class PolymarketAutonomousExecutor:
                 signature_type=1,
                 builder_config=clob_builder_cfg,
             )
-            if hasattr(c, "create_or_derive_api_creds"):
-                derived_creds = c.create_or_derive_api_creds()
-            elif hasattr(c, "derive_api_key"):
-                try:
-                    derived_creds = c.derive_api_key()
-                except Exception:
-                    derived_creds = c.create_api_key() if hasattr(c, "create_api_key") else None
-            elif hasattr(c, "create_api_key"):
-                derived_creds = c.create_api_key()
-            else:
-                derived_creds = None
+            derived_creds = self._derive_api_creds_with_retry(c)
             c.set_api_creds(derived_creds)
             self.client = c
             self.is_v2 = is_v2
@@ -207,6 +197,59 @@ class PolymarketAutonomousExecutor:
         except Exception as exc:
             log.error(f"Failed to initialize Polymarket CLOB client: {exc}. Operating in dry-run mode.")
             self.dry_run = True
+
+    @staticmethod
+    def _is_transient_clob_error(exc: BaseException) -> bool:
+        """True for network-level / retryable CLOB failures (no HTTP response, 429, 5xx)."""
+        if hasattr(exc, "status_code"):
+            status = getattr(exc, "status_code", None)
+            if status is None:
+                return True
+            try:
+                code = int(status)
+            except (TypeError, ValueError):
+                return False
+            return code == 429 or 500 <= code < 600
+        if isinstance(exc, (ConnectionError, TimeoutError)):
+            return True
+        name = type(exc).__name__
+        return any(tok in name for tok in ("Timeout", "Connect", "Network", "Transport"))
+
+    @staticmethod
+    def _derive_creds_once(c: Any) -> Any:
+        """Single attempt at L2 credential derivation (original resolution order)."""
+        if hasattr(c, "create_or_derive_api_creds"):
+            return c.create_or_derive_api_creds()
+        if hasattr(c, "derive_api_key"):
+            try:
+                return c.derive_api_key()
+            except Exception:
+                return c.create_api_key() if hasattr(c, "create_api_key") else None
+        if hasattr(c, "create_api_key"):
+            return c.create_api_key()
+        return None
+
+    def _derive_api_creds_with_retry(self, c: Any) -> Any:
+        """Derives L2 creds, retrying only transient network faults with bounded backoff."""
+        try:
+            attempts = int(os.getenv("POLYMARKET_CLOB_INIT_ATTEMPTS", "3"))
+        except (TypeError, ValueError):
+            attempts = 3
+        attempts = max(1, min(attempts, 6))
+        backoff = 0.5
+        for attempt in range(1, attempts + 1):
+            try:
+                return self._derive_creds_once(c)
+            except Exception as exc:
+                if attempt >= attempts or not self._is_transient_clob_error(exc):
+                    raise
+                delay = backoff * (2 ** (attempt - 1))
+                log.warning(
+                    f"Transient Polymarket CLOB credential derivation failure "
+                    f"(attempt {attempt}/{attempts}): {exc}; retrying in {delay:.1f}s."
+                )
+                time.sleep(delay)
+        raise RuntimeError("Polymarket CLOB credential derivation exhausted retries")
 
     def _ensure_table_exists(self):
         """Guarantees polymarket_orders schema is present with indices."""

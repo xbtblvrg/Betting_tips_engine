@@ -253,8 +253,15 @@ def tournaments(fetcher):
             if league:
                 slug=t.get('slug','')
                 raw_cat = t.get('category')
-                cat_str = (raw_cat.get('slug') or raw_cat.get('name') or '') if isinstance(raw_cat, dict) else (raw_cat or '')
-                cat = str(cat_str).strip() or TOURNAMENT_CATEGORIES.get(league, 'usa')
+                # Only a lowercase URL slug may enter an endpoint path; display
+                # names ('USA', 'United States') would build invalid fixture URLs.
+                cat_str = raw_cat.get('slug') if isinstance(raw_cat, dict) else raw_cat
+                cat_str = str(cat_str or '').strip().lower()
+                if league in TOURNAMENTS or not re.fullmatch(r'[a-z0-9-]+', cat_str):
+                    # Fixed leagues have one documented Stake category (mirrors LEAGUE_PATH).
+                    cat = TOURNAMENT_CATEGORIES.get(league, 'usa')
+                else:
+                    cat = cat_str
                 result.setdefault(league,[]).append({**t,'sport':sport,'category':cat,'league_path':f'{sport}/{cat}/{slug}'})
                 available.add(league)
         if not has_fault:
