@@ -100,6 +100,15 @@ PROP_EXCLUSIONS = (
     'hit', 'hits', 'error', 'errors', 'home run', 'homerun'
 )
 
+# Whole-token matching: substring matching rejected legitimate team-scoped
+# markets whose team names embed a prop token (e.g. 'Cardinals' -> 'card',
+# 'Whitworth' -> 'hit').
+_PROP_EXCLUSION_RE = re.compile(
+    r'(?<![a-z0-9])(?:'
+    + '|'.join(re.escape(p) for p in sorted(PROP_EXCLUSIONS, key=len, reverse=True))
+    + r')(?![a-z0-9])'
+)
+
 
 def _stake_contract_rejection(market):
     outcomes = market.get('outcomes')
@@ -112,7 +121,7 @@ def _stake_contract_rejection(market):
         return 'invalid_market_identity'
     name_lower = str(market.get('name') or '').lower()
     cleaned = re.sub(r'\(incl\.\s*overtime\s*(?:and|&)\s*penalties\)', '', name_lower).strip()
-    if any(p in cleaned for p in PROP_EXCLUSIONS):
+    if _PROP_EXCLUSION_RE.search(cleaned):
         return 'unsupported_statistical_prop'
     return None
 
@@ -288,8 +297,27 @@ class Polymarket:
         return result,issues
 
 
+_GRADUATION_LEAGUE_ALIASES = {
+    'CBB': 'NCAAM', 'NCAAB': 'NCAAM', 'NCAAMB': 'NCAAM',
+    'CFB': 'NCAAF',
+    'CWBB': 'NCAAW', 'WCBB': 'NCAAW', 'NCAAWB': 'NCAAW',
+}
+
+
+def _graduation_league(value):
+    raw = str(value or '').strip().upper()
+    return _GRADUATION_LEAGUE_ALIASES.get(raw, raw)
+
+
+def _graduation_scope(value):
+    text = str(value or '').strip().lower()
+    text = re.sub(r'^\(?\s*incl\.?\s*', '', text).rstrip(')').strip()
+    return re.sub(r'\s+', ' ', text)
+
+
 def _market_is_graduated(g_meta, league, scope, base, name):
-    if g_meta.get('league') != league or g_meta.get('scope') != scope:
+    if (_graduation_league(g_meta.get('league')) != _graduation_league(league)
+            or _graduation_scope(g_meta.get('scope')) != _graduation_scope(scope)):
         return False
     stats = g_meta.get('stats', {})
     if isinstance(stats, str):
@@ -603,6 +631,9 @@ class StakeSportsbook:
                             'Double Chance':'double_chance',
                             'Asian Handicap':'spreads',
                             'Asian Total':'totals',
+                            # Stake soccer publishes the regular-time over/under
+                            # without an '(Incl. Regular Time)' suffix.
+                            'Total':'totals',
                         })
                     if league in ('ATP', 'WTA', 'CHALLENGER'):
                         full_derived.update({
