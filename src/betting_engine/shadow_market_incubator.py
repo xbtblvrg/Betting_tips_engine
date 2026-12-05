@@ -1863,7 +1863,8 @@ class ShadowMarketIncubator:
                 try:
                     import urllib.request
                     req = urllib.request.Request(src_url, headers={'User-Agent': 'BettingResearch/0.2'})
-                    with urllib.request.urlopen(req, timeout=3.0) as resp:
+                    from .direct_egress import urlopen as _direct_urlopen
+                    with _direct_urlopen(req, timeout=3.0) as resp:
                         body = json.loads(resp.read().decode('utf-8'))
                 except Exception:
                     body = None

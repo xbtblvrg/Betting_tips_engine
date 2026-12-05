@@ -167,7 +167,8 @@ class SoccerPeriodDataLoader:
         url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{slug}/summary?event={event_id}"
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "BettingQuantEngine/1.0"})
-            with urllib.request.urlopen(req, timeout=6) as resp:
+            from .direct_egress import urlopen as _direct_urlopen
+            with _direct_urlopen(req, timeout=6) as resp:
                 raw_bytes = resp.read()
                 payload = json.loads(raw_bytes.decode("utf-8"))
                 sha = hashlib.sha256(raw_bytes).hexdigest()

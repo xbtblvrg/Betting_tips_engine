@@ -1,0 +1,8 @@
+{
+  "description": "Public sports-data hosts that bypass the full-tunnel VPN (bound to the physical interface). Their CDN (Akamai) blocks VPN exit IPs. Empty list = everything uses the VPN as before.",
+  "direct_hosts": [
+    "site.api.espn.com",
+    "site.web.api.espn.com",
+    "sports.core.api.espn.com"
+  ]
+}

@@ -58,7 +58,8 @@ def refresh(data_dir, now=None, fetch=None):
         urls = [f'https://site.api.espn.com/apis/site/v2/sports/{path}/scoreboard?dates={day}&limit=1000' for day in dates]
         try:
             events = []
-            with httpx.Client(timeout=8, follow_redirects=True) as client:
+            from .direct_egress import httpx_mounts
+            with httpx.Client(timeout=8, follow_redirects=True, mounts=httpx_mounts()) as client:
                 for url in urls:
                     if fetch: payload = fetch(url)
                     else:

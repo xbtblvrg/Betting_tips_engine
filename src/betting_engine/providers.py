@@ -52,7 +52,8 @@ class Fetcher:
     def __init__(self, root=DATA):
         self.root=Path(root)/'raw'; self.root.mkdir(parents=True,exist_ok=True)
         limits = httpx.Limits(max_keepalive_connections=20, max_connections=40, keepalive_expiry=30.0)
-        self.client=httpx.Client(timeout=httpx.Timeout(15.0, connect=5.0, read=10.0, write=10.0), limits=limits, follow_redirects=True, headers={'User-Agent':'BettingResearch/0.2'})
+        from .direct_egress import httpx_mounts
+        self.client=httpx.Client(timeout=httpx.Timeout(15.0, connect=5.0, read=10.0, write=10.0), limits=limits, follow_redirects=True, headers={'User-Agent':'BettingResearch/0.2'}, mounts=httpx_mounts())
     def get(self,url,ttl=3600):
         key=hashlib.sha256(url.encode()).hexdigest(); m=self.root/(key+'.json')
         previous=json.loads(m.read_text()) if m.exists() else None

@@ -68,8 +68,9 @@ def _players_match(home: str, away: str, p1: str, p2: str) -> Optional[Tuple[boo
 def _fetch_url_json(url: str, timeout: int = 4) -> Optional[Dict[str, Any]]:
     """Quick helper to fetch JSON with strict timeout."""
     try:
+        from .direct_egress import urlopen as _direct_urlopen
         req = urllib.request.Request(url, headers={'User-Agent': 'Mozilla/5.0'})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _direct_urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode('utf-8'))
     except Exception:
         return None

@@ -275,7 +275,8 @@ class SettlementSupervisor:
                             _eid = gid.split(':', 1)[1]
                             _url = f"https://site.api.espn.com/apis/site/v2/sports/{_ESPN_PATHS[league]}/summary?event={_eid}"
                             _req = _ureq.Request(_url, headers={'User-Agent': 'Mozilla/5.0'})
-                            with _ureq.urlopen(_req, timeout=5) as _resp:
+                            from .direct_egress import urlopen as _direct_urlopen
+                            with _direct_urlopen(_req, timeout=5) as _resp:
                                 _body = json.loads(_resp.read().decode('utf-8'))
                             _st = ((_body.get('header') or {}).get('competitions') or [{}])[0].get('status', {}).get('type', {})
                             _sname = str(_st.get('name') or '')
