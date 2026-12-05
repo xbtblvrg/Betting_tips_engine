@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-04T23:27:30.997217+00:00
+Checked: 2026-12-05T03:56:57.362507+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -100,9 +100,9 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | 2nd Period - Total | standard | period_2 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 27/27 | verified 27/27 | awaiting_measurement 27/28 | 0 |
 | NHL | 3rd Period - 1x2 | standard | period_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 10/10 | verified 10/10 | awaiting_measurement 10/11 | 0 |
 | NHL | 3rd Period - Double Chance | standard | period_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 2/2 | verified 2/2 | awaiting_measurement 2/3 | 0 |
-| NHL | 3rd Period - Handicap | standard | period_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 59/59 | verified 56/56 | awaiting_measurement 56/57 | 0 |
+| NHL | 3rd Period - Handicap | standard | period_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 59/59 | verified 58/58 | awaiting_measurement 58/59 | 0 |
 | NHL | 3rd Period - Total | standard | period_3 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 26/26 | verified 26/26 | awaiting_measurement 26/27 | 0 |
-| NHL | Double Chance | standard | regulation | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 11/11 | verified 9/9 | awaiting_measurement 9/10 | 0 |
+| NHL | Double Chance | standard | regulation | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 11/11 | verified 10/10 | awaiting_measurement 10/11 | 0 |
 | NHL | Handicap (Incl. Overtime and Penalties) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 28/28 | verified 28/28 | awaiting_measurement 28/29 | 0 |
 | NHL | Minnesota Wild Total | standard | regulation | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NHL | New York Rangers Total | standard | regulation | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
