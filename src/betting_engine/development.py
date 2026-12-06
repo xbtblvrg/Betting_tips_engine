@@ -163,6 +163,7 @@ def _run_provider_block(run):
         observation = row.get('observation')
         if isinstance(observation, dict) and observation.get('kind') in ('quota', 'weekly_quota'):
             return 'quota'
+    rows = [row for row in rows if row.get('exception_type') != 'InterruptedError']
     return 'all_failed' if rows and all(row.get('state') == 'failed' for row in rows) else None
 
 
@@ -1809,7 +1810,10 @@ class DevelopmentWorker:
                 completed_provider = _run_last_completed_provider(run)
                 if completed_provider:
                     self.state['last_ai_provider'] = completed_provider
-                block = None if result.get('state') == 'candidate_ready' else _run_provider_block(run)
+                # A deliberate stop/interruption is not a provider failure and must never
+                # pause admissions (its provider rows carry InterruptedError).
+                block = (None if result.get('state') in ('candidate_ready', 'interrupted')
+                         else _run_provider_block(run))
                 if result.get('failure_class') == 'provider_failure' or block:
                     # An exhausted provider quota must pause all admissions; otherwise
                     # every task retry copies a fresh workspace and fails again.

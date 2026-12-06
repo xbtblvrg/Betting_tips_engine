@@ -33,3 +33,8 @@ def test_no_provider_records_is_not_blocking(tmp_path):
 
 def test_transient_backoff_is_short():
     assert TRANSIENT_PROVIDER_BACKOFF_SECONDS <= 3600
+
+
+def test_interrupted_worker_stop_is_not_a_provider_failure(tmp_path):
+    _write(tmp_path, [{'provider': 'codex', 'state': 'failed', 'exception_type': 'InterruptedError'}])
+    assert _run_provider_block(tmp_path) is None
