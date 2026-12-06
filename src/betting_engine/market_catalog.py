@@ -30,7 +30,8 @@ def classify(m):
     scope=next((v for pattern,v in SCOPE_PATTERNS if re.search(pattern,s)),None)
     overtime=bool(re.search(r'incl\.?\s*(?:overtime|extra innings)',s))
     if scope and overtime:scope+='_ot'
-    if not scope:scope='full_game' if overtime else 'regulation'
+    league=str(m.get('league') or '').upper()
+    if not scope:scope='full_game' if (overtime or league in ('EPL','UCL','MLS','LALIGA','BUNDESLIGA','SERIEA','ATP','WTA','CHALLENGER')) else 'regulation'
     player=section.endswith('playerProps') or bool(re.search(r'\bplayer\b|^.+, .+ total ',name,re.I))
     if player:
         family='player_props';required=['player_identity','game_logs','participation_rule','exposure_forecast','player_model','official_player_settlement']

@@ -191,3 +191,98 @@ def test_structured_logging_throughput_overhead_is_bounded(tmp_path):
         assert elapsed < 1.5, f"500 structured sizing logs took too long: {elapsed:.3f}s"
     finally:
         vlogger.close()
+
+
+
+def test_rsi_ingests_rotated_gz_swallowed_stages_and_shadow_capture(tmp_path):
+    from datetime import datetime, timezone
+    from betting_engine.autonomous_rsi_engine import (
+        AutonomousRSIEngine,
+        build_open_ended_discovery_prompt,
+    )
+
+    logs_dir = tmp_path / "data" / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # Write rotated .1.gz backup with swallowed_exception, failed stage_trace, and correlated ERROR
+    gz_records = [
+        {
+            "timestamp": now_iso,
+            "level": "DEBUG",
+            "component": "storage",
+            "module": "storage",
+            "event_type": "swallowed_exception",
+            "trace_id": "tr_rsi_1",
+            "cycle_id": "eng_rsi_1",
+            "quant_data": {
+                "context": "read_optional_meta",
+                "exception_type": "KeyError",
+                "exception_message": "'foo'",
+            },
+        },
+        {
+            "timestamp": now_iso,
+            "level": "WARNING",
+            "component": "learning",
+            "module": "learning",
+            "event_type": "stage_trace",
+            "trace_id": "tr_rsi_2",
+            "job_id": "job_99",
+            "quant_data": {"stage": "segment_retrain", "status": "failed", "duration_ms": 1200.0},
+        },
+        {
+            "timestamp": now_iso,
+            "level": "ERROR",
+            "module": "markets",
+            "func": "fetch_markets",
+            "lineno": 123,
+            "message": "Simulated runtime error",
+            "trace_id": "tr_rsi_3",
+            "cycle_id": "eng_rsi_3",
+        },
+    ]
+    with gzip.open(logs_dir / "verbose_debug.jsonl.1.gz", "wb") as gz_f:
+        gz_f.write(("\n".join(json.dumps(r) for r in gz_records) + "\n").encode("utf-8"))
+    # Empty active file simulates immediate post-rotation state
+    (logs_dir / "verbose_debug.jsonl").write_text("", encoding="utf-8")
+
+    # Write shadow_capture.json with attention_required and 12 rejections
+    (tmp_path / "data" / "shadow_capture.json").write_text(
+        json.dumps(
+            {
+                "checked_at": now_iso,
+                "state": "attention_required",
+                "accepted": 5,
+                "duplicates": 0,
+                "rejected": 12,
+                "trials": [
+                    {
+                        "trial_id": "t1",
+                        "rejected": [{"tip_id": f"id_{i}", "reason": "unsupported_contract_title"} for i in range(12)],
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    rsi = AutonomousRSIEngine(root=tmp_path)
+    report, findings = rsi._scan_pillar1_errors({}, datetime.now(timezone.utc), allow_http_fallback=False)
+
+    assert len(report["swallowed_exception_clusters"]) == 1
+    assert report["swallowed_exception_clusters"][0]["trace_id"] == "tr_rsi_1"
+    assert len(report["failed_or_slow_stages"]) == 1
+    assert report["failed_or_slow_stages"][0]["job_id"] == "job_99"
+    assert any(tb.get("trace_id") == "tr_rsi_3" for tb in report["log_tracebacks"])
+    assert report["shadow_capture_summary"]["rejected"] == 12
+    assert any(f.get("code") == "shadow_capture_contract_rejections" for f in findings)
+
+    holistic = rsi._build_holistic_telemetry_snapshot({}, {"pillars": {"errors": report}, "actionable_findings": findings})
+    assert holistic["swallowed_exception_clusters"]
+    assert holistic["failed_or_slow_stages"]
+    assert holistic["shadow_capture_summary"]["rejected"] == 12
+    # Must pass zero-anchoring check cleanly
+    prompt = build_open_ended_discovery_prompt(holistic, [])
+    assert "swallowed_exception_clusters" in prompt
+    assert "shadow_capture_summary" in prompt

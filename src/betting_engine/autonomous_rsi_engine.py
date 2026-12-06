@@ -17,6 +17,7 @@ from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import fcntl
+import gzip
 import json
 import logging
 import os
@@ -328,6 +329,27 @@ def _tail_text(path: Path, max_bytes: int = MAX_LOG_TAIL_BYTES) -> str:
         return raw.decode("utf-8", errors="replace")
     except OSError:
         return ""
+
+
+def _tail_verbose_jsonl_lines(logs_dir: Path, max_bytes: int = MAX_LOG_TAIL_BYTES) -> List[str]:
+    """Reads recent lines from verbose_debug.jsonl, falling back to verbose_debug.jsonl.1.gz after rotation."""
+    active = logs_dir / "verbose_debug.jsonl"
+    lines: List[str] = []
+    active_size = active.stat().st_size if active.is_file() else 0
+    if active_size < max_bytes // 2:
+        gz_backup = logs_dir / "verbose_debug.jsonl.1.gz"
+        if gz_backup.is_file():
+            try:
+                with gzip.open(gz_backup, "rb") as gz_f:
+                    raw = gz_f.read()
+                if len(raw) > max_bytes:
+                    raw = raw[-max_bytes:]
+                lines.extend(raw.decode("utf-8", errors="replace").splitlines())
+            except OSError as _sw_exc:
+                trace_swallowed("autonomous_rsi_engine", "_tail_verbose_jsonl_lines:gz", _sw_exc)
+    if active.is_file():
+        lines.extend(_tail_text(active, max_bytes=max_bytes).splitlines())
+    return lines
 
 
 def _read_tail_jsonl(path: Path, limit: int = 20) -> List[Dict[str, Any]]:
@@ -740,12 +762,14 @@ class AutonomousRSIEngine:
                     sig = f"{item['log_file']}|{item['location']}|{item['exception']}"
                     item["occurrences_in_tail"] = seen_tb_sigs[sig]
 
-            verbose_jsonl = logs_dir / "verbose_debug.jsonl"
-            if verbose_jsonl.is_file():
-                tail = _tail_text(verbose_jsonl)
+            verbose_lines = _tail_verbose_jsonl_lines(logs_dir)
+            swallowed_counts: Counter[str] = Counter()
+            swallowed_samples: Dict[str, Dict[str, Any]] = {}
+            failed_or_slow_stages: List[Dict[str, Any]] = []
+            if verbose_lines:
                 verbose_err_counts: Counter[str] = Counter()
                 verbose_samples: Dict[str, Dict[str, Any]] = {}
-                for line in tail.splitlines():
+                for line in verbose_lines:
                     s = line.strip()
                     if not s.startswith("{"):
                         continue
@@ -754,11 +778,6 @@ class AutonomousRSIEngine:
                     except ValueError as _sw_exc:
                         trace_swallowed('autonomous_rsi_engine', '_scan_pillar1_errors:L750', _sw_exc)
                         continue
-                    lvl = str(rec.get("level") or "").upper()
-                    msg = str(rec.get("message") or "")
-                    exc_txt = str(rec.get("exc_info") or rec.get("exception") or "")
-                    if lvl not in ("ERROR", "CRITICAL") and "Traceback" not in exc_txt and "Traceback" not in msg:
-                        continue
                     ts_raw = rec.get("timestamp")
                     if ts_raw:
                         try:
@@ -766,6 +785,42 @@ class AutonomousRSIEngine:
                                 continue
                         except (ValueError, TypeError) as _sw_exc:
                             trace_swallowed('autonomous_rsi_engine', '_scan_pillar1_errors:L762', _sw_exc)
+                    ev_type = str(rec.get("event_type") or "")
+                    qdata = rec.get("quant_data") if isinstance(rec.get("quant_data"), dict) else {}
+                    if ev_type == "swallowed_exception":
+                        sw_key = f"{rec.get('component') or rec.get('module')}:{qdata.get('context')}:{qdata.get('exception_type')}"
+                        swallowed_counts[sw_key] += 1
+                        swallowed_samples.setdefault(
+                            sw_key,
+                            {
+                                "component": rec.get("component") or rec.get("module"),
+                                "context": qdata.get("context"),
+                                "exception_type": qdata.get("exception_type"),
+                                "exception_message": str(qdata.get("exception_message") or "")[:180],
+                                "trace_id": rec.get("trace_id"),
+                                "cycle_id": rec.get("cycle_id"),
+                            },
+                        )
+                        continue
+                    if ev_type == "stage_trace":
+                        st_status = str(qdata.get("status") or "")
+                        dur_ms = qdata.get("duration_ms")
+                        if st_status == "failed" or (isinstance(dur_ms, (int, float)) and dur_ms >= 30000.0):
+                            failed_or_slow_stages.append({
+                                "component": rec.get("component") or rec.get("module"),
+                                "stage": qdata.get("stage"),
+                                "status": st_status,
+                                "duration_ms": dur_ms,
+                                "trace_id": rec.get("trace_id"),
+                                "cycle_id": rec.get("cycle_id"),
+                                "job_id": rec.get("job_id"),
+                            })
+                        continue
+                    lvl = str(rec.get("level") or "").upper()
+                    msg = str(rec.get("message") or "")
+                    exc_txt = str(rec.get("exc_info") or rec.get("exception") or "")
+                    if lvl not in ("ERROR", "CRITICAL") and "Traceback" not in exc_txt and "Traceback" not in msg:
+                        continue
                     key = f"{rec.get('module', 'unknown')}:{rec.get('func', 'unknown')}:{msg[:140]}"
                     verbose_err_counts[key] += 1
                     verbose_samples.setdefault(
@@ -775,11 +830,38 @@ class AutonomousRSIEngine:
                             "func": rec.get("func"),
                             "lineno": rec.get("lineno"),
                             "message": msg[:240],
+                            "trace_id": rec.get("trace_id"),
+                            "cycle_id": rec.get("cycle_id"),
+                            "job_id": rec.get("job_id"),
                         },
                     )
                 for key, cnt in verbose_err_counts.most_common(15):
                     sample = dict(verbose_samples[key], count=cnt, source="verbose_debug.jsonl")
                     log_tracebacks.append(sample)
+        else:
+            swallowed_counts = Counter()
+            swallowed_samples = {}
+            failed_or_slow_stages = []
+
+        shadow_capture_summary: Dict[str, Any] = {}
+        sc_path = self.data_dir / "shadow_capture.json"
+        if sc_path.is_file():
+            sc_doc = read_json_safe(sc_path, {})
+            if isinstance(sc_doc, dict):
+                sc_reasons: Counter[str] = Counter()
+                for tr in sc_doc.get("trials") or []:
+                    if isinstance(tr, dict):
+                        for rej in tr.get("rejected") or []:
+                            if isinstance(rej, dict):
+                                sc_reasons[str(rej.get("reason") or "unknown")] += 1
+                shadow_capture_summary = {
+                    "state": sc_doc.get("state"),
+                    "checked_at": sc_doc.get("checked_at"),
+                    "accepted": int(sc_doc.get("accepted") or 0),
+                    "duplicates": int(sc_doc.get("duplicates") or 0),
+                    "rejected": int(sc_doc.get("rejected") or 0),
+                    "rejection_reasons": dict(sc_reasons.most_common(10)),
+                }
 
         status = pub.get("status") if isinstance(pub.get("status"), dict) else {}
         guard = (status.get("governance") or {}).get("guard") or {}
@@ -1001,6 +1083,32 @@ class AutonomousRSIEngine:
                 ],
             })
 
+        if shadow_capture_summary.get("state") == "attention_required" and int(shadow_capture_summary.get("rejected") or 0) >= 10:
+            sc_ts = shadow_capture_summary.get("checked_at")
+            sc_recent = True
+            if sc_ts:
+                try:
+                    sc_recent = parse_time(str(sc_ts)) >= cutoff_24h
+                except (ValueError, TypeError) as _sw_exc:
+                    trace_swallowed("autonomous_rsi_engine", "_scan_pillar1_errors:shadow_capture_ts", _sw_exc)
+            if sc_recent:
+                findings.append({
+                    "pillar": "errors",
+                    "code": "shadow_capture_contract_rejections",
+                    "rejected": shadow_capture_summary["rejected"],
+                    "rejection_reasons": shadow_capture_summary.get("rejection_reasons") or {},
+                    "target_paths": [
+                        "src/betting_engine/closing_prices.py",
+                        "src/betting_engine/scope_markets.py",
+                        "src/betting_engine/markets.py",
+                    ],
+                })
+
+        swallowed_clusters_list = [
+            {**swallowed_samples[k], "count": cnt}
+            for k, cnt in swallowed_counts.most_common(15)
+        ]
+
         report = {
             "log_tracebacks": log_tracebacks[:25],
             "guard_failure_clusters": [
@@ -1013,6 +1121,9 @@ class AutonomousRSIEngine:
             "degraded_components": degraded_components,
             "learning_job_exceptions": learning_job_exceptions[:20],
             "ledger_replay_audit": ledger_replay_audit,
+            "swallowed_exception_clusters": swallowed_clusters_list,
+            "failed_or_slow_stages": failed_or_slow_stages[-15:],
+            "shadow_capture_summary": shadow_capture_summary,
             "issue_count": (
                 len(log_tracebacks)
                 + len(forecast_errors)
@@ -1020,6 +1131,7 @@ class AutonomousRSIEngine:
                 + len(segment_errors)
                 + len(learning_job_exceptions)
                 + int(ledger_replay_audit["failed"] > 0)
+                + int(shadow_capture_summary.get("state") == "attention_required" and int(shadow_capture_summary.get("rejected") or 0) >= 10)
             ),
         }
         return report, findings
@@ -2092,6 +2204,9 @@ class AutonomousRSIEngine:
             "degraded_components": err_p.get("degraded_components") or [],
             "guard_failure_clusters": (err_p.get("guard_failure_clusters") or [])[:10],
             "ledger_replay_audit": err_p.get("ledger_replay_audit") or {},
+            "swallowed_exception_clusters": (err_p.get("swallowed_exception_clusters") or [])[:10],
+            "failed_or_slow_stages": (err_p.get("failed_or_slow_stages") or [])[:10],
+            "shadow_capture_summary": err_p.get("shadow_capture_summary") or {},
             "already_detected_codes": [
                 str(f.get("code"))
                 for f in (sweep.get("actionable_findings") or [])
