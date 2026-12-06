@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-06T14:10:30.544029+00:00
+Checked: 2026-12-06T14:39:29.672671+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -18,7 +18,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | NBA | 1st Half - 1x2 | standard | half_1 | offered_now | 7/10 | verified 24/24 | verified 24/24 | verified 24/24 | verified 24/24 | verified 24/24 | verified 24/24 | verified 24/24 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NBA | 1st Half - Asian Handicap | standard | half_1 | offered_now | 9/10 | verified 40/40 | verified 40/40 | verified 40/40 | verified 40/40 | verified 40/40 | verified 40/40 | verified 40/40 | verified 41/41 | verified 30/30 | partial 30/31 | 5 |
-| NBA | 1st Half - Asian Total | standard | half_1 | offered_now | 9/10 | verified 42/42 | verified 42/42 | verified 42/42 | verified 42/42 | verified 42/42 | verified 42/42 | verified 42/42 | verified 22/22 | verified 22/22 | partial 22/23 | 0 |
+| NBA | 1st Half - Asian Total | standard | half_1 | offered_now | 9/10 | verified 40/40 | verified 40/40 | verified 40/40 | verified 40/40 | verified 40/40 | verified 40/40 | verified 40/40 | verified 22/22 | verified 22/22 | partial 22/23 | 0 |
 | NBA | 1st Half - Atlanta Hawks Total | standard | half_1 | offered_now | 7/10 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NBA | 1st Half - Boston Celtics Total | standard | half_1 | offered_now | 9/10 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NBA | 1st Half - Brooklyn Nets Total | standard | half_1 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
