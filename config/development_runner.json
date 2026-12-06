@@ -1,5 +1,5 @@
 {
-  "enabled": true,
+  "enabled": false,
   "cadence_seconds": 14400,
   "max_run_seconds": 1500,
   "model": "gpt-6-astra",
