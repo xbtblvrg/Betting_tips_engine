@@ -842,6 +842,47 @@ def _half_totals(m: np.ndarray, eff_line: float, side: str = 'over') -> Tuple[fl
     return p_w, p_p
 
 
+def _settle_halftime_fulltime(
+    selection: Any,
+    side: Any,
+    home_score: float,
+    away_score: float,
+    h1: Any,
+    home_name: Any = None,
+    away_name: Any = None,
+) -> Optional[str]:
+    """Fail-closed Halftime/Fulltime grader.
+
+    Requires verified half_1 scores (never fabricates 0.48 * final_score), never builds
+    empty-team '/' cells, and uses exact normalized cell matching instead of substring search.
+    """
+    if not isinstance(h1, dict) or h1.get('home') is None or h1.get('away') is None:
+        return None
+    try:
+        h1_h = float(h1['home'])
+        h1_a = float(h1['away'])
+    except (TypeError, ValueError):
+        return None
+    r1 = '1' if h1_h > h1_a else ('2' if h1_a > h1_h else 'x')
+    rft = '1' if home_score > away_score else ('2' if away_score > home_score else 'x')
+    w1_side = 'home' if r1 == '1' else ('away' if r1 == '2' else 'draw')
+    wft_side = 'home' if rft == '1' else ('away' if rft == '2' else 'draw')
+
+    valid_cells = {f'{r1}/{rft}', f'{w1_side}/{wft_side}'}
+    h_n = str(home_name or '').lower().strip()
+    a_n = str(away_name or '').lower().strip()
+    if h_n and a_n:
+        w1_name = h_n if r1 == '1' else (a_n if r1 == '2' else 'draw')
+        wft_name = h_n if rft == '1' else (a_n if rft == '2' else 'draw')
+        valid_cells.add(f'{w1_name}/{wft_name}')
+
+    raw_s = (str(selection or '').strip() or str(side or '').strip()).lower()
+    norm_s = re.sub(r'\s*/\s*', '/', raw_s)
+    if '/' not in norm_s:
+        return None
+    return 'won' if norm_s in valid_cells else 'lost'
+
+
 class ShadowMarketIncubator:
     """Manages the lifecycle of unmodeled Stake gap markets from observation to graduation."""
 
@@ -1252,11 +1293,15 @@ class ShadowMarketIncubator:
         side_str = (side or '').lower().strip()
         sel_str = (selection or '').lower().strip()
 
-        candidate_keys: List[str] = [
-            f"{lg}|{sc}|{fam}",
+        _container_fams = {'american_derivatives', 'asian_lines', 'bivariate_derivatives', 'tennis_sets', 'sequence_hazard'}
+        _is_distinct_container = bool(fam in _container_fams and sub and sub != fam)
+        candidate_keys: List[str] = []
+        if not _is_distinct_container:
+            candidate_keys.append(f"{lg}|{sc}|{fam}")
+        candidate_keys.extend([
             f"{lg}|{sc}|{sub}",
-            f"{lg}|{sc}|{fam}:{sub}"
-        ]
+            f"{lg}|{sc}|{fam}:{sub}",
+        ])
 
         # Canonical cross-taxonomy base-family aliases so container contracts
         # (e.g. asian_lines:asian_total, american_derivatives:spreads, bivariate_derivatives:both_teams_score)
@@ -1281,14 +1326,16 @@ class ShadowMarketIncubator:
 
         # 1. Regulation <-> Full Game equivalence (e.g. NHL 60-min 3-way, NFL regulation)
         if sc == 'full_game':
+            if not _is_distinct_container:
+                candidate_keys.append(f"{lg}|regulation|{fam}")
             candidate_keys.extend([
-                f"{lg}|regulation|{fam}",
                 f"{lg}|regulation|{sub}",
                 f"{lg}|regulation|{fam}:{sub}"
             ])
         elif sc == 'regulation':
+            if not _is_distinct_container:
+                candidate_keys.append(f"{lg}|full_game|{fam}")
             candidate_keys.extend([
-                f"{lg}|full_game|{fam}",
                 f"{lg}|full_game|{sub}",
                 f"{lg}|full_game|{fam}:{sub}"
             ])
@@ -1296,7 +1343,7 @@ class ShadowMarketIncubator:
         # 2. Team totals aliasing (team_total -> home_total / away_total)
         is_home = side_str in ('home', '1') or 'home' in sel_str or '1' in sel_str
         is_away = side_str in ('away', '2') or 'away' in sel_str or '2' in sel_str
-        if fam in ('team_total', 'american_derivatives', 'totals') or sub in ('team_total', 'home_total', 'away_total') or 'team total' in raw.lower():
+        if fam == 'team_total' or sub in ('team_total', 'home_total', 'away_total') or 'team total' in raw.lower():
             if is_home:
                 candidate_keys.extend([
                     f"{lg}|{sc}|home_total",
@@ -1889,7 +1936,7 @@ class ShadowMarketIncubator:
                             a_ls = raw_teams['away'].get('linescores') or []
                             now_s = off.get('fetched_at') or utcnow().isoformat()
                             sha_s = off.get('sha256') or ''
-                            if league in ('NBA', 'WNBA', 'NFL') and len(h_ls) >= 4 and len(a_ls) >= 4:
+                            if league in ('NBA', 'WNBA', 'NFL', 'NCAAF') and len(h_ls) >= 4 and len(a_ls) >= 4:
                                 q_h = [int(x.get('displayValue', x.get('value', 0))) for x in h_ls[:4]]
                                 q_a = [int(x.get('displayValue', x.get('value', 0))) for x in a_ls[:4]]
                                 ot_h = sum(int(x.get('displayValue', x.get('value', 0))) for x in h_ls[4:])
@@ -1996,7 +2043,7 @@ class ShadowMarketIncubator:
             for i in range(0, len(open_gids), 500):
                 batch_gids = open_gids[i:i + 500]
                 placeholders = ','.join(['?'] * len(batch_gids))
-                cur.execute(f"SELECT id, game_id, league, scope, family, sub_family, selection, line, odds, model_prob, market_prob, side FROM incubated_wagers WHERE status = 'open' AND game_id IN ({placeholders})", batch_gids)
+                cur.execute(f"SELECT id, game_id, league, scope, family, sub_family, selection, line, odds, model_prob, market_prob, side, raw_market_name FROM incubated_wagers WHERE status = 'open' AND game_id IN ({placeholders})", batch_gids)
                 open_wagers.extend(cur.fetchall())
         finally:
             conn.close()
@@ -2009,7 +2056,7 @@ class ShadowMarketIncubator:
         updates = []
 
         for row in open_wagers:
-            w_id, g_id, league, scope, family, sub_family, selection, line, odds, model_p, mkt_p, side = row
+            w_id, g_id, league, scope, family, sub_family, selection, line, odds, model_p, mkt_p, side, raw_market_name = row
             game = game_map.get(g_id)
             if game is None or game.home_score is None or game.away_score is None:
                 continue
@@ -2132,24 +2179,10 @@ class ShadowMarketIncubator:
                     s_text = (str(selection) or side or '').lower()
                     outcome_res = 'won' if (win_period in s_text) else 'lost'
                 elif sub_family == 'halftime_fulltime':
-                    h1 = game.context.get('segment_scores', {}).get('half_1', {})
-                    h1_h = float(h1.get('home', home_score * 0.48))
-                    h1_a = float(h1.get('away', away_score * 0.48))
-                    r1 = '1' if h1_h > h1_a else ('2' if h1_a > h1_h else 'x')
-                    rft = '1' if home_score > away_score else ('2' if away_score > home_score else 'x')
-                    h_name = (game.home or '').lower().strip()
-                    a_name = (game.away or '').lower().strip()
-                    w1_name = h_name if r1 == '1' else (a_name if r1 == '2' else 'draw')
-                    wft_name = h_name if rft == '1' else (a_name if rft == '2' else 'draw')
-                    w1_side = 'home' if r1 == '1' else ('away' if r1 == '2' else 'draw')
-                    wft_side = 'home' if rft == '1' else ('away' if rft == '2' else 'draw')
-                    s_text = (str(selection) or side or '').lower().strip()
-                    valid_cells = {
-                        f'{r1}/{rft}', f'{r1} / {rft}',
-                        f'{w1_side}/{wft_side}', f'{w1_side} / {wft_side}',
-                        f'{w1_name}/{wft_name}', f'{w1_name} / {wft_name}',
-                    }
-                    outcome_res = 'won' if any(c and c in s_text for c in valid_cells) else 'lost'
+                    h1 = game.context.get('segment_scores', {}).get('half_1') or {}
+                    outcome_res = _settle_halftime_fulltime(
+                        selection, side, home_score, away_score, h1, game.home, game.away
+                    )
                 pnl = (stake * (odds - 1.0)) if outcome_res == 'won' else (0.0 if outcome_res == 'push' else -stake)
 
             # Settle Tennis Sets
@@ -2170,6 +2203,22 @@ class ShadowMarketIncubator:
                 elif sub_family == 'set_handicap' and line is not None:
                     diff = (games_h - games_a + line) if side == 'home' else (games_a - games_h + line)
                     outcome_res = 'won' if diff > 0 else ('push' if diff == 0 else 'lost')
+                elif sub_family == 'set_handicap' and line is None and 'to win a set' in str(raw_market_name or '').lower():
+                    sh_v = game.context.get('sets_home')
+                    sa_v = game.context.get('sets_away')
+                    if sh_v is not None and sa_v is not None:
+                        rn_l = str(raw_market_name or '').lower()
+                        h_last = (str(game.home or '').split(',')[0].split()[0]).lower().strip()
+                        a_last = (str(game.away or '').split(',')[0].split()[0]).lower().strip()
+                        target_home = bool(h_last and h_last in rn_l and (not a_last or a_last not in rn_l))
+                        target_away = bool(a_last and a_last in rn_l and (not h_last or h_last not in rn_l))
+                        if target_home or target_away:
+                            won_a_set = (int(sh_v) >= 1) if target_home else (int(sa_v) >= 1)
+                            sel_l = str(selection or side or '').lower().strip()
+                            if sel_l in ('yes', '1', 'true'):
+                                outcome_res = 'won' if won_a_set else 'lost'
+                            elif sel_l in ('no', '0', 'false'):
+                                outcome_res = 'won' if (not won_a_set) else 'lost'
                 elif sub_family == 'set_to_nil':
                     set_scores = game.context.get('set_scores') or []
                     had_nil = any((len(s) >= 2 and ((s[0] == 6 and s[1] == 0) or (s[0] == 0 and s[1] == 6))) for s in set_scores)
@@ -2240,15 +2289,27 @@ class ShadowMarketIncubator:
                         outcome_res = 'won' if (hit if ('yes' in s_text or 'under' in s_text) else not hit) else 'lost'
                     else:
                         outcome_res = 'won' if (home_score > 0 and away_score > 0) else 'lost'
+                elif sub_family == 'correct_score':
+                    s_text = (str(selection) or side or '').lower().strip()
+                    m_cs = re.fullmatch(r'(\d+)\s*[:\-]\s*(\d+)', s_text)
+                    if m_cs:
+                        outcome_res = 'won' if (int(m_cs.group(1)) == int(home_score) and int(m_cs.group(2)) == int(away_score)) else 'lost'
+                    elif 'other' in s_text:
+                        outcome_res = 'won' if (int(home_score) > 5 or int(away_score) > 5) else 'lost'
+                elif sub_family == 'exact_goals':
+                    s_text = (str(selection) or side or '').lower().strip()
+                    tot_g = int(home_score + away_score)
+                    m_plus = re.search(r'(\d+)\+', s_text)
+                    m_num = re.search(r'(\d+)', s_text)
+                    if m_plus:
+                        outcome_res = 'won' if tot_g >= int(m_plus.group(1)) else 'lost'
+                    elif m_num:
+                        outcome_res = 'won' if tot_g == int(m_num.group(1)) else 'lost'
                 elif sub_family == 'halftime_fulltime':
-                    h1 = game.context.get('segment_scores', {}).get('half_1', {})
-                    h1_h = float(h1.get('home', home_score * 0.45))
-                    h1_a = float(h1.get('away', away_score * 0.45))
-                    r1 = '1' if h1_h > h1_a else ('2' if h1_a > h1_h else 'x')
-                    rft = '1' if home_score > away_score else ('2' if away_score > home_score else 'x')
-                    cell = f'{r1}/{rft}'
-                    s_text = (str(selection) or side or '').lower()
-                    outcome_res = 'won' if (cell in s_text or f'{r1} / {rft}' in s_text) else 'lost'
+                    h1 = game.context.get('segment_scores', {}).get('half_1') or {}
+                    outcome_res = _settle_halftime_fulltime(
+                        selection, side, home_score, away_score, h1, game.home, game.away
+                    )
 
                 pnl = (stake * (odds - 1.0)) if outcome_res == 'won' else (0.0 if outcome_res == 'push' else -stake)
 
@@ -2553,24 +2614,10 @@ class ShadowMarketIncubator:
                             outcome_res = 'won' if (win_period in s_text) else 'lost'
                         elif sub_family == 'halftime_fulltime':
                             ctx = g_info.get('context') or {}
-                            h1 = ctx.get('segment_scores', {}).get('half_1', {})
-                            h1_h = float(h1.get('home', home_score * 0.48))
-                            h1_a = float(h1.get('away', away_score * 0.48))
-                            r1 = '1' if h1_h > h1_a else ('2' if h1_a > h1_h else 'x')
-                            rft = '1' if home_score > away_score else ('2' if away_score > home_score else 'x')
-                            h_name = (g_info.get('home') or '').lower().strip()
-                            a_name = (g_info.get('away') or '').lower().strip()
-                            w1_name = h_name if r1 == '1' else (a_name if r1 == '2' else 'draw')
-                            wft_name = h_name if rft == '1' else (a_name if rft == '2' else 'draw')
-                            w1_side = 'home' if r1 == '1' else ('away' if r1 == '2' else 'draw')
-                            wft_side = 'home' if rft == '1' else ('away' if rft == '2' else 'draw')
-                            s_text = (str(selection) or side or '').lower().strip()
-                            valid_cells = {
-                                f'{r1}/{rft}', f'{r1} / {rft}',
-                                f'{w1_side}/{wft_side}', f'{w1_side} / {wft_side}',
-                                f'{w1_name}/{wft_name}', f'{w1_name} / {wft_name}',
-                            }
-                            outcome_res = 'won' if any(c and c in s_text for c in valid_cells) else 'lost'
+                            h1 = ctx.get('segment_scores', {}).get('half_1') or {}
+                            outcome_res = _settle_halftime_fulltime(
+                                selection, side, home_score, away_score, h1, g_info.get('home'), g_info.get('away')
+                            )
                         pnl = (stake * (odds - 1.0)) if outcome_res == 'won' else (0.0 if outcome_res == 'push' else -stake)
 
                     # Settle Tennis Sets & Set Handicap

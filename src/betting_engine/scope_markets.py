@@ -8,10 +8,16 @@ def named_scopes(league,home,away):
            ('1x2 & Total','winner_total'),('Winner & Total','winner_total'),
            ('Total (Over-Exact-Under)','exact_total'),('Correct Score','exact_score')]
     prefixes=[]
-    if league in ('NBA','WNBA','NFL','NCAAF'):
+    if league in ('NBA','WNBA','NFL','NCAAF','NCAAW'):
         prefixes=[('1st Half','half_1'),('2nd Half','half_2')]+[(p+' Quarter',f'quarter_{i}') for i,p in enumerate(('1st','2nd','3rd','4th'),1)]
-    if league in ('MLS','EPL','UCL'):
+    if league=='NCAAM':
         prefixes=[('1st Half','half_1'),('2nd Half','half_2')]
+    if league in ('MLS','EPL','UCL','LALIGA','BUNDESLIGA','SERIEA'):
+        prefixes=[('1st Half','half_1'),('2nd Half','half_2')]
+        for name,kind in names:result[name]=('full_game',kind)
+        for team,side in ((home,'home'),(away,'away')):
+            result[f'{team} Total']=('full_game',side+'_total')
+            result[f'{team} total']=('full_game',side+'_total')
     if league=='NHL':prefixes=[(p+' Period',f'period_{i}') for i,p in enumerate(('1st','2nd','3rd'),1)]
     for prefix,scope in prefixes:
         for name,kind in names:result[f'{prefix} - {name}']=(scope,kind)

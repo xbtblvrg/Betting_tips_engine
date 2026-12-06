@@ -913,12 +913,22 @@ class UnifiedMarketUniverse:
                 clean_leaf = (prof.sub_family or prof.family or '').split(':')[-1]
                 scoped_perf_k = f"{prof.league}|{prof.scope}|{prof.scope}:{clean_leaf}" if prof.scope != 'full_game' else canon_perf_k
                 from .contracts import canonical_segment_aliases
-                perf_lookup_keys = [k_perf, canon_perf_k, scoped_perf_k]
+                _bare_containers = ('|american_derivatives', '|asian_lines', '|bivariate_derivatives', '|tennis_sets', '|sequence_hazard')
+                if k_perf.endswith(_bare_containers) and clean_leaf and clean_leaf != prof.family:
+                    perf_lookup_keys = [
+                        canon_perf_k,
+                        scoped_perf_k,
+                        f"{prof.league}|{prof.scope}|{prof.family}:{clean_leaf}",
+                    ]
+                else:
+                    perf_lookup_keys = [k_perf, canon_perf_k, scoped_perf_k]
                 for al_k in sorted(canonical_segment_aliases(prof.league, prof.scope, clean_leaf)):
                     if clean_leaf in ('home_total', 'away_total') and al_k.endswith(('|team_total', ':team_total')):
                         continue
                     if al_k not in perf_lookup_keys:
                         perf_lookup_keys.append(al_k)
+                if k_perf not in perf_lookup_keys and not (k_perf.endswith(_bare_containers) and clean_leaf and clean_leaf != prof.family):
+                    perf_lookup_keys.append(k_perf)
 
                 sb_alpha_entry = next((sb_alpha_map[lk] for lk in perf_lookup_keys if lk in sb_alpha_map), None)
                 stat = next((perf_map[lk] for lk in perf_lookup_keys if lk in perf_map), None)

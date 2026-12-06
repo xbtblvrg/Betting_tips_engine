@@ -609,9 +609,20 @@ class StakeSportsbook:
                                 seen.add(alias.id)
                         continue
                     if expected_scope in ('Overtime', 'Overtime and Penalties', 'Extra Innings'):
-                        total_sides = [side for side in ('home', 'away') if any(name == f'{team} Total (Incl. {expected_scope})' for team in team_name_variants(getattr(game, side)))]
+                        ot_suffix = f' Total (Incl. {expected_scope})'
+                        total_sides = [
+                            side for side in ('home', 'away')
+                            if any(name == f'{team}{ot_suffix}' for team in team_name_variants(getattr(game, side)))
+                            or (name.endswith(ot_suffix) and exact_team_name_match(name[:-len(ot_suffix)], getattr(game, side)))
+                        ]
                     else:
-                        total_sides = [side for side in ('home', 'away') if any(name in (f'{team} Total (Incl. {expected_scope})', f'{team} Total', f'{team} total') for team in team_name_variants(getattr(game, side)))]
+                        ot_suffix = f' Total (Incl. {expected_scope})'
+                        total_sides = [
+                            side for side in ('home', 'away')
+                            if any(name in (f'{team}{ot_suffix}', f'{team} Total', f'{team} total') for team in team_name_variants(getattr(game, side)))
+                            or (name.endswith(ot_suffix) and exact_team_name_match(name[:-len(ot_suffix)], getattr(game, side)))
+                            or (' - ' not in name and name.endswith((' Total', ' total')) and exact_team_name_match(name[:-6], getattr(game, side)))
+                        ]
                     total_kind=total_sides[0]+'_total' if len(total_sides)==1 else None
                     full_derived={
                         f'Odd/Even (Incl. {expected_scope})':'odd_even',
@@ -653,11 +664,15 @@ class StakeSportsbook:
                         if meta.get('league') == league and meta.get('scope') == 'full_game':
                             m_fam = meta.get('family')
                             if m_fam in ('asian_lines', 'spreads'):
-                                full_derived['Asian Handicap'] = 'spreads'
-                                full_derived['Asian Total'] = 'totals'
+                                if 'Asian Handicap' not in named_scope_mapping:
+                                    full_derived['Asian Handicap'] = 'spreads'
+                                if 'Asian Total' not in named_scope_mapping:
+                                    full_derived['Asian Total'] = 'totals'
                             elif m_fam in ('bivariate_derivatives', 'derivatives'):
-                                full_derived['Both Teams to Score'] = 'both_score'
-                                full_derived['Double Chance'] = 'double_chance'
+                                if 'Both Teams to Score' not in named_scope_mapping:
+                                    full_derived['Both Teams to Score'] = 'both_score'
+                                if 'Double Chance' not in named_scope_mapping:
+                                    full_derived['Double Chance'] = 'double_chance'
                             stats = meta.get('stats', {})
                             if isinstance(stats, str):
                                 try: stats = json.loads(stats)

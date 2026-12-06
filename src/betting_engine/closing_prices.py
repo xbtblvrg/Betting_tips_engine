@@ -284,6 +284,28 @@ def _contract(tip):
             for team in team_name_variants(tip[side]):
                 scopes[f"{team} Total (Incl. {suffix})"]=("full_game",side+"_total")
     if title not in scopes:
+        # Match Stake's canonical team-name aliases on team-total titles
+        # (e.g. "San Jose Total" vs "San Jose Earthquakes", "Newcastle Total" vs "Newcastle United")
+        # only when exactly one opponent matches unambiguously.
+        if suffix and title.endswith(f" Total (Incl. {suffix})"):
+            team_part = title[:-len(f" Total (Incl. {suffix})")]
+            matched = [s for s in ("home", "away") if exact_team_name_match(team_part, tip[s])]
+            if len(matched) == 1:
+                scopes[title] = ("full_game", matched[0] + "_total")
+        elif league in ("MLS", "EPL", "UCL", "LALIGA", "BUNDESLIGA", "SERIEA") and " - " not in title and title.endswith((" Total", " total")):
+            team_part = title[:-6]
+            matched = [s for s in ("home", "away") if exact_team_name_match(team_part, tip[s])]
+            if len(matched) == 1:
+                scopes[title] = ("full_game", matched[0] + "_total")
+        elif " - " in title and title.endswith((" Total", " total")):
+            prefix, rest = title.split(" - ", 1)
+            prefix_scope = next((sc for t, (sc, _) in scopes.items() if t.startswith(prefix + " - ")), None)
+            if prefix_scope:
+                team_part = rest[:-6]
+                matched = [s for s in ("home", "away") if exact_team_name_match(team_part, tip[s])]
+                if len(matched) == 1:
+                    scopes[title] = (prefix_scope, matched[0] + "_total")
+    if title not in scopes:
         raise ValueError("unsupported_contract_title")
     scope, kind = scopes[title]
     market = kind if scope == "full_game" else f"{scope}:{kind}"
@@ -314,6 +336,17 @@ def _contract(tip):
             valid_names.add('Draw or '+tip[side.split('_')[0]])
         if kind in ("moneyline","three_way") and side in ("home","away"):
             valid_names.update(team_name_variants(tip[side]))
+            if line is None and exact_team_name_match(outcome, tip[side]) and not exact_team_name_match(outcome, tip["away" if side == "home" else "home"]):
+                valid_names.add(outcome)
+        if kind == "double_chance" and line is None and outcome not in valid_names:
+            parts = outcome.split(" or ")
+            if len(parts) == 2:
+                if side == "home_draw" and ((exact_team_name_match(parts[0], home) and parts[1] == "Draw") or (parts[0] == "Draw" and exact_team_name_match(parts[1], home))):
+                    valid_names.add(outcome)
+                elif side == "away_draw" and ((exact_team_name_match(parts[0], away) and parts[1] == "Draw") or (parts[0] == "Draw" and exact_team_name_match(parts[1], away))):
+                    valid_names.add(outcome)
+                elif side == "home_away" and exact_team_name_match(parts[0], home) and exact_team_name_match(parts[1], away):
+                    valid_names.add(outcome)
         if line is not None or outcome not in valid_names:
             raise ValueError("side_or_line_mismatch")
     return title, outcome, scope, kind

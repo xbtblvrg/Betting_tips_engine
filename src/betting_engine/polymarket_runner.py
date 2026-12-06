@@ -1478,6 +1478,13 @@ class PolymarketAutonomousRunner:
         except Exception as exc:
             log.warning(f"Could not persist runner state: {exc}")
 
+        # Keep Polymarket R&D priority disk cache synchronized (throttled internally to 15m TTL)
+        try:
+            if self.prioritizer is not None:
+                self.prioritizer.scan_and_prioritize_gaps(enqueue_jobs=False, persist_cache=True)
+        except Exception as exc:
+            log.debug(f"Polymarket R&D priority cache refresh skipped: {exc}")
+
         return result
 
     def get_runner_status(self) -> Dict[str, Any]:
