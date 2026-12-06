@@ -601,6 +601,31 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
     return result
 
 
+# Economically identical contract spellings used when deciding whether a demotion row was superseded
+# by a later graduation. Container families (asian_lines, american_derivatives, ...) are intentionally
+# NOT mapped so that a container-wide demotion is never lifted by a single sub-family graduation.
+_DEMOTION_EQUIV_FAMILIES: Dict[str, str] = {
+    'spread': 'spreads',
+    'handicap': 'spreads',
+    'asian_handicap': 'spreads',
+    'game_handicap': 'spreads',
+    'total': 'totals',
+    'asian_total': 'totals',
+    'asian_totals': 'totals',
+    '1x2': 'three_way',
+    'dnb': 'draw_no_bet',
+    'btts': 'both_score',
+    'both_teams_score': 'both_score',
+    'both_teams_to_score': 'both_score',
+}
+
+
+def _demotion_equiv_family(family: Any) -> str:
+    """Canonical terminal family token for graduation-vs-demotion precedence comparison."""
+    fam = str(family or '').lower().strip().split(':')[-1]
+    return _DEMOTION_EQUIV_FAMILIES.get(fam, fam)
+
+
 def _get_demoted_segments_impl(demoted: Dict[str, Dict[str, Any]], data_dir: Path = DATA) -> set:
     """Alias-expanding demoted segment resolution for genuine (non-synthetic) demotions."""
     if not demoted:
@@ -634,7 +659,7 @@ def _get_demoted_segments_impl(demoted: Dict[str, Dict[str, Any]], data_dir: Pat
             g_sc = str(g_v.get('scope') or 'full_game')
             g_sf = (g_v.get('sub_family') or g_v.get('family') or '').split(':')[-1]
             if g_lg and g_sc and g_sf:
-                tr_g = (g_lg, g_sc, g_sf)
+                tr_g = (g_lg.upper(), g_sc, _demotion_equiv_family(g_sf))
                 grad_triple_ts[tr_g] = max(grad_triple_ts.get(tr_g, 0.0), g_ep)
                 for alias_k in canonical_segment_aliases(g_lg, g_sc, g_sf):
                     if g_sf in ('home_total', 'away_total') and alias_k.endswith(('|team_total', ':team_total')):
@@ -652,9 +677,10 @@ def _get_demoted_segments_impl(demoted: Dict[str, Dict[str, Any]], data_dir: Pat
         sub_fam = m.get('sub_family', '')
         c_sf = (sub_fam or fam or '').split(':')[-1]
         d_ep = _iso_epoch(m.get('demoted_at'))
+        c_sf_eq = _demotion_equiv_family(c_sf)
         g_ep = max(
             grad_ts_map.get(d_key, 0.0),
-            grad_triple_ts.get((str(lg or ''), str(sc or 'full_game'), c_sf), 0.0) if (lg and sc and c_sf) else 0.0,
+            grad_triple_ts.get((str(lg or '').upper(), str(sc or 'full_game'), c_sf_eq), 0.0) if (lg and sc and c_sf_eq) else 0.0,
         )
         if g_ep > 0.0 and g_ep > d_ep:
             # Re-graduated AFTER this stale demoted_markets row
@@ -668,26 +694,29 @@ def _get_demoted_segments_impl(demoted: Dict[str, Dict[str, Any]], data_dir: Pat
         ):
             # Synthetic 0-bet dormancy on an alias (e.g. asian_lines) must not enter demoted_segments when a canonical sibling holds an active graduation diploma
             continue
-        keys.add(d_key)
+        row_keys = {d_key}
         if lg and sc and sub_fam:
-            keys.add(f"{lg}|{sc}|{sub_fam}")
-            keys.add(f"{lg}|{sc}|{sc}:{sub_fam}")
+            row_keys.add(f"{lg}|{sc}|{sub_fam}")
+            row_keys.add(f"{lg}|{sc}|{sc}:{sub_fam}")
             if ':' in sub_fam:
                 raw_sub = sub_fam.split(':')[-1]
-                keys.add(f"{lg}|{sc}|{raw_sub}")
-                keys.add(f"{lg}|{sc}|{sc}:{raw_sub}")
+                row_keys.add(f"{lg}|{sc}|{raw_sub}")
+                row_keys.add(f"{lg}|{sc}|{sc}:{raw_sub}")
         if lg and sc and fam and (fam not in container_families or not sub_fam):
-            keys.add(f"{lg}|{sc}|{fam}")
+            row_keys.add(f"{lg}|{sc}|{fam}")
             if ':' in fam:
                 raw_fam = fam.split(':')[-1]
-                keys.add(f"{lg}|{sc}|{raw_fam}")
+                row_keys.add(f"{lg}|{sc}|{raw_fam}")
         if sc == 'full_game':
             if lg and sub_fam:
-                keys.add(f"{lg}|{sub_fam}")
+                row_keys.add(f"{lg}|{sub_fam}")
                 if ':' in sub_fam:
-                    keys.add(f"{lg}|{sub_fam.split(':')[-1]}")
+                    row_keys.add(f"{lg}|{sub_fam.split(':')[-1]}")
             if lg and fam and (fam not in container_families or not sub_fam):
-                keys.add(f"{lg}|{fam}")
+                row_keys.add(f"{lg}|{fam}")
+        # Per-alias re-graduation precedence: an alias graduated strictly AFTER this demotion row is not demoted
+        row_keys = {r_k for r_k in row_keys if not (grad_ts_map.get(r_k, 0.0) > d_ep)}
+        keys.update(row_keys)
     return keys
 
 

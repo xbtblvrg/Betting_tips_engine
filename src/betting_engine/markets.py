@@ -126,19 +126,37 @@ def _stake_contract_rejection(market):
     return None
 
 
+_TENNIS_LEAGUES = frozenset(('ATP', 'WTA', 'CHALLENGER'))
+
+
+def _stake_participant_side(label, game):
+    """Map a Stake participant label to 'home'/'away'.
+
+    Team sports keep the strict team matcher with its historical precedence.
+    Tennis feeds render players as 'Lastname, Firstname' or 'Lastname F.'
+    while schedules use 'Firstname Lastname'; tennis therefore also uses the
+    player matcher and requires the label to identify exactly one player.
+    """
+    home = team_matches(label, game.home, game.home_abbr)
+    away = team_matches(label, game.away, game.away_abbr)
+    if str(getattr(game, 'league', '') or '').upper() not in _TENNIS_LEAGUES:
+        return 'home' if home else 'away' if away else None
+    home = home or tennis_player_matches(label, game.home)
+    away = away or tennis_player_matches(label, game.away)
+    return 'home' if home and not away else 'away' if away and not home else None
+
+
 def _stake_categorical_side(base, name, game):
     if base in ('odd_even', 'both_score'):
         side = name.lower()
         return side if side in (('odd', 'even') if base == 'odd_even' else ('yes', 'no')) else None
     if base == 'double_chance':
         labels = name.split(' or ')
-        sides = ['draw' if label == 'Draw' else 'home' if team_matches(label, game.home, game.home_abbr)
-                 else 'away' if team_matches(label, game.away, game.away_abbr) else None for label in labels]
+        sides = ['draw' if label == 'Draw' else _stake_participant_side(label, game) for label in labels]
         return {frozenset(('home', 'draw')): 'home_draw', frozenset(('away', 'draw')): 'away_draw',
                 frozenset(('home', 'away')): 'home_away'}.get(frozenset(sides)) if len(sides) == 2 else None
     team = re.sub(r'\s*\([+-]?\d+(?:\.\d+)?\)\s*$', '', name) if base in ('spreads', 'set_handicap') else name
-    return ('draw' if base == 'three_way' and name == 'Draw' else 'home' if team_matches(team, game.home, game.home_abbr)
-            else 'away' if team_matches(team, game.away, game.away_abbr) else None)
+    return ('draw' if base == 'three_way' and name == 'Draw' else _stake_participant_side(team, game))
 
 
 def _stake_joint_side(base, name, game):
