@@ -20,9 +20,12 @@ from .io_utils import atomic_bytes
 from .workspace_copy import copy_verified
 from .snapshots import PREFIX
 
-MAX_FILE = 64 * 1024 * 1024
-MAX_TOTAL = 256 * 1024 * 1024
-MAX_BLOBS = 512
+# Resource-safety bounds (not access control). Raised 2026-12-06: the decision history
+# (~82 MB), decompressed publication (~96 MB) and Stake contracts catalogue (~100 MB)
+# outgrew 64 MB, so every development workspace silently lacked them.
+MAX_FILE = 512 * 1024 * 1024
+MAX_TOTAL = 2 * 1024 * 1024 * 1024
+MAX_BLOBS = 4096  # raised 2026-12-06: decisions reference ~2000 raw Stake archives
 MAX_MODELS = 64
 MAX_DECISIONS = 10000
 DECISION_EXPORT_VERSION = 'independent-history-v2'

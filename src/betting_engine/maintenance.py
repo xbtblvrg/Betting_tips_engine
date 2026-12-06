@@ -10,6 +10,43 @@ except ImportError:
     except ImportError:
         DATA = Path(__file__).resolve().parent.parent.parent / "data"
 
+STAKE_ARCHIVE_MAX_AGE_SECONDS = 7 * 86400
+STAKE_ARCHIVE_MAX_FILES = 50000
+_STAKE_REF = None
+
+
+def _referenced_stake_archives(db_path):
+    """Hashes of stake_api_archive blobs cited by decisions/bets; None if unreadable.
+
+    None means "cannot prove what is referenced" and disables archive pruning for
+    this cycle rather than risking deletion of settlement evidence.
+    """
+    import re
+    import sqlite3
+    global _STAKE_REF
+    if _STAKE_REF is None:
+        _STAKE_REF = re.compile(r'stake_api_archive/([0-9a-f]{64})\.json\.gz')
+    if not Path(db_path).is_file():
+        return set()
+    try:
+        con = sqlite3.connect(f'file:{db_path}?mode=ro', uri=True, timeout=10)
+        try:
+            refs = set()
+            for table, cols in (('system_decisions', ('payload', 'outcome_evidence')), ('bets', ('payload',))):
+                try:
+                    for row in con.execute(f"SELECT {', '.join(cols)} FROM {table}"):
+                        for value in row:
+                            if value:
+                                refs.update(_STAKE_REF.findall(value if isinstance(value, str) else str(value)))
+                except sqlite3.OperationalError:
+                    continue
+            return refs
+        finally:
+            con.close()
+    except Exception:
+        return None
+
+
 def maintain(root=DATA):
     root = Path(root)
     raw = root / 'raw'
@@ -19,7 +56,6 @@ def maintain(root=DATA):
 
     # 1. Prune raw cache
     if raw.is_dir():
-        import os
         kept = set()
         blobs = []
         total = 0
@@ -170,18 +206,33 @@ def maintain(root=DATA):
         except Exception:
             pass
 
-    # 4e. Automated cleanup of stake_api_archive older than 7 days (or when > 50,000 files)
+    # 4e. Automated cleanup of stake_api_archive older than 7 days (or when > 50,000 files).
+    # Archives referenced by immutable decisions/bets are settlement and validation
+    # evidence and are never deleted. The count cap removes the OLDEST unreferenced
+    # files first (previously it removed arbitrary scandir-order files, incl. fresh ones).
     stake_archive = root / 'stake_api_archive'
     if stake_archive.is_dir():
         try:
-            arch_count = 0
-            for item in os.scandir(stake_archive):
-                arch_count += 1
-                if arch_count > 50000 or (item.name.endswith('.json.gz') and (now - item.stat().st_mtime > 7 * 86400)):
-                    try:
-                        os.unlink(item.path)
-                    except OSError:
-                        pass
+            referenced = _referenced_stake_archives(root / 'engine.sqlite3')
+            if referenced is not None:
+                entries = []
+                for item in os.scandir(stake_archive):
+                    if item.is_file(follow_symlinks=False) and item.name.endswith('.json.gz'):
+                        try:
+                            entries.append((item.stat().st_mtime, item.name, item.path))
+                        except OSError:
+                            pass
+                total = len(entries)
+                entries.sort()
+                for mtime, name, path in entries:
+                    if name[:-len('.json.gz')] in referenced:
+                        continue
+                    if now - mtime > STAKE_ARCHIVE_MAX_AGE_SECONDS or total > STAKE_ARCHIVE_MAX_FILES:
+                        try:
+                            os.unlink(path)
+                            total -= 1
+                        except OSError:
+                            pass
         except Exception:
             pass
 

@@ -21,8 +21,9 @@ import stat
 from zoneinfo import ZoneInfo
 
 BUDAPEST = ZoneInfo('Europe/Budapest')
-MAX_INPUT_BYTES = 64 * 1024 * 1024
-MAX_EXPORT_BYTES = 256 * 1024 * 1024
+# Kept in step with development_inputs.MAX_FILE/MAX_TOTAL (exports it must read).
+MAX_INPUT_BYTES = 512 * 1024 * 1024
+MAX_EXPORT_BYTES = 2 * 1024 * 1024 * 1024
 # Observation target from the latest explicit directive, not a runtime setting
 # mutation or permission to fund more contracts. Historical tickets stay intact.
 DAILY_TARGET = 20

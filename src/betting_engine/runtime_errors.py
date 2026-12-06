@@ -376,7 +376,8 @@ def meaningful_source_changes(folder, run_id, result, generation, changed, cache
     try:
         from .development_inputs import _snapshot, _json, _sha, _refs, _raw_available
         workspace=folder/'workspaces'/run_id
-        body=bounded_bytes(workspace,'data/development_inputs/system_decisions.json',32*1024*1024)
+        from .development_inputs import MAX_FILE as _EXPORT_MAX
+        body=bounded_bytes(workspace,'data/development_inputs/system_decisions.json',_EXPORT_MAX)
         original=json.loads(body)
         if _sha(_json(original)) != old_generation.get('components',{}).get('decision_history'):
             raise ValueError('Original exported cohort does not match the retained failed-run generation')

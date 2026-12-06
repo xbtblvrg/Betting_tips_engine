@@ -30,7 +30,7 @@ TESTS = {
     'tests/test_d31_publication_retention.py': '059ee7d00b5ea226133665c90d9791e1dd6293833e4bd5db6b6c1da7327e43a9',
 }
 RECEIPT = 'data/.frozen-validation-workspace.json'
-MAX_FILE = 128 * 1024**2
+MAX_FILE = 512 * 1024**2  # matches development_inputs.MAX_FILE
 MAX_TOTAL = 2 * 1024**3
 MAX_FILES = 20000
 READONLY = ('data/development_inputs', 'data/period_models', 'data/stake_api_archive',
