@@ -249,7 +249,7 @@ def decompose_market(market_record: Dict[str, Any], league: str, fixture_id: str
             ))
 
     # Family 3: Bivariate Score Derivatives (Soccer / Hockey)
-    elif ('both teams to score' in s or 'btts' in s or 'clean sheet' in s or 'correct score' in s or 'exact goals' in s or 'double chance' in s or 'draw no bet' in s or 'dnb' in s or 'goal range' in s or 'both halves' in s or 'score in both halves' in s or 'win both halves' in s or '& both teams to score' in s or 'total & both' in s or '1x2 & total' in s or (league in ('MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA') and 'halftime/fulltime' in s)):
+    elif ('both teams to score' in s or 'btts' in s or 'clean sheet' in s or 'correct score' in s or 'exact goals' in s or 'double chance' in s or 'draw no bet' in s or 'dnb' in s or 'goal range' in s or 'both halves' in s or 'score in both halves' in s or 'win both halves' in s or '& both teams to score' in s or 'total & both' in s or '1x2 & total' in s or (league in ('MLS', 'EPL', 'UCL', 'UEL', 'LALIGA', 'BUNDESLIGA', 'SERIEA') and 'halftime/fulltime' in s)):
         if 'halftime/fulltime' in s:
             sub_fam = 'halftime_fulltime'
             for out in outcomes:

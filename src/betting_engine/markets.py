@@ -12,7 +12,7 @@ from . import domain as _domain
 # `LEAGUES` above was bound before extended leagues were enabled; union the live
 # post-extension universe and pin NCAAW (extended league, CWBB series) explicitly.
 SUPPORTED_MODEL_LEAGUES = frozenset((*LEAGUES, *tuple(getattr(_domain, 'LEAGUES', ()) or ()),
-                                     'LALIGA', 'BUNDESLIGA', 'SERIEA', 'CHALLENGER', 'NCAAW'))
+                                     'LALIGA', 'BUNDESLIGA', 'SERIEA', 'UEL', 'CHALLENGER', 'NCAAW'))
 from .providers import Fetcher,DATA
 from .team_identity import exact_team_name_match, team_name_variants
 
@@ -262,7 +262,7 @@ class Polymarket:
                 if len(d)<100:return allrows,False
             return allrows,True
         POLYMARKET_SPORT_ALIASES={'CFB':'NCAAF','CBB':'NCAAM','NCAAB':'NCAAM','CWBB':'NCAAW','WCBB':'NCAAW','NCAAWB':'NCAAW',
-                                  'LAL':'LALIGA','BUN':'BUNDESLIGA','SEA':'SERIEA'}
+                                  'LAL':'LALIGA','BUN':'BUNDESLIGA','SEA':'SERIEA','UEL':'UEL','EUROPA':'UEL'}
         def _pm_league(s):
             raw=str(s.get('sport') or '').upper()
             return POLYMARKET_SPORT_ALIASES.get(raw,raw)
