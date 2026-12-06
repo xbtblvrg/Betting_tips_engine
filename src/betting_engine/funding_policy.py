@@ -356,8 +356,10 @@ def size_recommendation(tip, settings, remaining, related_count=0):
                         'binding_factors': [*base.get('binding_factors', []), 'capital_defense_clamp'],
                         'note': base.get('note', '') + ' Capped at $0.50 emergency capital defense tourniquet.'
                     }
-            except Exception:
-                pass
+            except Exception as exc:
+                from .verbose_logger import trace_swallowed
+                trace_swallowed("funding_policy", "capital_defense_governor_lookup", exc)
+        _emit_sizing_trace(tip, base)
         return base
     evidence = tip.get('outcome_sizing_evidence')
     if not verify_summary(evidence) or evidence['segment'] != segment_key(tip):
@@ -369,6 +371,31 @@ def size_recommendation(tip, settings, remaining, related_count=0):
         adjusted = apply_adjustment(base, tip, {**settings, 'max_bet': effective_cap}, effective_cap)
         if 'maximum_stake' in adjusted:
             adjusted['maximum_stake'] = effective_cap
+        _emit_sizing_trace(tip, adjusted)
         return adjusted
     cap = base['maximum_stake']
-    return apply_adjustment(base, tip, {**settings, 'max_bet': cap}, cap)
+    adjusted = apply_adjustment(base, tip, {**settings, 'max_bet': cap}, cap)
+    _emit_sizing_trace(tip, adjusted)
+    return adjusted
+
+
+def _emit_sizing_trace(tip, sizing):
+    try:
+        from .verbose_logger import get_verbose_logger
+        raw_kelly = float(sizing.get('raw_kelly') or sizing.get('kelly_fraction') or 0.0)
+        amount = float(sizing.get('amount') or 0.0)
+        factors = {
+            k: float(v)
+            for k, v in (sizing.get('scaling_factors') or {}).items()
+            if isinstance(v, (int, float))
+        }
+        clamps = [str(x) for x in (sizing.get('binding_factors') or [])]
+        get_verbose_logger().trace_sizing(
+            candidate_id=str(tip.get('id') or tip.get('game_id') or 'unknown'),
+            raw_kelly=raw_kelly,
+            bounded_stake=amount,
+            scaling_factors=factors,
+            applied_clamps=clamps,
+        )
+    except Exception:
+        pass

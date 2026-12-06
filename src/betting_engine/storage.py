@@ -11,6 +11,7 @@ from .decisions import DEFAULT_SETTINGS,publication_limits
 from .contracts import contract_key,contract_value,settlement_scores,equivalent_contract_ids,split_market,allocation_family
 from .freshness import MAX_QUOTE_AGE_SECONDS
 from .snapshots import encode_publication,decode_publication
+from .verbose_logger import trace_swallowed
 
 log = logging.getLogger(__name__)
 
@@ -106,8 +107,8 @@ class Store:
         try:
             with closing(sqlite3.connect(self.path, timeout=60.0)) as init_conn:
                 init_conn.execute('PRAGMA journal_mode=WAL')
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('storage', '__init__:L109', _sw_exc)
         with self.db() as c:c.executescript('''
         CREATE TABLE IF NOT EXISTS kv(key TEXT PRIMARY KEY,value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS daily_target_checkpoints(id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -190,8 +191,8 @@ class Store:
         try:
             from .in_memory_cache import GLOBAL_IN_MEMORY_CACHE
             GLOBAL_IN_MEMORY_CACHE.clear()
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('storage', 'invalidate_held_caches:L193', _sw_exc)
     @contextmanager
     def db(self):
         lock = _get_write_lock_for_path(self.path)
@@ -256,8 +257,8 @@ class Store:
                 if c is not None:
                     try:
                         c.close()
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('storage', 'ro_db:L259', _sw_exc)
                 c = None
                 if 'unable to open' not in str(_exc).lower():
                     break
@@ -398,10 +399,14 @@ class Store:
             ).fetchall()
         for row in rows:
             try:tip=json.loads(row['payload'])
-            except (TypeError,json.JSONDecodeError):continue
+            except (TypeError,json.JSONDecodeError) as _sw_exc:
+                trace_swallowed('storage', 'archived_candidates:L401', _sw_exc)
+                continue
             if tip.get('reference_platform') == 'Stake.com':continue
             try:start=parse_time(tip['start'])
-            except (KeyError,TypeError,ValueError):continue
+            except (KeyError,TypeError,ValueError) as _sw_exc:
+                trace_swallowed('storage', 'archived_candidates:L404', _sw_exc)
+                continue
             if not now<start<=end or tip.get('id') in found:continue
             found[tip['id']]={**tip,'stake':0.,'stake_verified':False,
                               'stake_status':'Needs Stake Verification',
@@ -532,7 +537,8 @@ class Store:
             try:
                 if (min_stake - 1e-6) <= float(tip.get('stake',0)) <= (max_stake + 1e-6) and tip.get('reference_platform')=='Stake.com' and not tip.get('alternative'):
                     funded.append(tip)
-            except (TypeError,ValueError):
+            except (TypeError,ValueError) as _sw_exc:
+                trace_swallowed('storage', '_validate_publication_limits:L535', _sw_exc)
                 continue
         is_v3 = settings.get('publication_limits_version') == 'v3'
         cycle_cap = math.inf if is_v3 else limits['max_new_funded_per_publication']
@@ -545,7 +551,9 @@ class Store:
                 tip=json.loads(row['payload']);gid=tip.get('game_id');open_event_counts[gid]=open_event_counts.get(gid,0)+1;open_event_stakes[gid]=open_event_stakes.get(gid,0.)+float(row['stake'])
                 scope,_=split_market(tip.get('market',''))
                 if scope!='full_game':open_period_counts[gid]=open_period_counts.get(gid,0)+1
-            except (TypeError,ValueError,json.JSONDecodeError):continue
+            except (TypeError,ValueError,json.JSONDecodeError) as _sw_exc:
+                trace_swallowed('storage', '_validate_publication_limits:L548', _sw_exc)
+                continue
         local=utcnow().astimezone(ZoneInfo(settings.get('timezone','Europe/Budapest')))
         day_start=datetime.combine(local.date(),time.min,tzinfo=local.tzinfo).astimezone(timezone.utc).isoformat()
         day_end=datetime.combine(local.date()+timedelta(days=1),time.min,tzinfo=local.tzinfo).astimezone(timezone.utc).isoformat()
@@ -553,7 +561,9 @@ class Store:
         for row in c.execute("SELECT i.league,d.payload FROM recommendation_issuance i JOIN system_decisions d ON d.family=i.family WHERE i.issued_at>=? AND i.issued_at<?",(day_start,day_end)).fetchall():
             try:
                 tip=json.loads(row['payload']);key=(row['league'],allocation_family(tip));daily[key]=daily.get(key,0)+1
-            except (TypeError,ValueError,json.JSONDecodeError):continue
+            except (TypeError,ValueError,json.JSONDecodeError) as _sw_exc:
+                trace_swallowed('storage', '_validate_publication_limits:L556', _sw_exc)
+                continue
         new=[tip for tip in funded if tip.get('id') not in existing_ids]
         from .dynamic_event_limits import policy as dynamic_policy, verify_batch, read_held, limits_for
         dynamic=dynamic_policy(settings) is not None
@@ -626,8 +636,8 @@ class Store:
             db_row = c.execute("PRAGMA database_list").fetchone()
             if db_row and len(db_row) >= 3:
                 db_path = str(db_row[2])
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('storage', 'record_issuance:L629', _sw_exc)
         is_prod = bool(db_path and Path(db_path).resolve() == (DATA / 'engine.sqlite3').resolve())
         if settings and settings.get('is_test') is False:
             is_test = False
@@ -708,8 +718,8 @@ class Store:
                                 failure_mode='SETTLED_LOSS_TRIGGER',
                                 remedy='Automatic post-loss forensic investigation and crucible repair'
                             )
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('storage', 'settle_system_decisions:L711', _sw_exc)
 
     def system_decisions(self):
         with self.ro_db() as c:rows=c.execute('SELECT * FROM system_decisions ORDER BY issued_at DESC').fetchall()
@@ -818,7 +828,8 @@ class Store:
                 gid=old.get('game_id');event_stakes[gid]+=float(old.get('stake',0))
                 scope,_=split_market(old.get('market',''))
                 if scope!='full_game':period_counts[gid]+=1
-            except (TypeError,ValueError):
+            except (TypeError,ValueError) as _sw_exc:
+                trace_swallowed('storage', '_auto_track:L821', _sw_exc)
                 continue
         event_counts=Counter(t.get('game_id') for t in exposure_records)
         diverse_families=Counter((t.get('game_id'),allocation_family(t)) for t in existing)
@@ -831,7 +842,8 @@ class Store:
                 try:
                     previous=json.loads(issued['payload'])
                     daily_family_counts[(issued['league'],allocation_family(previous))]+=1
-                except (TypeError,ValueError,json.JSONDecodeError):
+                except (TypeError,ValueError,json.JSONDecodeError) as _sw_exc:
+                    trace_swallowed('storage', '_auto_track:L834', _sw_exc)
                     continue
             # First construct the usable, unique candidates and apply every
             # non-family cap without writing.  The final family-share pass is
@@ -864,7 +876,8 @@ class Store:
                     cand_ev = float(candidate.get('ev', candidate.get('edge', 0)) or 0)
                     if family not in best_candidates or cand_ev > float(best_candidates[family].get('ev', best_candidates[family].get('edge', 0)) or 0):
                         best_candidates[family] = candidate
-                except (KeyError,TypeError,ValueError,OverflowError):
+                except (KeyError,TypeError,ValueError,OverflowError) as _sw_exc:
+                    trace_swallowed('storage', '_auto_track:L867', _sw_exc)
                     continue
             usable_candidates = list(best_candidates.values())
             usable_candidates.sort(key=lambda c: float(c.get('ev', c.get('edge', 0))), reverse=True)
@@ -941,7 +954,9 @@ class Store:
                 if min(parse_time(tip['start']),parse_time(tip['valid_until']))<=parse_time(now):continue
                 quote_age_limit=MAX_QUOTE_AGE_SECONDS if policy else max(300,settings['refresh_seconds']*2)
                 if (parse_time(now)-parse_time(evidence['fetched_at'])).total_seconds()>quote_age_limit:continue
-            except (KeyError,ValueError,TypeError):continue
+            except (KeyError,ValueError,TypeError) as _sw_exc:
+                trace_swallowed('storage', '_auto_track:L944', _sw_exc)
+                continue
             family=(tip['game_id'],tip['market'])
             if tip['id'] in contracts or (not additions and family in families):continue
             event_cap=(policy['max_per_event'] if policy else settings.get('max_per_event'))
@@ -1192,7 +1207,8 @@ class Store:
                 tip=json.loads(row['payload']);scope,_=split_market(tip.get('market',''))
                 if scope!='full_game' and tip.get('game_id'):
                     result[tip['game_id']]=result.get(tip['game_id'],0)+1
-            except (TypeError,ValueError,json.JSONDecodeError):
+            except (TypeError,ValueError,json.JSONDecodeError) as _sw_exc:
+                trace_swallowed('storage', 'held_period_counts:L1195', _sw_exc)
                 continue
         return result
     def daily_family_counts(self):
@@ -1207,7 +1223,8 @@ class Store:
         for row in rows:
             try:
                 tip=json.loads(row['payload']);key=(row['league'],allocation_family(tip));result[key]=result.get(key,0)+1
-            except (TypeError,ValueError,json.JSONDecodeError):
+            except (TypeError,ValueError,json.JSONDecodeError) as _sw_exc:
+                trace_swallowed('storage', 'daily_family_counts:L1210', _sw_exc)
                 continue
         return result
     def held_allocation_families(self):
@@ -1226,7 +1243,9 @@ class Store:
                 if not g:continue
                 # Forecast evaluation shares the exact result-readiness guard used by tickets.
                 try:hs,aws,_=settlement_scores({'market':'moneyline'},g)
-                except Exception:continue
+                except Exception as _sw_exc:
+                    trace_swallowed('storage', 'settle_forecasts:L1229', _sw_exc)
+                    continue
                 try:
                     f=json.loads(row['payload']);outcome=1. if hs>aws else (0. if hs<aws else .5)
                     # Ties excluded from binary Brier; retained for explicit count.
@@ -1234,12 +1253,16 @@ class Store:
                     home_p=f.get('home_probability',0.0) or 0.0
                     brier=(home_p/(1-draw_p)-outcome)**2 if (outcome!=.5 and draw_p<1.0) else None
                     c.execute('UPDATE prospective SET outcome=?,brier=? WHERE game_id=?',(outcome,brier,g.id))
-                except Exception:continue
+                except Exception as _sw_exc:
+                    trace_swallowed('storage', 'settle_forecasts:L1237', _sw_exc)
+                    continue
             for row in c.execute('SELECT * FROM segment_prospective WHERE outcome IS NULL').fetchall():
                 g=final.get(row['game_id'])
                 if not g:continue
                 try:hs,aws,evidence=settlement_scores({'market':row['scope']+':three_way'},g)
-                except Exception:continue
+                except Exception as _sw_exc:
+                    trace_swallowed('storage', 'settle_forecasts:L1242', _sw_exc)
+                    continue
                 try:
                     f=json.loads(row['payload']);actual='home' if hs>aws else 'away' if hs<aws else 'draw'
                     probs=f.get('model_probabilities') or {}
@@ -1255,7 +1278,9 @@ class Store:
                         brier=None
                     outcome={'home':hs,'away':aws,'evidence':evidence}
                     c.execute('UPDATE segment_prospective SET outcome=?,brier=? WHERE game_id=? AND scope=?',(json.dumps(outcome),brier,g.id,row['scope']))
-                except Exception:continue
+                except Exception as _sw_exc:
+                    trace_swallowed('storage', 'settle_forecasts:L1258', _sw_exc)
+                    continue
         self.invalidate_held_caches()
     def performance(self):
         try:
@@ -1279,7 +1304,8 @@ class Store:
                     owned['pushes']+=ob.get('pushes',0)
                     owned['turnover']=round(owned['turnover']+ob.get('turnover',0.0),2)
                     owned['pnl']=round(owned['pnl']+ob.get('pnl',0.0),2)
-                except Exception:pass
+                except Exception as _sw_exc:
+                    trace_swallowed('storage', '_compute_performance:L1282', _sw_exc)
             funding_tiers=[dict(r) for r in c.execute("""SELECT
                 COALESCE(json_extract(payload,'$.funding_basis.tier'),'legacy_unspecified') tier,
                 json_extract(payload,'$.league') league,json_extract(payload,'$.market') market,
@@ -1303,7 +1329,8 @@ class Store:
                     bets['pnl']=round(bets['pnl']+baseline.get('pnl',0.0),2)
                     if baseline.get('since') and (not bets.get('since') or baseline['since']<bets['since']):
                         bets['since']=baseline['since']
-                except Exception:pass
+                except Exception as _sw_exc:
+                    trace_swallowed('storage', '_compute_performance:L1306', _sw_exc)
             cutoff_48h=(utcnow()-timedelta(hours=48)).isoformat()
             bets_48h=dict(c.execute("""SELECT COUNT(*) count,COALESCE(SUM(b.status!='open'),0) settled,COALESCE(SUM(b.status='won'),0) won,COALESCE(SUM(b.status='lost'),0) lost,COALESCE(SUM(b.status='push'),0) pushes,COALESCE(SUM(b.stake),0) turnover,COALESCE(SUM(b.pnl),0) pnl FROM bets b LEFT JOIN bet_outcomes o ON o.bet_id=b.id WHERE b.status!='open' AND COALESCE(json_extract(o.evidence,'$.settled_at'),b.created_at)>=?""",(cutoff_48h,)).fetchone())
             league_rows_48h=[dict(r) for r in c.execute("""SELECT json_extract(b.payload,'$.league') league,COUNT(*) count,COALESCE(SUM(b.status!='open'),0) settled,COALESCE(SUM(b.status='won'),0) won,COALESCE(SUM(b.status='lost'),0) lost,COALESCE(SUM(b.status='push'),0) pushes,COALESCE(SUM(b.stake),0) turnover,COALESCE(SUM(b.pnl),0) pnl FROM bets b LEFT JOIN bet_outcomes o ON o.bet_id=b.id WHERE b.status!='open' AND COALESCE(json_extract(o.evidence,'$.settled_at'),b.created_at)>=? GROUP BY json_extract(b.payload,'$.league')""",(cutoff_48h,)).fetchall()]
@@ -1346,8 +1373,8 @@ class Store:
                 stake_acc_row = c.execute("SELECT total_balance, available_balance, open_exposure, timestamp, balances_json FROM stake_balance_history ORDER BY id DESC LIMIT 1").fetchone()
                 if stake_acc_row:
                     live_stake = dict(stake_acc_row)
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('storage', '_compute_performance:L1349', _sw_exc)
 
             # Dynamic Tier 3 (Crucible graduated) vs Demoted market stratification
             tier3_all = {'count': 0, 'settled': 0, 'won': 0, 'lost': 0, 'pushes': 0, 'turnover': 0.0, 'pnl': 0.0}
@@ -1407,8 +1434,8 @@ class Store:
                         if status == 'won': tgt_48['won'] += 1
                         elif status == 'lost': tgt_48['lost'] += 1
                         elif status == 'push': tgt_48['pushes'] += 1
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('storage', '_compute_performance:L1410', _sw_exc)
             summary="SELECT COUNT(*) count,COALESCE(SUM(status!='open'),0) settled,COALESCE(SUM(CASE WHEN status!='open' THEN stake ELSE 0 END),0) turnover,COALESCE(SUM(pnl),0) pnl FROM bets WHERE "
             auto="COALESCE(json_extract(payload,'$.tracking_source'),'manual')='auto_assumed_placed'"
             assumed=dict(c.execute(summary+auto).fetchone())

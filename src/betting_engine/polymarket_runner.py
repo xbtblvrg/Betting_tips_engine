@@ -26,7 +26,9 @@ from .polymarket_rd_prioritizer import PolymarketRDPrioritizer
 from .polymarket_service import PolymarketService
 from .polymarket_settlement import PolymarketOutcomeSettler
 from .providers import DATA
+from .verbose_logger import get_verbose_logger, setup_verbose_logging, trace_scope
 
+setup_verbose_logging()
 log = logging.getLogger(__name__)
 
 RUNNER_STATE_FILE = DATA / "polymarket_runner_state.json"
@@ -720,6 +722,29 @@ class PolymarketAutonomousRunner:
         now = utcnow()
         now_iso = now.isoformat()
         cycle_start = time.time()
+        pm_cycle_id = f"pm_{int(cycle_start * 1000) % 10_000_000:07d}"
+        with trace_scope(cycle_id=pm_cycle_id, component="polymarket_runner", stage="execution_cycle"):
+            return self._run_execution_cycle_body(
+                now=now,
+                now_iso=now_iso,
+                cycle_start=cycle_start,
+                leagues=leagues,
+                max_orders_per_cycle=max_orders_per_cycle,
+                max_clob_checks=max_clob_checks,
+                mock_events=mock_events,
+            )
+
+    def _run_execution_cycle_body(
+        self,
+        *,
+        now: datetime,
+        now_iso: str,
+        cycle_start: float,
+        leagues: Tuple[str, ...],
+        max_orders_per_cycle: Optional[int],
+        max_clob_checks: Optional[int],
+        mock_events: Optional[List[Dict[str, Any]]],
+    ) -> Dict[str, Any]:
 
         traded_tokens = self._get_active_tokens_already_traded()
         traded_market_groups = self._get_active_market_groups()

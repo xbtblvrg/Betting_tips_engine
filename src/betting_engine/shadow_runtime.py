@@ -49,6 +49,27 @@ def record_publication(data_dir, payload, games=None, store=None, *, as_of=None)
               'rejected': sum(len(r['rejected']) for r in rows), 'trials': rows, 'source_captures': captures,
               'funding_veto': False, 'counts_as_daily_funded_bets': False, 'profit_established': False}
     atomic_json(data/'shadow_capture.json', result)
+    try:
+        from .verbose_logger import get_verbose_logger
+        rej_reasons = Counter(
+            rej.get('reason', 'unknown')
+            for r in rows
+            for rej in (r.get('rejected') or [])
+        )
+        get_verbose_logger().trace_stage(
+            "shadow_runtime",
+            "record_publication",
+            status=result['state'],
+            metrics={
+                "accepted": result['accepted'],
+                "duplicates": result['duplicates'],
+                "rejected": result['rejected'],
+                "rejection_reasons": dict(rej_reasons),
+                "source_errors": len(captures.get('errors') or []),
+            },
+        )
+    except Exception:
+        pass
     return result
 
 

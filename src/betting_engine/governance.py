@@ -515,6 +515,24 @@ class EvidenceGuard:
                 evidence['sizing_settings'][key] = bool(settings[key])
         if not errors:evidence['candidate_sha256']=evidence_digest(tip)
         tip['decision_guard']=evidence
+        try:
+            from .verbose_logger import get_verbose_logger
+            get_verbose_logger().log_event(
+                "governance",
+                "evidence_guard_check",
+                f"EvidenceGuard {tip.get('id')} ({tip.get('league')} {tip.get('market')}): "
+                f"{'PASSED' if not errors else f'REJECTED ({len(errors)} errors)'}",
+                data={
+                    "tip_id": tip.get("id"),
+                    "league": tip.get("league"),
+                    "market": tip.get("market"),
+                    "passed": not errors,
+                    "errors": errors[:5],
+                    "stake": tip.get("stake"),
+                },
+            )
+        except Exception:
+            pass
         return evidence
 
 

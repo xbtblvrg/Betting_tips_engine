@@ -16,6 +16,7 @@ from contextlib import closing
 from .providers import DATA
 from .sandbox_models.base import BaseCandidateModel
 from .sandbox_models.validator import validate_candidate_model
+from .verbose_logger import trace_swallowed
 
 
 TOURNAMENT_FILE = DATA / 'research' / 'tournament_registry.json'
@@ -211,8 +212,8 @@ class TournamentEngine:
                                 for c_id, c_val in t_val.get('candidates', {}).items():
                                     if c_id not in registry['tournaments'][t_key].get('candidates', {}):
                                         registry['tournaments'][t_key].setdefault('candidates', {})[c_id] = c_val
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('tournament_engine', 'save_registry:L214', _sw_exc)
                 tmp = self.registry_file.with_suffix('.tmp')
                 tmp.write_text(json.dumps(registry, indent=2, sort_keys=True), encoding='utf-8')
                 tmp.replace(self.registry_file)
@@ -220,8 +221,8 @@ class TournamentEngine:
                     self._cached_registry = registry
                     self._cached_registry_mtime = self.registry_file.stat().st_mtime
                     self._candidates_cache = {}
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('tournament_engine', 'save_registry:L223', _sw_exc)
                 fcntl.flock(lf, fcntl.LOCK_UN)
         except Exception:
             tmp = self.registry_file.with_suffix('.tmp')
@@ -231,8 +232,8 @@ class TournamentEngine:
                 self._cached_registry = registry
                 self._cached_registry_mtime = self.registry_file.stat().st_mtime
                 self._candidates_cache = {}
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('tournament_engine', 'save_registry:L234', _sw_exc)
 
     def register_candidate(
         self,
@@ -410,10 +411,10 @@ class TournamentEngine:
                         if (any(b.__name__ == 'BaseCandidateModel' for b in getattr(item, '__mro__', []))
                                 and item.__name__ != 'BaseCandidateModel'):
                             class_map[item_name] = item
-                except Exception:
-                    pass
-        except Exception:
-            pass
+                except Exception as _sw_exc:
+                    trace_swallowed('tournament_engine', '_get_class_map:L413', _sw_exc)
+        except Exception as _sw_exc:
+            trace_swallowed('tournament_engine', '_get_class_map:L415', _sw_exc)
 
         if not class_map:
             from .sandbox_models.archetypes.negative_binomial import NegativeBinomialOverdispersionModel
@@ -467,8 +468,8 @@ class TournamentEngine:
                     valid_keys = set(sig.parameters.keys()) - {'self'}
                     kwargs = {k: v for k, v in kwargs.items() if k in valid_keys}
                 return cls_target(**kwargs)
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('tournament_engine', '_instantiate_from_source_or_class:L470', _sw_exc)
 
         # Dynamic AI source resolution: check generated/*.py and distilled_archetype_catalog
         source_code = None
@@ -480,13 +481,13 @@ class TournamentEngine:
         if clean_mid and (gen_dir / f"{clean_mid}.py").exists():
             try:
                 source_code = (gen_dir / f"{clean_mid}.py").read_text(encoding='utf-8')
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('tournament_engine', '_instantiate_from_source_or_class:L483', _sw_exc)
         if not source_code and clean_mid and (dist_dir / f"{clean_mid}.py").exists():
             try:
                 source_code = (dist_dir / f"{clean_mid}.py").read_text(encoding='utf-8')
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('tournament_engine', '_instantiate_from_source_or_class:L488', _sw_exc)
 
         if not source_code and self.db_path.exists():
             try:
@@ -502,8 +503,8 @@ class TournamentEngine:
                     if row and row[1]:
                         target_cls = row[0] or clean_cls
                         source_code = row[1]
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('tournament_engine', '_instantiate_from_source_or_class:L505', _sw_exc)
 
         if source_code:
             try:
@@ -527,8 +528,8 @@ class TournamentEngine:
                             if cls_name:
                                 TournamentEngine._cached_class_map[cls_name] = inst.__class__
                         return inst
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('tournament_engine', '_instantiate_from_source_or_class:L530', _sw_exc)
         return None
 
     def _find_tournament_data(self, reg: Dict[str, Any], segment_key: str) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
@@ -587,8 +588,8 @@ class TournamentEngine:
                             'params': params,
                             'metadata': {'params': params},
                         }
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('tournament_engine', 'get_model_by_id:L590', _sw_exc)
 
         if target_meta:
             meta_dict = target_meta.get('metadata') or {}
@@ -687,8 +688,8 @@ class TournamentEngine:
                             if inst is not None:
                                 instances.append(inst)
                                 seen_ids.add(m_id)
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('tournament_engine', 'get_active_candidates:L690', _sw_exc)
 
         # 2. Priority 2: Registered candidates in tournament_registry.json (sorted newest first!)
         if t_data:
@@ -752,8 +753,8 @@ class TournamentEngine:
                     if inst_d is not None:
                         instances.append(inst_d)
                         seen_ids.add(d_mid)
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('tournament_engine', 'get_active_candidates:L755', _sw_exc)
 
         _GLOBAL_CANDIDATES_CACHE[cache_key] = (time.monotonic(), instances)
         return instances

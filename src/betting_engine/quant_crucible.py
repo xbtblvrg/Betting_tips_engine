@@ -634,6 +634,28 @@ def run_crucible_walk_forward(
 
     passed = len(failures) == 0
 
+    try:
+        from .verbose_logger import get_verbose_logger
+        get_verbose_logger().trace_crucible(
+            segment=str(record.segment),
+            model_name=str(record.hypothesis_id),
+            phase="walk_forward",
+            metric="roi_delta_pct",
+            value=float(roi_delta),
+            threshold=0.20,
+            passed=passed,
+            sample_size=int(sample_size),
+            details={
+                "brier_improvement": round(brier_improvement, 4),
+                "baseline_roi_pct": round(base_roi, 2),
+                "candidate_roi_pct": round(cand_roi, 2),
+                "retained_bets": int(cand_count),
+                "failure_reasons": failures,
+            },
+        )
+    except Exception:
+        pass
+
     return CrucibleResult(
         hypothesis_id=record.hypothesis_id,
         segment=record.segment,

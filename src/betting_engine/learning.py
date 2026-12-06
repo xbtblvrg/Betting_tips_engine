@@ -14,6 +14,7 @@ from .providers import DATA
 from .storage import Store
 from .io_utils import atomic_json
 from .verbose_logger import setup_verbose_logging
+from .verbose_logger import trace_swallowed
 setup_verbose_logging()
 
 # Pre-import core candidate architectures to avoid thread race conditions in importlib
@@ -108,8 +109,8 @@ def choose_learning_job(rows, recent_attempts, now=None, lane='all'):
                     sub_p = fam_p.split(':')[-1] if ':' in fam_p else fam_p
                     if is_dual_reachable_contract(lg, sc_p, fam_p, sub_p):
                         is_non_dual = 0
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('learning', '_strat_prio:L111', _sw_exc)
         return (is_inactive, is_non_dual, get_sport_priority(lg))
 
     ordinary = min(runnable, key=lambda r:(_effective_priority(r), _strat_prio(r), eligible_at(r), r['id']))
@@ -366,8 +367,8 @@ class LearningWorker:
                 c = json.loads(strat_path.read_text())
                 if c.get('briefing_date') == date_str:
                     due = False
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('learning', 'plan_daily_council_briefing:L369', _sw_exc)
         if due:
             self.enqueue(
                 'daily_council_briefing',
@@ -508,8 +509,8 @@ class LearningWorker:
         for job in jobs:
             try:
                 job['payload']=json.loads(job['payload'])
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('learning', 'snapshot:L511', _sw_exc)
             try:
                 if job['result']:
                     r = json.loads(job['result'])
@@ -521,8 +522,8 @@ class LearningWorker:
                         }
                     else:
                         job['result'] = r
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('learning', 'snapshot:L524', _sw_exc)
             if job['kind']=='research_watch' and not job['league'] and isinstance(job.get('payload'), dict):
                 job['league']=job['payload'].get('source',{}).get('league')
         return {'checked_at':utcnow().isoformat(),'mode':'Approved workflows with durable attempts and retry',
@@ -605,8 +606,8 @@ class LearningWorker:
                             comp_time = parse_time(row['updated_at'])
                             if now - comp_time < timedelta(hours=24):
                                 continue
-                        except Exception:
-                            pass
+                        except Exception as _sw_exc:
+                            trace_swallowed('learning', 'plan_underperforming_segments:L608', _sw_exc)
                     # If not completed or cooldown elapsed, update payload if queued/retry
                     c.execute("""
                         UPDATE learning_jobs 
@@ -678,8 +679,8 @@ class LearningWorker:
                                         updated_at = ?
                                     WHERE id = ?
                                 """, (now_iso, r['id']))
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('learning', 'coalesce_stale_jobs:L681', _sw_exc)
         except Exception as e:
             import logging
             logging.getLogger(__name__).warning("Error coalescing stale jobs: %s", e)
@@ -807,8 +808,8 @@ class LearningWorker:
         for g in gaps:
             try:
                 g['evidence']=json.loads(g['evidence'])
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('learning', 'plan_operations:L810', _sw_exc)
         audit['tracked_gaps']=gaps
         atomic_json(self.data/'operations.json',audit)
 
@@ -855,16 +856,16 @@ class LearningWorker:
                 try:
                     if chk_c.execute("SELECT 1 FROM graduated_markets WHERE segment_key IN (?, ?) LIMIT 1", (seg_key, canon_seg)).fetchone():
                         return 'already_graduated'
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('learning', '_segment_synthesis_guard_status:L858', _sw_exc)
                 try:
                     if chk_c.execute(
                         "SELECT 1 FROM demoted_markets WHERE segment_key IN (?, ?) AND incubation_phase = 'incubating_with_new_model' AND incubated_model_id IS NOT NULL LIMIT 1",
                         (seg_key, canon_seg),
                     ).fetchone():
                         return 'already_incubating'
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('learning', '_segment_synthesis_guard_status:L866', _sw_exc)
                 try:
                     fb_rows = chk_c.execute(
                         "SELECT created_at FROM ai_synthesis_feedback_loop WHERE segment_key IN (?, ?) ORDER BY created_at DESC LIMIT 10",
@@ -874,13 +875,13 @@ class LearningWorker:
                         dt = _parse_utc_timestamp(raw_ts)
                         if dt is not None and -60.0 <= (now_dt - dt).total_seconds() < 6 * 3600.0:
                             return 'skipped_recent_synthesis_cooldown'
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('learning', '_segment_synthesis_guard_status:L877', _sw_exc)
             synth_chk = CodexModelSynthesizer(self.data)
             if synth_chk._is_segment_llm_on_cooldown(canon_seg, now=now_dt) or synth_chk._check_segment_deterministic_cooldown(canon_seg, now=now_dt)[0]:
                 return 'skipped_recent_synthesis_cooldown'
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('learning', '_segment_synthesis_guard_status:L882', _sw_exc)
         return None
 
     def execute(self,job):
@@ -1296,8 +1297,8 @@ class LearningWorker:
                     with self.store.db() as c:
                         if gap_id and guard_st in ('already_graduated', 'already_incubating'):
                             c.execute("UPDATE operating_gaps SET status='resolved', resolved_at=? WHERE id=?", (utcnow().isoformat(), gap_id))
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('learning', 'execute:L1299', _sw_exc)
                 return {'status': guard_st, 'segment_key': seg_key, 'skipped_re_synthesis': True}
 
             rec = None
@@ -1334,8 +1335,8 @@ class LearningWorker:
                 with self.store.db() as c:
                     if gap_id:
                         c.execute("UPDATE operating_gaps SET status='resolved', resolved_at=? WHERE id=?", (utcnow().isoformat(), gap_id))
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('learning', 'execute:L1337', _sw_exc)
 
             return {
                 'executed_at': utcnow().isoformat(),
@@ -1443,8 +1444,8 @@ class LearningWorker:
                         err_log = matching_runs[0] / 'implementation.provider-1.stderr.log'
                         if err_log.exists() and err_log.stat().st_size > 0:
                             stderr_snippet = err_log.read_text(encoding='utf-8', errors='replace')[-1500:]
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('learning', 'execute:L1446', _sw_exc)
 
             # Formulate actionable diagnosis based on observed failure mode
             if 'execution time limit' in last_err.lower() or 'timeout' in last_err.lower():
@@ -1463,8 +1464,8 @@ class LearningWorker:
                 from .verbose_logger import get_verbose_logger
                 vl = get_verbose_logger(self.data)
                 recent_telemetry = vl.get_recent_telemetry(limit=10)
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('learning', 'execute:L1466', _sw_exc)
 
             # Unfreeze the task in state.json once with guidance (preventing infinite RCA reset loops)
             if dev_state_path.exists() and task_id:
@@ -1634,8 +1635,8 @@ class LearningWorker:
         except (BlockingIOError, OSError):
             try:
                 lock_f.close()
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('learning', 'run_fast_track:L1637', _sw_exc)
             return {'busy': True, 'lane': 'fast_track', 'dispatched_count': 0}
 
         try:
@@ -1691,8 +1692,8 @@ class LearningWorker:
                     snap['active_parallel_threads'] = len(self._active_futures)
                     snap['active_jobs'] = [{'id': v[0]['id'], 'kind': v[0]['kind'], 'started_at': v[2]} for v in self._active_futures.values()]
                     atomic_json(self.data / 'learning_worker.json', snap)
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('learning', 'run_fast_track:L1694', _sw_exc)
                 rows = [r for r in rows if r['id'] != job_id]
 
             return {'busy': False, 'lane': 'fast_track', 'dispatched_count': len(dispatched), 'dispatched': dispatched}
@@ -1700,8 +1701,8 @@ class LearningWorker:
             try:
                 fcntl.flock(lock_f, fcntl.LOCK_UN)
                 lock_f.close()
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('learning', 'run_fast_track:L1703', _sw_exc)
 
     def run_once(self):
         # OS lock releases immediately on process death. Recovery never steals
@@ -1742,22 +1743,40 @@ class LearningWorker:
             atomic_json(self.data/'learning_worker.json',self.snapshot())
             self._last_executed_job = job['id'] if job else None
             if job:
-                try:
-                    result=self.execute(job);raw=json.dumps(result,allow_nan=False);stamp=utcnow().isoformat()
-                    with self.store.db() as c:
-                        if job['kind']=='shadow_evaluation' and result.get('continuation_required'):
-                            # Paginated continuation is not a failure; reset attempts so watchdogs do not treat it as a stuck retry loop
-                            c.execute("UPDATE learning_jobs SET status='retry',attempts=0,result=?,last_error=NULL,updated_at=?,next_attempt=? WHERE id=?",(raw,stamp,stamp,job['id']))
-                            c.execute("UPDATE learning_attempts SET status='partial',result=?,finished_at=? WHERE id=?",(raw,stamp,attempt))
-                        else:
-                            c.execute("UPDATE learning_jobs SET status='completed',result=?,last_error=NULL,updated_at=? WHERE id=?",(raw,stamp,job['id']))
-                            c.execute("UPDATE learning_attempts SET status='completed',result=?,finished_at=? WHERE id=?",(raw,stamp,attempt))
-                except Exception as exc:
-                    stamp=utcnow();delay=min(21600,60*2**min(job['attempts'],9));error=f'{type(exc).__name__}: {exc}'[:2000]
-                    with self.store.db() as c:
-                        c.execute("UPDATE learning_jobs SET status='retry',last_error=?,updated_at=?,next_attempt=? WHERE id=?",(error,stamp.isoformat(),(stamp+timedelta(seconds=delay)).isoformat(),job['id']))
-                        c.execute("UPDATE learning_attempts SET status='failed',error=?,finished_at=? WHERE id=?",(error,stamp.isoformat(),attempt))
-                    logging.exception('Learning task failed; scheduled retry')
+                from .verbose_logger import get_verbose_logger, trace_scope
+                job_t0 = time.monotonic()
+                with trace_scope(job_id=str(job['id']), component="learning", stage=str(job['kind'])):
+                    try:
+                        result=self.execute(job);raw=json.dumps(result,allow_nan=False);stamp=utcnow().isoformat()
+                        with self.store.db() as c:
+                            if job['kind']=='shadow_evaluation' and result.get('continuation_required'):
+                                # Paginated continuation is not a failure; reset attempts so watchdogs do not treat it as a stuck retry loop
+                                c.execute("UPDATE learning_jobs SET status='retry',attempts=0,result=?,last_error=NULL,updated_at=?,next_attempt=? WHERE id=?",(raw,stamp,stamp,job['id']))
+                                c.execute("UPDATE learning_attempts SET status='partial',result=?,finished_at=? WHERE id=?",(raw,stamp,attempt))
+                            else:
+                                c.execute("UPDATE learning_jobs SET status='completed',result=?,last_error=NULL,updated_at=? WHERE id=?",(raw,stamp,job['id']))
+                                c.execute("UPDATE learning_attempts SET status='completed',result=?,finished_at=? WHERE id=?",(raw,stamp,attempt))
+                        get_verbose_logger().trace_stage(
+                            "learning",
+                            str(job['kind']),
+                            status="partial" if (job['kind']=='shadow_evaluation' and result.get('continuation_required')) else "completed",
+                            duration_ms=(time.monotonic() - job_t0) * 1000.0,
+                            metrics={"job_id": job['id'], "league": job.get('league')},
+                        )
+                    except Exception as exc:
+                        stamp=utcnow();delay=min(21600,60*2**min(job['attempts'],9));error=f'{type(exc).__name__}: {exc}'[:2000]
+                        with self.store.db() as c:
+                            c.execute("UPDATE learning_jobs SET status='retry',last_error=?,updated_at=?,next_attempt=? WHERE id=?",(error,stamp.isoformat(),(stamp+timedelta(seconds=delay)).isoformat(),job['id']))
+                            c.execute("UPDATE learning_attempts SET status='failed',error=?,finished_at=? WHERE id=?",(error,stamp.isoformat(),attempt))
+                        get_verbose_logger().trace_stage(
+                            "learning",
+                            str(job['kind']),
+                            status="failed",
+                            duration_ms=(time.monotonic() - job_t0) * 1000.0,
+                            metrics={"job_id": job['id'], "league": job.get('league'), "error": error[:200]},
+                            level=logging.WARNING,
+                        )
+                        logging.exception('Learning task failed; scheduled retry')
             result=self.snapshot();atomic_json(self.data/'learning_worker.json',result);return result
 
     def _exclusivity_key(self, job: Dict[str, Any]) -> str:
@@ -1790,8 +1809,8 @@ class LearningWorker:
                 from .tournament_engine import normalize_segment_key
                 if '|' in str(seg):
                     seg = normalize_segment_key(str(seg))
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('learning', '_exclusivity_key:L1811', _sw_exc)
             return f"seg_synth:{seg}"
         if kind == 'polymarket_identification_repair':
             return f"{kind}:{league}:{payload.get('event_title') or ''}"
@@ -1823,7 +1842,8 @@ class LearningWorker:
             except (BlockingIOError, OSError):
                 if self._lock_handle:
                     try: self._lock_handle.close()
-                    except Exception: pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('learning', 'run_parallel_cycle:L1844', _sw_exc)
                     self._lock_handle = None
                 return {'busy': True, 'mode': 'parallel', 'active_count': 0}
 

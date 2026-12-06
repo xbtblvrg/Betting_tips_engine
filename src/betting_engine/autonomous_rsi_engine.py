@@ -39,7 +39,8 @@ from .domain import parse_time, utcnow
 from .io_utils import atomic_bytes, atomic_json
 from .native_test_protocol import COPY_SOURCE, PINNED, PROTECTED_ADDITIONS, _bindings
 from .providers import DATA
-from .verbose_logger import ensure_adequate_nofile_limit
+from .verbose_logger import ensure_adequate_nofile_limit, get_verbose_logger, setup_verbose_logging, trace_scope
+from .verbose_logger import trace_swallowed
 
 log = logging.getLogger(__name__)
 
@@ -342,7 +343,8 @@ def _read_tail_jsonl(path: Path, limit: int = 20) -> List[Dict[str, Any]]:
             obj = json.loads(s)
             if isinstance(obj, dict):
                 rows.append(obj)
-        except ValueError:
+        except ValueError as _sw_exc:
+            trace_swallowed('autonomous_rsi_engine', '_read_tail_jsonl:L345', _sw_exc)
             continue
     return rows[-limit:]
 
@@ -426,7 +428,8 @@ def _extract_json_object(text: str) -> Optional[Dict[str, Any]]:
                     parsed = json.loads(s[start : end + 1])
                     if isinstance(parsed, dict):
                         return parsed
-                except ValueError:
+                except ValueError as _sw_exc:
+                    trace_swallowed('autonomous_rsi_engine', '_extract_json_object:L429', _sw_exc)
                     continue
     return None
 
@@ -496,8 +499,8 @@ class AutonomousRSIEngine:
             finally:
                 try:
                     fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-                except OSError:
-                    pass
+                except OSError as _sw_exc:
+                    trace_swallowed('autonomous_rsi_engine', '_acquire_daily_lock:L499', _sw_exc)
 
     def _wip_path_for_finding(self, finding_code: str) -> Path:
         raw = str(finding_code or "unknown").strip()
@@ -621,8 +624,8 @@ class AutonomousRSIEngine:
                     data = json.load(resp)
                     if isinstance(data, dict):
                         return data
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('autonomous_rsi_engine', '_load_latest_publication_offline:L624', _sw_exc)
         return {}
 
     def _scan_pillar1_errors(
@@ -640,7 +643,8 @@ class AutonomousRSIEngine:
             for log_file in sorted(logs_dir.glob("*.log")):
                 try:
                     mtime = datetime.fromtimestamp(log_file.stat().st_mtime, tz=timezone.utc)
-                except OSError:
+                except OSError as _sw_exc:
+                    trace_swallowed('autonomous_rsi_engine', '_scan_pillar1_errors:L643', _sw_exc)
                     continue
                 if mtime < cutoff_24h:
                     continue
@@ -747,7 +751,8 @@ class AutonomousRSIEngine:
                         continue
                     try:
                         rec = json.loads(s)
-                    except ValueError:
+                    except ValueError as _sw_exc:
+                        trace_swallowed('autonomous_rsi_engine', '_scan_pillar1_errors:L750', _sw_exc)
                         continue
                     lvl = str(rec.get("level") or "").upper()
                     msg = str(rec.get("message") or "")
@@ -759,8 +764,8 @@ class AutonomousRSIEngine:
                         try:
                             if parse_time(str(ts_raw)) < cutoff_24h:
                                 continue
-                        except (ValueError, TypeError):
-                            pass
+                        except (ValueError, TypeError) as _sw_exc:
+                            trace_swallowed('autonomous_rsi_engine', '_scan_pillar1_errors:L762', _sw_exc)
                     key = f"{rec.get('module', 'unknown')}:{rec.get('func', 'unknown')}:{msg[:140]}"
                     verbose_err_counts[key] += 1
                     verbose_samples.setdefault(
@@ -860,8 +865,8 @@ class AutonomousRSIEngine:
                                     try:
                                         if parse_time(str(jts)) < cutoff_24h:
                                             continue
-                                    except (ValueError, TypeError):
-                                        pass
+                                    except (ValueError, TypeError) as _sw_exc:
+                                        trace_swallowed('autonomous_rsi_engine', '_scan_pillar1_errors:L863', _sw_exc)
                                 learning_job_exceptions.append({
                                     "job_id": jid,
                                     "kind": jkind,
@@ -908,8 +913,8 @@ class AutonomousRSIEngine:
                         ]
                         if not unconfirmed_non_nhl:
                             still_present = False
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('autonomous_rsi_engine', '_scan_pillar1_errors:L911', _sw_exc)
                 if still_present and code_s != "composite_market_validation_not_established":
                     findings.append({
                         "pillar": "errors",
@@ -963,7 +968,8 @@ class AutonomousRSIEngine:
                                 continue
                             try:
                                 b_doc = json.loads(b_raw) if isinstance(b_raw, str) else b_raw
-                            except ValueError:
+                            except ValueError as _sw_exc:
+                                trace_swallowed('autonomous_rsi_engine', '_scan_pillar1_errors:L966', _sw_exc)
                                 continue
                             if not isinstance(b_doc, dict) or "sizing" not in b_doc:
                                 continue
@@ -1039,8 +1045,8 @@ class AutonomousRSIEngine:
             for meta in grad.values():
                 if isinstance(meta, dict) and meta.get("league"):
                     graduated_by_league[str(meta["league"])] += 1
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('autonomous_rsi_engine', '_scan_pillar2_holes:L1042', _sw_exc)
 
         zero_candidate_leagues: List[Dict[str, Any]] = []
         findings: List[Dict[str, Any]] = []
@@ -1221,7 +1227,8 @@ class AutonomousRSIEngine:
                                 for (p_raw,) in e_conn.execute("SELECT payload FROM system_decisions WHERE status = 'open'").fetchall():
                                     try:
                                         p_doc = json.loads(p_raw) if isinstance(p_raw, str) else (p_raw or {})
-                                    except ValueError:
+                                    except ValueError as _sw_exc:
+                                        trace_swallowed('autonomous_rsi_engine', '_scan_pillar2_holes:L1224', _sw_exc)
                                         continue
                                     if float(p_doc.get("stake") or 0.0) <= 0.0:
                                         continue
@@ -1233,8 +1240,8 @@ class AutonomousRSIEngine:
                                             if o_leaf in ("home_total", "away_total") and al_k.endswith(("|team_total", ":team_total")):
                                                 continue
                                             open_stake_aliases.add(al_k)
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('autonomous_rsi_engine', '_scan_pillar2_holes:L1236', _sw_exc)
 
                 with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
                     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -1369,7 +1376,8 @@ class AutonomousRSIEngine:
                                     try:
                                         if parse_time(str(t_adm)) > cutoff_36h:
                                             continue
-                                    except Exception:
+                                    except Exception as _sw_exc:
+                                        trace_swallowed('autonomous_rsi_engine', '_scan_pillar2_holes:L1372', _sw_exc)
                                         continue
                                     lg_u = str(t_lg).upper()
                                     sc_s = str(t_sc)
@@ -1423,8 +1431,8 @@ class AutonomousRSIEngine:
                         lg_s = str(seg.get("segment", "")).split("|", 1)[0]
                         if lg_s:
                             tier4_by_league[lg_s] += 1
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('autonomous_rsi_engine', '_scan_pillar2_holes:L1426', _sw_exc)
 
         all_lgs = sorted(set(league_games) | set(tier1_by_league) | set(tier2_by_league) | set(graduated_by_league) | set(tier4_by_league))
         tier_funnel_by_league = {
@@ -1671,7 +1679,8 @@ class AutonomousRSIEngine:
                                 p = json.loads(p_str) if p_str else {}
                                 if p.get("start") and parse_time(str(p["start"])) < overdue_cutoff:
                                     overdue_bets += 1
-                            except Exception:
+                            except Exception as _sw_exc:
+                                trace_swallowed('autonomous_rsi_engine', '_scan_pillar4_stalls:L1674', _sw_exc)
                                 continue
                     if "system_decisions" in tables:
                         sd_cols = {r[1] for r in conn.execute("PRAGMA table_info(system_decisions)").fetchall()}
@@ -1683,7 +1692,8 @@ class AutonomousRSIEngine:
                                     p = json.loads(p_str) if p_str else {}
                                     if p.get("start") and parse_time(str(p["start"])) < overdue_cutoff:
                                         overdue_decisions += 1
-                                except Exception:
+                                except Exception as _sw_exc:
+                                    trace_swallowed('autonomous_rsi_engine', '_scan_pillar4_stalls:L1686', _sw_exc)
                                     continue
             except Exception as exc:
                 log.debug("Overdue ledger check warning: %s", exc)
@@ -1703,7 +1713,8 @@ class AutonomousRSIEngine:
                             if isinstance(g, dict) and g.get("id") and g.get("start"):
                                 try:
                                     game_starts[str(g["id"])] = parse_time(str(g["start"]))
-                                except Exception:
+                                except Exception as _sw_exc:
+                                    trace_swallowed('autonomous_rsi_engine', '_count_overdue_incubated:L1706', _sw_exc)
                                     continue
                 with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as conn:
                     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -1726,7 +1737,8 @@ class AutonomousRSIEngine:
                                         if parse_time(str(cap_v)) < cutoff_capture:
                                             over_6 += 1
                                             over_78 += 1
-                                    except Exception:
+                                    except Exception as _sw_exc:
+                                        trace_swallowed('autonomous_rsi_engine', '_count_overdue_incubated:L1729', _sw_exc)
                                         continue
                 return over_6, over_78
 
@@ -1954,8 +1966,8 @@ class AutonomousRSIEngine:
                                 fitting = [sp for sp in enclosing_funcs if sp[0] + 1 <= max_lines_per_file]
                                 chosen = max(fitting, key=lambda x: x[0]) if fitting else min(enclosing_funcs, key=lambda x: x[0])
                                 ast_span = (chosen[1], chosen[2])
-                    except SyntaxError:
-                        pass
+                    except SyntaxError as _sw_exc:
+                        trace_swallowed('autonomous_rsi_engine', '_collect_source_windows:L1957', _sw_exc)
 
                 if center_line is not None and center_line > 0:
                     if ast_span is not None:
@@ -1988,7 +2000,8 @@ class AutonomousRSIEngine:
                 if imports_header and start_idx > 0:
                     win_entry["module_imports_header"] = imports_header
                 windows.append(win_entry)
-            except OSError:
+            except OSError as _sw_exc:
+                trace_swallowed('autonomous_rsi_engine', '_collect_source_windows:L1991', _sw_exc)
                 continue
         return windows
 
@@ -2022,7 +2035,8 @@ class AutonomousRSIEngine:
                     except SyntaxError:
                         doc_head = "syntax_error_present"
                     catalog.append({"path": rel, "lines": lines_cnt, "docstring_head": doc_head})
-                except OSError:
+                except OSError as _sw_exc:
+                    trace_swallowed('autonomous_rsi_engine', '_build_editable_module_catalog:L2025', _sw_exc)
                     continue
         return catalog
 
@@ -2419,8 +2433,8 @@ class AutonomousRSIEngine:
                 elif not existed and target.exists():
                     try:
                         target.unlink()
-                    except OSError:
-                        pass
+                    except OSError as _sw_exc:
+                        trace_swallowed('autonomous_rsi_engine', '_restore_tree_from_backup:L2422', _sw_exc)
                 if target.suffix == ".py":
                     pycache = target.parent / "__pycache__"
                     if pycache.is_dir():
@@ -2607,8 +2621,8 @@ class AutonomousRSIEngine:
                             if isinstance(h_doc, dict) and h_doc.get("ok") is True:
                                 healthy = True
                                 break
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('autonomous_rsi_engine', 'validate_and_promote_patch:L2610', _sw_exc)
                     time.sleep(1.0)
                 if not healthy:
                     raise RuntimeError("live_health_endpoint_failed_after_reload")
@@ -2637,8 +2651,8 @@ class AutonomousRSIEngine:
                         text=True,
                         timeout=15,
                     )
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('autonomous_rsi_engine', 'validate_and_promote_patch:L2640', _sw_exc)
             return {
                 "promoted": False,
                 "rolled_back": True,
@@ -2982,6 +2996,7 @@ def spawn_detached_rsi_run(root: Optional[Path] = None, *, force: bool = False) 
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    setup_verbose_logging()
     parser = argparse.ArgumentParser(description=__doc__)
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--force", action="store_true", help="Force immediate daily RSI execution.")
@@ -2996,14 +3011,23 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     engine = AutonomousRSIEngine(args.root)
-    if args.audit_only:
-        res = engine.run_daily_cycle(audit_only=True)
-    elif args.remediate_only:
-        res = engine.run_daily_cycle(force=True, remediate_only=True)
-    elif args.force:
-        res = engine.run_daily_cycle(force=True)
-    else:
-        res = engine.run_daily_cycle(force=False)
+    t0 = time.monotonic()
+    with trace_scope(component="autonomous_rsi_engine", stage="daily_cycle"):
+        if args.audit_only:
+            res = engine.run_daily_cycle(audit_only=True)
+        elif args.remediate_only:
+            res = engine.run_daily_cycle(force=True, remediate_only=True)
+        elif args.force:
+            res = engine.run_daily_cycle(force=True)
+        else:
+            res = engine.run_daily_cycle(force=False)
+        get_verbose_logger().trace_stage(
+            "autonomous_rsi_engine",
+            "daily_cycle",
+            status=str(res.get("status", "completed")) if isinstance(res, dict) else "completed",
+            duration_ms=(time.monotonic() - t0) * 1000.0,
+            metrics={"anomalies": len(res.get("anomalies", [])) if isinstance(res, dict) else 0},
+        )
     print(json.dumps(res, indent=2, sort_keys=True), flush=True)
     return 0
 

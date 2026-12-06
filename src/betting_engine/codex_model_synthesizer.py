@@ -32,6 +32,7 @@ from typing import Any, Dict, List, Optional, Tuple, Type
 
 from . import ai_delegation as _ai_delegation_mod
 from .ai_delegation import invoke, decode, read, file_lock
+from .verbose_logger import trace_swallowed
 
 _REAL_INVOKE = _ai_delegation_mod.invoke
 _REAL_FILE_LOCK = _ai_delegation_mod.file_lock
@@ -175,8 +176,8 @@ def _fix_indentation(code: str) -> str:
         try:
             ast.parse(cand)
             return cand
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('codex_model_synthesizer', '_fix_indentation:L178', _sw_exc)
     return code
 
 
@@ -266,8 +267,8 @@ def extract_clean_code(answer: str) -> str:
             ast.parse(text)
             if 'class ' in text:
                 code = text
-        except SyntaxError:
-            pass
+        except SyntaxError as _sw_exc:
+            trace_swallowed('codex_model_synthesizer', 'extract_clean_code:L269', _sw_exc)
     if not code:
         lines = text.splitlines()
         code_start_idx = None
@@ -436,8 +437,8 @@ def check_ast_safety(source_code: str) -> Tuple[bool, Optional[str], Optional[st
                 return False, None, f"Undefined globals in synthesized code: {undefined}"
     except SyntaxError as e:
         return False, None, f"SyntaxError in symtable check: {e}"
-    except Exception:
-        pass
+    except Exception as _sw_exc:
+        trace_swallowed('codex_model_synthesizer', 'check_ast_safety:L439', _sw_exc)
 
     return True, candidate_class, None
 
@@ -1047,7 +1048,8 @@ class CodexModelSynthesizer:
                                             market=f"{league}|{scope}|{family}",
                                             selection=sel_w, line=ln_w, odds=od_f, game_context=c_w, side=sd_w
                                         )
-                                    except Exception:
+                                    except Exception as _sw_exc:
+                                        trace_swallowed('codex_model_synthesizer', '_generate_algorithmic_archetype:L1050', _sw_exc)
                                         continue
                                     y_w = 1.0 if res_w == 'won' else (0.0 if res_w == 'lost' else 0.5)
                                     if ev_m >= 0.035 and od_f >= 1.40:
@@ -1089,8 +1091,8 @@ class CodexModelSynthesizer:
                                     (best_arch.archetype_id,)
                                 )
                                 c_inst.commit()
-                        except Exception:
-                            pass
+                        except Exception as _sw_exc:
+                            trace_swallowed('codex_model_synthesizer', '_generate_algorithmic_archetype:L1092', _sw_exc)
                         log.info(
                             "[SMART-ALGO] Successfully instantiated model %s from distilled archetype '%s' (%s)",
                             model_id, best_arch.name, cls_name
@@ -1403,8 +1405,8 @@ class {class_name}(BaseCandidateModel):
             if process.stdin:
                 try:
                     process.stdin.close()
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('codex_model_synthesizer', '_invoke_codex_with_watchdog:L1406', _sw_exc)
 
             buffers = [bytearray(), bytearray()]
             selector = selectors.DefaultSelector()
@@ -1431,14 +1433,15 @@ class {class_name}(BaseCandidateModel):
                         stream = key.fileobj
                         try:
                             chunk = os.read(stream.fileno(), 8192)
-                        except BlockingIOError:
+                        except BlockingIOError as _sw_exc:
+                            trace_swallowed('codex_model_synthesizer', '_invoke_codex_with_watchdog:L1434', _sw_exc)
                             continue
                         if not chunk:
                             selector.unregister(stream)
                             try:
                                 stream.close()
-                            except Exception:
-                                pass
+                            except Exception as _sw_exc:
+                                trace_swallowed('codex_model_synthesizer', '_invoke_codex_with_watchdog:L1440', _sw_exc)
                             continue
                         last_activity = time.monotonic()
                         target = buffers[key.data]
@@ -1451,22 +1454,22 @@ class {class_name}(BaseCandidateModel):
             finally:
                 try:
                     os.killpg(process.pid, signal.SIGTERM)
-                except (ProcessLookupError, PermissionError):
-                    pass
+                except (ProcessLookupError, PermissionError) as _sw_exc:
+                    trace_swallowed('codex_model_synthesizer', '_invoke_codex_with_watchdog:L1454', _sw_exc)
                 try:
                     process.wait(timeout=1.0)
                 except subprocess.TimeoutExpired:
                     try:
                         os.killpg(process.pid, signal.SIGKILL)
-                    except (ProcessLookupError, PermissionError):
-                        pass
+                    except (ProcessLookupError, PermissionError) as _sw_exc:
+                        trace_swallowed('codex_model_synthesizer', '_invoke_codex_with_watchdog:L1461', _sw_exc)
                 selector.close()
                 for s in (process.stdout, process.stderr, process.stdin):
                     if s and not s.closed:
                         try:
                             s.close()
-                        except Exception:
-                            pass
+                        except Exception as _sw_exc:
+                            trace_swallowed('codex_model_synthesizer', '_invoke_codex_with_watchdog:L1468', _sw_exc)
 
             return {
                 'returncode': process.returncode,
@@ -1579,8 +1582,8 @@ class {class_name}(BaseCandidateModel):
                                 learned_insight=f"Syntax/AST check failed: {err_msg}",
                             )
                             self.feedback_manager.record_synthesis_attempt(fb_rec)
-                        except Exception:
-                            pass
+                        except Exception as _sw_exc:
+                            trace_swallowed('codex_model_synthesizer', '_query_codex_for_model_code:L1582', _sw_exc)
                 else:
                     self._record_provider_cli_outcome('codex', str(state or 'cli_error'), res.get('returncode'))
                     log.warning(f"Codex decode returned state '{state}' for {segment_key}; rc: {res.get('returncode')}")
@@ -1796,8 +1799,8 @@ class {class_name}(BaseCandidateModel):
                                 learned_insight=f"Syntax/AST check failed: {err_msg}",
                             )
                             self.feedback_manager.record_synthesis_attempt(fb_rec)
-                        except Exception:
-                            pass
+                        except Exception as _sw_exc:
+                            trace_swallowed('codex_model_synthesizer', '_query_claude_for_model_code:L1799', _sw_exc)
                 else:
                     self._record_provider_cli_outcome('claude', str(state or 'cli_error'), res.get('returncode'))
                     log.debug(f"Claude decode returned state '{state}' for {segment_key}; rc: {res.get('returncode')}; trying Antigravity (agy) fallback")
@@ -2183,8 +2186,8 @@ class {cls_3}(BaseCandidateModel):
                     )
                     self._append_log(rec_skip)
                     return rec_skip
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('codex_model_synthesizer', 'synthesize_and_screen_candidate:L2186', _sw_exc)
 
         if len(all_wagers) > 500:
             all_wagers = all_wagers[-500:]
@@ -2216,8 +2219,8 @@ class {cls_3}(BaseCandidateModel):
                         for (m_arch,) in dm_rows:
                             if m_arch:
                                 already_bound_cls.add(re.sub(r'^(?:Distilled_|Dynamic_)', '', str(m_arch)).strip())
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('codex_model_synthesizer', 'synthesize_and_screen_candidate:L2219', _sw_exc)
 
                 distilled_fast = self.registry.get_distilled_archetypes_for_market(league, scope, family, limit=6)
                 prepared_fast: List[Tuple[str, str, Any, BaseCandidateModel]] = []
@@ -2249,7 +2252,8 @@ class {cls_3}(BaseCandidateModel):
                         fv_ok, _ = validate_candidate_model(f_inst, ctx)
                         if fv_ok:
                             prepared_fast.append((f_code, f_cls, d_arch, f_inst))
-                    except Exception:
+                    except Exception as _sw_exc:
+                        trace_swallowed('codex_model_synthesizer', 'synthesize_and_screen_candidate:L2252', _sw_exc)
                         continue
 
                 fast_trials = max(1, len(prepared_fast))
@@ -2276,7 +2280,8 @@ class {cls_3}(BaseCandidateModel):
                                 f"[OOS ROI={f_metrics['sim_roi']*100:+.1f}%, N={f_metrics['oos_accepted']}, DeltaBrier={f_metrics['delta_brier']:+.4f}]"
                             )
                             fast_lane_winner = (f_code, f_cls, f_rat, d_arch)
-                    except Exception:
+                    except Exception as _sw_exc:
+                        trace_swallowed('codex_model_synthesizer', 'synthesize_and_screen_candidate:L2279', _sw_exc)
                         continue
             except Exception as e_fl:
                 log.debug("[FAST-LANE] Stage-0 distilled archetype fast-lane check skipped for %s: %s", canonical_seg, e_fl)
@@ -2292,8 +2297,8 @@ class {cls_3}(BaseCandidateModel):
                         (won_arch.archetype_id,),
                     )
                     c_fl.commit()
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('codex_model_synthesizer', 'synthesize_and_screen_candidate:L2295', _sw_exc)
             log.info("[FAST-LANE] Stage-0 hit on %s -> %s (%s), bypassing 60-90s LLM calls!", canonical_seg, class_name, model_id)
         else:
             targeted_problem = self.brief_builder.build_targeted_prompt(autopsy, domain_problem)
@@ -2706,8 +2711,8 @@ class {cls_3}(BaseCandidateModel):
                 },
                 level=logging.DEBUG,
             )
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('codex_model_synthesizer', 'synthesize_and_screen_candidate:L2709', _sw_exc)
         if not crucible_ok and not validation_errors:
             if eval_errors and oos_accepted == 0:
                 validation_errors = [f"Model execution error during out-of-sample evaluation: {'; '.join(eval_errors)}"]
@@ -2737,8 +2742,8 @@ class {cls_3}(BaseCandidateModel):
                             mirror_dst = mirror_base / rel_saved
                             mirror_dst.parent.mkdir(parents=True, exist_ok=True)
                             mirror_dst.write_text(source_code, encoding="utf-8")
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('codex_model_synthesizer', 'synthesize_and_screen_candidate:L2740', _sw_exc)
 
             # Register in tournament
             ok, t_errs = self.tournament.register_candidate(canonical_seg, model_instance, sample_context=ctx)

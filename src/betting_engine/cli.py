@@ -3,9 +3,11 @@ import json
 from pathlib import Path
 from .library import ingest, search
 from .quant import Probabilities, decimal_payoffs, expected_return, paper_stake
+from .verbose_logger import setup_verbose_logging, trace_scope
 
 
 def main():
+    setup_verbose_logging()
     parser = argparse.ArgumentParser(description="Betting engine research foundation (not live)")
     sub = parser.add_subparsers(dest="command", required=True)
     book = sub.add_parser("ingest", help="Extract/index local books; does not mark them read")

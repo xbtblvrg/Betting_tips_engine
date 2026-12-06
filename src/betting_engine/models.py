@@ -365,7 +365,21 @@ class LeagueModel:
         if min(x[9],x[10])<math.log1p(15):warnings.append('Limited team history; estimates are strongly shrunk toward the league average.')
         if self.report.get('beats_elo_brier') is False:warnings.append('The simple Elo baseline had a better Brier score on the chronological test. This model needs further validation.')
         if not self.report['beats_constant_baseline']:warnings.append('The match-winner model has not clearly outperformed the constant-probability baseline.')
-        return Forecast(g.id,g.league,p*(1-self.draw_rate),(1-p)*(1-self.draw_rate),self.draw_rate,(total+margin)/2,(total-margin)/2,margin,total,ps,float(max(ps.values())-min(ps.values())),dict(zip(feature_names(self.league),map(float,x))),self.version,warnings,self.residuals)
+        fc = Forecast(g.id,g.league,p*(1-self.draw_rate),(1-p)*(1-self.draw_rate),self.draw_rate,(total+margin)/2,(total-margin)/2,margin,total,ps,float(max(ps.values())-min(ps.values())),dict(zip(feature_names(self.league),map(float,x))),self.version,warnings,self.residuals)
+        try:
+            from .verbose_logger import get_verbose_logger
+            get_verbose_logger().trace_model_calc(
+                league=str(g.league),
+                scope="full_game",
+                market="core_forecast",
+                fixture_id=str(g.id),
+                inputs={"raw_p": round(float(raw), 5), "draw_rate": round(float(self.draw_rate), 5), "injury_impact": bool(injury_adj and injury_adj.get('has_impact'))},
+                outputs={"home_p": round(fc.home_probability, 5), "away_p": round(fc.away_probability, 5), "margin": round(margin, 3), "total": round(total, 3), "disagreement": round(fc.disagreement, 4)},
+                model_name=str(self.version),
+            )
+        except Exception:
+            pass
+        return fc
 
 
 def build_league_model(league: str, games=None, as_of=None):

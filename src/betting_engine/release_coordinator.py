@@ -27,6 +27,7 @@ import uuid
 from .domain import utcnow, parse_time
 from .io_utils import atomic_bytes, atomic_json
 from .verbose_logger import setup_verbose_logging
+from .verbose_logger import trace_swallowed
 setup_verbose_logging()
 from .development import DevelopmentWorker, tree_manifest, COPY_DIRS, COPY_FILES, PROTECTED
 from .parallel_development import _read_acceptance
@@ -295,7 +296,8 @@ def referenced_evidence_producers(root, names):
                         'receipt_sha256': digest(receipt), 'path': item['path'], 'sha256': item['sha256'],
                         'archive_path': str((path.parent / 'accepted-files' / item['path']).relative_to(root)),
                         'role': 'accepted_evidence_only_requires_separate_root_validation', 'automatic_install_authorized': False})
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as _sw_exc:
+            trace_swallowed('release_coordinator', 'referenced_evidence_producers:L298', _sw_exc)
             continue
     return result
 
@@ -355,7 +357,9 @@ def failed_candidate_inputs(root, receipt, evidence, source_root=None):
         inputs[name] = file_hash(path)
         if not name.endswith('.py') or not path.is_file(): continue
         try: tree = ast.parse(path.read_bytes(), filename=name)
-        except (SyntaxError, ValueError): continue
+        except (SyntaxError, ValueError) as _sw_exc:
+            trace_swallowed('release_coordinator', 'failed_candidate_inputs:L358', _sw_exc)
+            continue
         for node in ast.walk(tree):
             modules = []
             if isinstance(node, ast.Import): modules = [a.name for a in node.names]
@@ -414,8 +418,9 @@ def utility_prerequisites(root, receipt, current=None, peer_cache=None):
             continue
         body = confined(dev / 'runs' / receipt['run_id'] / 'accepted-files', source).read_bytes()
         try: tree = ast.parse(body, filename=source)
-        except SyntaxError:
-            continue  # The mandatory full Python suite reports malformed code.
+        except SyntaxError as _sw_exc:
+            trace_swallowed('release_coordinator', 'utility_prerequisites:L417', _sw_exc)
+            continue
         for node in _static_import_nodes(tree):
             modules = []
             if isinstance(node, ast.Import):
@@ -751,7 +756,8 @@ def root_generation_evidence(root, old):
             if path.name != descriptor.get('generation_id', '') + '.' + sha + '.json':
                 continue
             proofs.append({**_root_generation_proof(root, descriptor, old, sha), 'descriptor_path': relative})
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as _sw_exc:
+            trace_swallowed('release_coordinator', 'root_generation_evidence:L754', _sw_exc)
             continue
     return proofs
 
@@ -896,8 +902,8 @@ def release_recovery_status(root):
                         and verify_release_receipt(root, {**root_receipt, 'milestone': root_receipt.get('task')}, row['task_id'])
                         and path.read_bytes() == body):
                     row.update(state='resolved', source_bound_verified=True, resolution_evidence_valid=True, resolution_evidence=proof)
-            except (OSError, ValueError, TypeError, KeyError):
-                pass
+            except (OSError, ValueError, TypeError, KeyError) as _sw_exc:
+                trace_swallowed('release_coordinator', 'release_recovery_status:L899', _sw_exc)
         elif gap.get('state') == 'superseded' and gap.get('resolution') == 'root_receipts_supersede_extra_workflow':
             evidence = obsolete_extra_task_evidence(root, row['task_id'])
             if gap.get('code') in OBSOLETE_WORKFLOW_CODES and evidence and evidence == gap.get('supersession_evidence'):
@@ -1157,8 +1163,8 @@ class ReleaseCoordinator:
                 receipt = _read_acceptance(self.root / 'data/development', gap['run_id'])
                 if not receipt or receipt.get('integration_state') != 'committed' or receipt['result']['task_id'] != gap['task_id']:
                     receipt = None
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
+            except (OSError, ValueError, KeyError, TypeError) as _sw_exc:
+                trace_swallowed('release_coordinator', 'reconcile_acceptance_gaps:L1160', _sw_exc)
             if receipt:
                 proof = {'kind': 'committed_controller_acceptance', 'task_id': gap['task_id'],
                     'run_id': gap['run_id'], 'receipt_sha256': digest(receipt)}
@@ -1208,8 +1214,9 @@ class ReleaseCoordinator:
                 del state['gaps'][old_id]
                 state.get('recovery_requests', {}).pop(old_id, None)
                 self.recovery_request(state, gap['run_id'], receipt, gap['code'])
-            except (OSError, ValueError, TypeError, KeyError):
-                continue  # Keep original evidence on any failed identity proof.
+            except (OSError, ValueError, TypeError, KeyError) as _sw_exc:
+                trace_swallowed('release_coordinator', 'migrate_recovery_requests:L1211', _sw_exc)
+                continue
         for gap in list(state.get('gaps', {}).values()):
             if gap.get('state') != 'open' or gap['id'] in state.get('recovery_requests', {}):
                 continue
@@ -1217,8 +1224,8 @@ class ReleaseCoordinator:
                 receipt = _read_acceptance(self.root / 'data/development', gap['run_id'])
                 if receipt and receipt.get('integration_state') == 'committed' and receipt['result']['task_id'] == gap['task_id']:
                     self.recovery_request(state, gap['run_id'], receipt, gap['code'])
-            except (OSError, ValueError, TypeError, KeyError):
-                pass  # Public read-only projection retains malformed/missing handoffs.
+            except (OSError, ValueError, TypeError, KeyError) as _sw_exc:
+                trace_swallowed('release_coordinator', 'migrate_recovery_requests:L1220', _sw_exc)
 
     def attach_failure_diagnostics(self, state, journal):
         """Historical journal stays intact; retain a verified diagnostic handoff."""
@@ -1239,8 +1246,8 @@ class ReleaseCoordinator:
                 workspace = confined(self.root, journal['workspace']) if journal.get('workspace') else None
                 if receipt and workspace and workspace.is_dir():
                     journal['failure_inputs_sha256'] = failed_candidate_inputs(self.root, receipt, evidence, workspace)
-            except (OSError, ValueError, TypeError, KeyError):
-                pass  # Missing original test workspace cannot fabricate a tested-input pin.
+            except (OSError, ValueError, TypeError, KeyError) as _sw_exc:
+                trace_swallowed('release_coordinator', 'attach_failure_diagnostics:L1242', _sw_exc)
 
     def recovery_request(self, state, run_id, receipt, code):
         try:
@@ -1688,8 +1695,8 @@ class ReleaseCoordinator:
                             and path.read_bytes() == body):
                         evidence = {'path': relative, 'sha256': hashlib.sha256(body).hexdigest(),
                             'task_id': task_id, 'verified_at': receipt['verified_at']}
-                except (OSError, ValueError, KeyError, TypeError):
-                    pass
+                except (OSError, ValueError, KeyError, TypeError) as _sw_exc:
+                    trace_swallowed('release_coordinator', 'reconcile_root_gaps:L1691', _sw_exc)
                 verified[task_id] = evidence
             evidence = verified[task_id]
             if evidence:
@@ -1958,8 +1965,9 @@ def release_task_focus(root, state):
                             for item in receipt['changed_files']):
                         continue
                     accepted_repairs.append((receipt['result']['task_id'], receipt['run_id'], finished))
-                except (OSError, ValueError, TypeError, KeyError, AttributeError):
-                    continue  # Corrupt evidence cannot suppress a real repair.
+                except (OSError, ValueError, TypeError, KeyError, AttributeError) as _sw_exc:
+                    trace_swallowed('release_coordinator', 'newer_accepted_repair:L1961', _sw_exc)
+                    continue
         return any(task == gap['task_id'] and run != gap['run_id'] and finished > failed_at
             for task, run, finished in accepted_repairs)
 
@@ -1970,8 +1978,8 @@ def release_task_focus(root, state):
                 receipt = _read_acceptance(Path(root) / 'data/development', row['run_id'])
                 if receipt and receipt.get('integration_state') == 'committed' and receipt['result']['task_id'] == task_id:
                     continue  # The release scan durably closes this exact gap.
-            except (OSError, ValueError, TypeError, KeyError):
-                pass
+            except (OSError, ValueError, TypeError, KeyError) as _sw_exc:
+                trace_swallowed('release_coordinator', 'release_task_focus:L1973', _sw_exc)
         if task_id not in obsolete:
             obsolete[task_id] = obsolete_extra_task_evidence(root, task_id, state)
         if row.get('code') in OBSOLETE_WORKFLOW_CODES and obsolete[task_id]:

@@ -5,8 +5,10 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 import fcntl
 import json
+import time
 import httpx
 from .io_utils import atomic_json
+from .verbose_logger import get_verbose_logger, setup_verbose_logging, trace_scope
 
 TZ = ZoneInfo('Europe/Budapest')
 LEAGUES = {
@@ -90,7 +92,19 @@ def run_due(data_dir, now=None):
         try: snapshot = json.loads((folder/'latest.json').read_text())
         except (OSError, ValueError): snapshot = {}
         if not due(snapshot, now): return False
-        refresh(data_dir, now)
+        t0 = time.monotonic()
+        with trace_scope(component="schedule", stage="refresh"):
+            res = refresh(data_dir, now)
+            get_verbose_logger().trace_stage(
+                "schedule",
+                "refresh",
+                status="completed",
+                duration_ms=(time.monotonic() - t0) * 1000.0,
+                metrics={
+                    "leagues_ok": sum(1 for s in (res.get("sources") or {}).values() if s.get("state") == "ok"),
+                    "leagues_total": len(LEAGUES),
+                },
+            )
         return True
 
 def view(data_dir, now=None):
@@ -116,5 +130,6 @@ def view(data_dir, now=None):
             'must_watch':{'line':watch['line'],'reason':'Editorial rule: postseason first, then regular season; ties go to the earliest start. Not a betting recommendation.'} if watch else None}
 
 if __name__ == '__main__':
+    setup_verbose_logging()
     from .providers import DATA
     run_due(DATA)

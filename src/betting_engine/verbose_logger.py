@@ -6,8 +6,10 @@ Enriches AI autonomous learning and self-healing prompts with real runtime telem
 """
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 import fcntl
+import gzip
 import hashlib
 import json
 import logging
@@ -16,12 +18,14 @@ import os
 from pathlib import Path
 import re
 import resource
+import shutil
 import sqlite3
 import sys
 import threading
 import time
 import traceback
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
+import uuid
 
 from .domain import utcnow
 
@@ -35,12 +39,58 @@ VERBOSE_JSONL_NAME = "verbose_debug.jsonl"
 SELF_HEALING_TRIGGERS_NAME = "self_healing_triggers.jsonl"
 DEFAULT_MAX_BYTES = 20 * 1024 * 1024  # 20 MB
 DEFAULT_BACKUP_COUNT = 5
+DEFAULT_JSONL_BACKUP_COUNT = 10  # 10 gzip-compressed archives (~20-30 MB on disk, ~24-72h retention)
 TRIGGER_COOLDOWN_SECONDS = 300.0
+SWALLOWED_EXC_DEFAULT_COOLDOWN = 60.0
 
 _LOCK = threading.RLock()
 _INITIALIZED = False
 _TRIGGER_COOLDOWN: Dict[str, float] = {}
+_SWALLOWED_COOLDOWN: Dict[str, float] = {}
 _IN_TRIGGER_HOOK = threading.local()
+_TRACE_CTX: ContextVar[Dict[str, Any]] = ContextVar("betting_engine_trace_ctx", default={})
+
+
+def current_trace_context() -> Dict[str, Any]:
+    """Returns a copy of the active correlation context (trace_id, cycle_id, job_id, stage)."""
+    ctx = _TRACE_CTX.get()
+    return dict(ctx) if ctx else {}
+
+
+@contextmanager
+def trace_scope(
+    *,
+    trace_id: Optional[str] = None,
+    cycle_id: Optional[str] = None,
+    job_id: Optional[str] = None,
+    component: Optional[str] = None,
+    stage: Optional[str] = None,
+    extra: Optional[Dict[str, Any]] = None,
+) -> Iterator[Dict[str, Any]]:
+    """Binds a correlation context to all logs emitted within this block (async/thread-safe)."""
+    prev = _TRACE_CTX.get()
+    merged = dict(prev) if prev else {}
+    if trace_id is not None:
+        merged["trace_id"] = str(trace_id)
+    elif "trace_id" not in merged:
+        merged["trace_id"] = uuid.uuid4().hex[:12]
+    if cycle_id is not None:
+        merged["cycle_id"] = str(cycle_id)
+    if job_id is not None:
+        merged["job_id"] = str(job_id)
+    if component is not None:
+        merged["trace_component"] = str(component)
+    if stage is not None:
+        merged["stage"] = str(stage)
+    if extra:
+        for k, v in extra.items():
+            if v is not None:
+                merged[k] = v
+    token = _TRACE_CTX.set(merged)
+    try:
+        yield merged
+    finally:
+        _TRACE_CTX.reset(token)
 
 
 class _MultiProcessSafeRotatingFileHandler(RotatingFileHandler):
@@ -99,22 +149,118 @@ class _MultiProcessSafeRotatingFileHandler(RotatingFileHandler):
 
 class JsonlLogHandler(logging.Handler):
     """Appends structured JSONL log records for machine ingestion and AI analysis,
-    and triggers the real-time autonomous AI self-healing loop on runtime errors.
+    with multiprocess-safe flock+gzip rotation, correlation context injection,
+    and real-time autonomous AI self-healing on runtime errors.
     """
 
-    def __init__(self, filepath: Path, max_bytes: int = DEFAULT_MAX_BYTES):
+    def __init__(
+        self,
+        filepath: Path,
+        max_bytes: int = DEFAULT_MAX_BYTES,
+        backup_count: int = DEFAULT_JSONL_BACKUP_COUNT,
+        compress_backups: bool = True,
+    ):
         super().__init__()
         self.filepath = Path(filepath)
         self.max_bytes = max_bytes
+        self.backup_count = max(1, int(backup_count))
+        self.compress_backups = bool(compress_backups)
         self.filepath.parent.mkdir(parents=True, exist_ok=True)
         self.triggers_filepath = self.filepath.parent / SELF_HEALING_TRIGGERS_NAME
         self.data_dir = self.filepath.parent.parent
+        self._stream = None
+        self._stream_inode: Optional[int] = None
+
+    def _close_stream(self) -> None:
+        if self._stream is not None:
+            try:
+                self._stream.flush()
+            except OSError:
+                pass
+            try:
+                self._stream.close()
+            except OSError:
+                pass
+            self._stream = None
+            self._stream_inode = None
+
+    def close(self) -> None:
+        with _LOCK:
+            self._close_stream()
+        super().close()
+
+    def _ensure_stream(self):
+        if self._stream is not None:
+            try:
+                st_path = os.stat(self.filepath)
+                if self._stream_inode is not None and st_path.st_ino == self._stream_inode:
+                    return self._stream
+            except OSError:
+                pass
+            self._close_stream()
+        self.filepath.parent.mkdir(parents=True, exist_ok=True)
+        self._stream = open(self.filepath, "a", buffering=1, encoding="utf-8")
+        try:
+            self._stream_inode = os.fstat(self._stream.fileno()).st_ino
+        except OSError:
+            self._stream_inode = None
+        return self._stream
+
+    def _rotate_locked(self) -> None:
+        """Process-safe rotation with optional gzip compression of archived backups."""
+        lock_path = f"{self.filepath}.lock"
+        lock_fd = None
+        try:
+            lock_fd = open(lock_path, "a", encoding="utf-8")
+            fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+            self._close_stream()
+            if not self.filepath.exists() or self.filepath.stat().st_size < self.max_bytes:
+                return
+            ext = ".gz" if self.compress_backups else ""
+            for idx in range(self.backup_count, 0, -1):
+                src_rot = Path(f"{self.filepath}.{idx}{ext}")
+                if not src_rot.exists() and ext:
+                    # Also clean up legacy uncompressed backups when migrating to gzip
+                    legacy = Path(f"{self.filepath}.{idx}")
+                    if legacy.exists():
+                        src_rot = legacy
+                if src_rot.exists():
+                    if idx >= self.backup_count:
+                        src_rot.unlink(missing_ok=True)
+                    else:
+                        dst_ext = ".gz" if src_rot.name.endswith(".gz") else ""
+                        src_rot.replace(Path(f"{self.filepath}.{idx + 1}{dst_ext}"))
+            if self.compress_backups:
+                tmp_gz = Path(f"{self.filepath}.1.gz.tmp.{os.getpid()}")
+                final_gz = Path(f"{self.filepath}.1.gz")
+                staged = Path(f"{self.filepath}.rotating.{os.getpid()}")
+                self.filepath.replace(staged)
+                try:
+                    with open(staged, "rb") as f_in, gzip.open(tmp_gz, "wb", compresslevel=3) as f_out:
+                        shutil.copyfileobj(f_in, f_out, length=262144)
+                    tmp_gz.replace(final_gz)
+                finally:
+                    staged.unlink(missing_ok=True)
+                    tmp_gz.unlink(missing_ok=True)
+            else:
+                self.filepath.replace(Path(f"{self.filepath}.1"))
+        except OSError:
+            pass
+        finally:
+            if lock_fd is not None:
+                try:
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    lock_fd.close()
+                except OSError:
+                    pass
 
     def emit(self, record: logging.LogRecord) -> None:
         if ("PYTEST_CURRENT_TEST" in os.environ or "pytest" in sys.modules) and self.data_dir.resolve() == (ROOT / "data").resolve():
             return
         try:
-            self.filepath.parent.mkdir(parents=True, exist_ok=True)
             msg = self.format(record)
             entry: Dict[str, Any] = {
                 "timestamp": utcnow().isoformat(),
@@ -128,6 +274,11 @@ class JsonlLogHandler(logging.Handler):
                 "thread": record.threadName,
                 "message": msg,
             }
+            trace_ctx = _TRACE_CTX.get()
+            if trace_ctx:
+                for tk in ("trace_id", "cycle_id", "job_id", "stage"):
+                    if tk in trace_ctx:
+                        entry[tk] = trace_ctx[tk]
             if record.exc_info and record.exc_info[0]:
                 entry["exception"] = {
                     "type": record.exc_info[0].__name__,
@@ -141,24 +292,16 @@ class JsonlLogHandler(logging.Handler):
             if hasattr(record, "event_type"):
                 entry["event_type"] = str(record.event_type)
 
-            line = json.dumps(entry, ensure_ascii=False) + "\n"
+            line = json.dumps(entry, ensure_ascii=False, default=str) + "\n"
             with _LOCK:
                 if self.max_bytes > 0 and self.filepath.exists():
                     try:
                         if self.filepath.stat().st_size >= self.max_bytes:
-                            for idx in range(3, 0, -1):
-                                src_rot = Path(f"{self.filepath}.{idx}")
-                                dst_rot = Path(f"{self.filepath}.{idx + 1}")
-                                if src_rot.exists():
-                                    if idx == 3:
-                                        src_rot.unlink(missing_ok=True)
-                                    else:
-                                        src_rot.replace(dst_rot)
-                            self.filepath.replace(Path(f"{self.filepath}.1"))
+                            self._rotate_locked()
                     except OSError:
                         pass
-                with open(self.filepath, "a", encoding="utf-8") as f:
-                    f.write(line)
+                stream = self._ensure_stream()
+                stream.write(line)
 
             # Real-Time Log-Triggered AI Self-Healing Loop:
             # Intercept ERROR/CRITICAL records or tracebacks from betting_engine and enqueue
@@ -481,6 +624,120 @@ class QuantVerboseLogger:
             exc_info=bool(exc),
         )
 
+    def trace_stage(
+        self,
+        component: str,
+        stage: str,
+        *,
+        status: str = "completed",
+        duration_ms: Optional[float] = None,
+        metrics: Optional[Dict[str, Any]] = None,
+        level: int = logging.DEBUG,
+    ) -> None:
+        """Traces pipeline stage transitions, timings, and batch counters."""
+        data: Dict[str, Any] = {"stage": stage, "status": status}
+        if duration_ms is not None:
+            data["duration_ms"] = round(float(duration_ms), 2)
+        if metrics:
+            data.update(metrics)
+        dur_str = f" in {duration_ms:.1f}ms" if duration_ms is not None else ""
+        msg = f"Stage {stage} -> {status}{dur_str} | {metrics or {}}"
+        self.log_event(component, "stage_trace", msg, data=data, level=level)
+
+    def trace_model_calc(
+        self,
+        league: str,
+        scope: str,
+        market: str,
+        fixture_id: str,
+        inputs: Dict[str, Any],
+        outputs: Dict[str, Any],
+        *,
+        model_name: Optional[str] = None,
+    ) -> None:
+        """Traces granular model probability and calibration calculations."""
+        data: Dict[str, Any] = {
+            "league": league,
+            "scope": scope,
+            "market": market,
+            "fixture_id": fixture_id,
+            "inputs": inputs,
+            "outputs": outputs,
+        }
+        if model_name:
+            data["model_name"] = model_name
+        msg = f"Model calc {league}/{scope}/{market} [{fixture_id}]: out={outputs}"
+        self.log_event("models", "model_calculation", msg, data=data, level=logging.DEBUG)
+
+    def trace_settlement(
+        self,
+        source: str,
+        wager_id: str,
+        league: str,
+        market: str,
+        score: Any,
+        outcome: str,
+        *,
+        pnl: Optional[float] = None,
+        reason: Optional[str] = None,
+        details: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Traces every settlement decision (won/lost/push/pending) with score evidence."""
+        data: Dict[str, Any] = {
+            "source": source,
+            "wager_id": str(wager_id),
+            "league": league,
+            "market": market,
+            "score": score,
+            "outcome": outcome,
+        }
+        if pnl is not None:
+            data["pnl"] = round(float(pnl), 4)
+        if reason:
+            data["reason"] = reason
+        if details:
+            data.update(details)
+        pnl_str = f" pnl={pnl:+.2f}" if pnl is not None else ""
+        msg = f"Settlement [{source}] {wager_id} ({league} {market}) score={score} -> {outcome}{pnl_str}"
+        self.log_event("settlement", "wager_settlement", msg, data=data, level=logging.DEBUG)
+
+    def trace_swallowed_exception(
+        self,
+        component: str,
+        context: str,
+        exc: BaseException,
+        *,
+        details: Optional[Dict[str, Any]] = None,
+        cooldown_seconds: float = SWALLOWED_EXC_DEFAULT_COOLDOWN,
+    ) -> None:
+        """Records previously-silent fallback exceptions at DEBUG without triggering P0 self-healing."""
+        exc_type = type(exc).__name__
+        sig_key = f"{component}:{context}:{exc_type}"
+        now_mono = time.monotonic()
+        with _LOCK:
+            last = _SWALLOWED_COOLDOWN.get(sig_key, 0.0)
+            if cooldown_seconds > 0 and (now_mono - last) < cooldown_seconds:
+                return
+            _SWALLOWED_COOLDOWN[sig_key] = now_mono
+        logger = logging.getLogger(f"betting_engine.{component}")
+        data = {
+            "context": context,
+            "exception_type": exc_type,
+            "exception_message": str(exc)[:300],
+            **(details or {}),
+        }
+        extra = {
+            "component": component,
+            "event_type": "swallowed_exception",
+            "quant_data": data,
+            "_skip_self_healing": True,
+        }
+        logger.log(
+            logging.DEBUG,
+            f"[{component.upper()}:swallowed_exception] {context}: {exc_type}: {str(exc)[:200]}",
+            extra=extra,
+        )
+
     # -------------------------------------------------------------------------
     # AI Cognitive Telemetry Retrieval & Enrichment
     # -------------------------------------------------------------------------
@@ -638,7 +895,7 @@ class QuantVerboseLogger:
                 if ev_type not in allowed_events and lvl not in ("WARNING", "ERROR", "CRITICAL"):
                     continue
                 msg = str(entry.get("message") or "")
-                data = entry.get("data") or {}
+                data = entry.get("quant_data") or entry.get("data") or {}
                 blob = f"{msg} {json.dumps(data, ensure_ascii=False)}".lower()
                 if base_fam and base_fam not in blob:
                     continue
@@ -692,6 +949,23 @@ def ensure_adequate_nofile_limit(target_soft: int = 16384) -> Tuple[int, int]:
         return int(soft), int(hard)
     except Exception:
         return -1, -1
+
+
+def trace_swallowed(
+    component: str,
+    context: str,
+    exc: BaseException,
+    *,
+    details: Optional[Dict[str, Any]] = None,
+    cooldown_seconds: float = SWALLOWED_EXC_DEFAULT_COOLDOWN,
+) -> None:
+    """Module-level convenience helper for recording caught fallback exceptions at DEBUG."""
+    try:
+        get_verbose_logger().trace_swallowed_exception(
+            component, context, exc, details=details, cooldown_seconds=cooldown_seconds
+        )
+    except Exception:
+        pass
 
 
 def setup_verbose_logging(data_dir: Optional[Path] = None) -> QuantVerboseLogger:

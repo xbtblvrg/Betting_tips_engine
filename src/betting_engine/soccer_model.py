@@ -287,7 +287,7 @@ class SoccerModel:
         total = float(exp_h + exp_a)
         warnings = ['Dixon-Coles bivariate Poisson score model with Asian line pricing']
 
-        return SoccerForecast(
+        fc = SoccerForecast(
             game_id=g.id,
             league=g.league,
             home_probability=float(p1x2['home']),
@@ -308,6 +308,20 @@ class SoccerModel:
             away_team=away_k,
             soccer_model=self,
         )
+        try:
+            from .verbose_logger import get_verbose_logger
+            get_verbose_logger().trace_model_calc(
+                league=str(g.league),
+                scope="full_game",
+                market="soccer_1x2_goals",
+                fixture_id=str(g.id),
+                inputs={"home_key": home_k, "away_key": away_k, "exp_home": round(float(exp_h), 4), "exp_away": round(float(exp_a), 4)},
+                outputs={"home_p": round(fc.home_probability, 5), "draw_p": round(fc.draw_probability, 5), "away_p": round(fc.away_probability, 5), "total": round(total, 3)},
+                model_name=str(self.version),
+            )
+        except Exception:
+            pass
+        return fc
 
     def _tau(self, x: int, y: int, lambda_: float, mu: float) -> float:
         """Dixon-Coles low-score correlation adjustment factor."""

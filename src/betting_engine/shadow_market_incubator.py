@@ -36,6 +36,7 @@ from .domain import Game, parse_time, utcnow
 from .io_utils import atomic_json
 from .market_decomposer import DecomposedContract, decompose_market
 from .providers import DATA
+from .verbose_logger import trace_swallowed
 
 log = logging.getLogger(__name__)
 
@@ -62,8 +63,8 @@ def _init_db(db_path: Path = INCUBATOR_DB) -> Optional[sqlite3.Connection]:
         return None
     try:
         conn.execute("PRAGMA journal_mode=WAL")
-    except sqlite3.OperationalError:
-        pass
+    except sqlite3.OperationalError as _sw_exc:
+        trace_swallowed('shadow_market_incubator', '_init_db:L65', _sw_exc)
     conn.execute("""
         CREATE TABLE IF NOT EXISTS incubated_wagers (
             id TEXT PRIMARY KEY,
@@ -99,8 +100,8 @@ def _init_db(db_path: Path = INCUBATOR_DB) -> Optional[sqlite3.Connection]:
     for col in ('cohort TEXT DEFAULT \'gap_market\'', 'model_id TEXT', 'model_version TEXT'):
         try:
             conn.execute(f"ALTER TABLE incubated_wagers ADD COLUMN {col}")
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('shadow_market_incubator', '_init_db:L102', _sw_exc)
     conn.execute("CREATE INDEX IF NOT EXISTS idx_incubated_status ON incubated_wagers(status)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_incubated_cohort ON incubated_wagers(cohort, status)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_incubated_family ON incubated_wagers(league, scope, family, sub_family)")
@@ -236,7 +237,8 @@ def seed_historical_probability_picks(
         for tip_id, payload_str, status, pnl, issued_at in rows:
             try:
                 p = json.loads(payload_str) if isinstance(payload_str, str) else payload_str
-            except Exception:
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'seed_historical_probability_picks:L239', _sw_exc)
                 continue
             game_id = str(p.get('game_id') or tip_id)
             league = str(p.get('league') or 'UNKNOWN')
@@ -285,8 +287,8 @@ def seed_historical_probability_picks(
     except Exception:
         try:
             conn_inc.close()
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('shadow_market_incubator', 'seed_historical_probability_picks:L288', _sw_exc)
         return 0
 
 
@@ -305,8 +307,8 @@ def load_graduated_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
                             v['stats'] = json.loads(v['stats'])
                         except Exception:
                             v['stats'] = {}
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('shadow_market_incubator', 'load_graduated_markets:L308', _sw_exc)
     db_path = data_dir / 'shadow_incubator.sqlite3'
     if db_path.exists():
         try:
@@ -363,8 +365,8 @@ def load_graduated_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
                             if d_fam:
                                 k2 = f"{d_lg}|{d_sc}|{d_fam}:{c_sf}"
                                 demoted_ts_map[k2] = max(demoted_ts_map.get(k2, 0.0), d_ep)
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'load_graduated_markets:L366', _sw_exc)
 
                 def _is_demoted_after_grad(seg_k: str, lg_v: Any, sc_v: Any, fam_v: Any, sf_v: Any, grad_at_v: Any) -> bool:
                     c_sf_v = (sf_v or fam_v or '').split(':')[-1]
@@ -411,8 +413,8 @@ def load_graduated_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
                             placeholders = ','.join('?' for _ in stale_keys_to_purge)
                             conn_del.execute(f"DELETE FROM graduated_markets WHERE segment_key IN ({placeholders})", stale_keys_to_purge)
                             conn_del.commit()
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'load_graduated_markets:L414', _sw_exc)
 
                 synced = False
                 for r in rows:
@@ -473,10 +475,10 @@ def load_graduated_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
             if synced or had_demoted_in_data:
                 try:
                     atomic_json(path, data)
-                except Exception:
-                    pass
-        except Exception:
-            pass
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'load_graduated_markets:L476', _sw_exc)
+        except Exception as _sw_exc:
+            trace_swallowed('shadow_market_incubator', 'load_graduated_markets:L478', _sw_exc)
     from .contracts import is_supported_stake_contract
     return {
         k: v for k, v in data.items()
@@ -491,8 +493,8 @@ def save_graduated_markets(graduated: Dict[str, Dict[str, Any]], data_dir: Path 
     try:
         from .unified_market_universe import UnifiedMarketUniverse
         UnifiedMarketUniverse.invalidate_cache()
-    except Exception:
-        pass
+    except Exception as _sw_exc:
+        trace_swallowed('shadow_market_incubator', 'save_graduated_markets:L494', _sw_exc)
 
 
 def load_demoted_markets(data_dir: Path = DATA) -> Dict[str, Dict[str, Any]]:
@@ -638,8 +640,8 @@ def _get_demoted_segments_impl(demoted: Dict[str, Dict[str, Any]], data_dir: Pat
                     if g_sf in ('home_total', 'away_total') and alias_k.endswith(('|team_total', ':team_total')):
                         continue
                     grad_ts_map[alias_k] = max(grad_ts_map.get(alias_k, 0.0), g_ep)
-    except Exception:
-        pass
+    except Exception as _sw_exc:
+        trace_swallowed('shadow_market_incubator', '_get_demoted_segments_impl:L641', _sw_exc)
 
     container_families = {'american_derivatives', 'asian_lines', 'bivariate_derivatives', 'tennis_sets', 'sequence_hazard'}
     keys = set()
@@ -759,8 +761,8 @@ def matches_live_decision_to_market(p: Dict[str, Any], meta: Dict[str, Any]) -> 
         p_fam = allocation_family(p)
         if p_fam and (p_fam == target_family or p_fam == target_sub_family):
             return True
-    except Exception:
-        pass
+    except Exception as _sw_exc:
+        trace_swallowed('shadow_market_incubator', 'matches_live_decision_to_market:L762', _sw_exc)
 
     # Sub-family specific match
     if target_sub_family in ('spreads', 'alternative_spread') and ('spread' in m_lower or 'handicap' in m_lower):
@@ -902,8 +904,8 @@ class ShadowMarketIncubator:
                     engine_db_path=self.data_dir / 'engine.sqlite3',
                     incubator_db_path=self.db_path
                 )
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', '__init__:L905', _sw_exc)
 
     def _get_tournament_engine(self):
         if self._tournament_engine is None:
@@ -1100,8 +1102,8 @@ class ShadowMarketIncubator:
                         if res is not None:
                             p_win, p_push = res
                             return max(0.01, min(0.99, float(p_win))), max(0.0, min(0.5, float(p_push)))
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'price_contract:L1103', _sw_exc)
 
         # Family 2: Tennis Set Markets (Exact harmonization with GraduatedTennisSetModel)
         elif contract.family == 'tennis_sets':
@@ -1382,8 +1384,8 @@ class ShadowMarketIncubator:
                     if cand.model_id not in seen_model_ids:
                         seen_model_ids.add(cand.model_id)
                         found_candidates.append(cand)
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', '_resolve_tournament_candidates:L1385', _sw_exc)
 
         return found_candidates
 
@@ -1420,7 +1422,8 @@ class ShadowMarketIncubator:
                     c_list = decompose_market(m_raw, league, game.id)
                     if c_list:
                         all_contracts.extend(c_list)
-                except Exception:
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'incubate_fixture_gap_markets:L1423', _sw_exc)
                     continue
 
             for contract in all_contracts:
@@ -1551,7 +1554,8 @@ class ShadowMarketIncubator:
                                 ctx,
                                 side=contract.side
                             )
-                        except Exception:
+                        except Exception as _sw_exc:
+                            trace_swallowed('shadow_market_incubator', 'incubate_fixture_gap_markets:L1554', _sw_exc)
                             continue
                         if cand_ev > 0.0:
                             c_key = f"{key}:{cand.model_id}"
@@ -1578,8 +1582,8 @@ class ShadowMarketIncubator:
                                     'model_id': cand.model_id,
                                 },
                             ))
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'incubate_fixture_gap_markets:L1581', _sw_exc)
 
             if baseline_rows_to_insert or candidate_rows_to_insert:
                 conn = self._get_connection()
@@ -1596,8 +1600,8 @@ class ShadowMarketIncubator:
                             """, b_params)
                             if cur.rowcount > 0:
                                 new_wagers.append(b_meta)
-                        except Exception:
-                            pass
+                        except Exception as _sw_exc:
+                            trace_swallowed('shadow_market_incubator', 'incubate_fixture_gap_markets:L1599', _sw_exc)
                     for c_params, c_meta in candidate_rows_to_insert:
                         try:
                             cur.execute("""
@@ -1610,8 +1614,8 @@ class ShadowMarketIncubator:
                             """, c_params)
                             if cur.rowcount > 0 and all(w.get('id') != c_meta['id'] for w in new_wagers):
                                 new_wagers.append(c_meta)
-                        except Exception:
-                            pass
+                        except Exception as _sw_exc:
+                            trace_swallowed('shadow_market_incubator', 'incubate_fixture_gap_markets:L1613', _sw_exc)
                     conn.commit()
                 finally:
                     conn.close()
@@ -1642,13 +1646,13 @@ class ShadowMarketIncubator:
             demoted_set = set()
             try:
                 demoted_set.update(get_demoted_segments(self.data_dir))
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'incubate_high_probability_candidates:L1645', _sw_exc)
             try:
                 d_rows = cur.execute("SELECT segment_key FROM demoted_markets").fetchall()
                 demoted_set.update(r[0] for r in d_rows if r and r[0])
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'incubate_high_probability_candidates:L1650', _sw_exc)
             from .contracts import canonical_segment_aliases
 
             core_eligible = []
@@ -1761,8 +1765,8 @@ class ShadowMarketIncubator:
                             'cohort': cand_cohort
                         })
                     conn.commit()
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'incubate_high_probability_candidates:L1764', _sw_exc)
 
                 # Multi-Model Tournament Candidate Concurrent Paper-Trading
                 try:
@@ -1828,7 +1832,8 @@ class ShadowMarketIncubator:
                                 ctx,
                                 side=str(side) if side else None
                             )
-                        except Exception:
+                        except Exception as _sw_exc:
+                            trace_swallowed('shadow_market_incubator', 'incubate_high_probability_candidates:L1831', _sw_exc)
                             continue
                         if cand_ev > 0.0:
                             c_key = f"{key}:{cand.model_id}"
@@ -1847,13 +1852,13 @@ class ShadowMarketIncubator:
                                 market_p, cand_ev, sample_req, now_iso, meta_json, cand.model_id, cand.version
                             ))
                     conn.commit()
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'incubate_high_probability_candidates:L1850', _sw_exc)
 
             try:
                 conn.commit()
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'incubate_high_probability_candidates:L1855', _sw_exc)
         finally:
             conn.close()
         return new_wagers
@@ -1872,8 +1877,8 @@ class ShadowMarketIncubator:
                     conn.execute("PRAGMA wal_checkpoint(PASSIVE)")
                 finally:
                     conn.close()
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('shadow_market_incubator', '_passive_wal_checkpoint:L1875', _sw_exc)
 
     def _backfill_espn_linescores(self, game_id: str, league: str, home_score: float, away_score: float, context_dict: Dict[str, Any]) -> Dict[str, Any]:
         """Backfills verified segment_scores on a final ESPN game from archived summary JSON or ESPN public summary API."""
@@ -2343,8 +2348,8 @@ class ShadowMarketIncubator:
                         WHERE id = ?
                     """, updates[i:i + 500])
                     conn_u.commit()
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'settle_incubated_wagers:L2346', _sw_exc)
             finally:
                 conn_u.close()
             self._passive_wal_checkpoint()
@@ -2407,8 +2412,8 @@ class ShadowMarketIncubator:
                                 'start': r.get('start'),
                                 'context': r.get('context') or {},
                             }
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'reconcile_aged_and_completed_wagers:L2410', _sw_exc)
 
         # Load tennis results archive
         tennis_archive_file = self.data_dir / 'tennis_results_archive.json'
@@ -2430,8 +2435,8 @@ class ShadowMarketIncubator:
                                 'games_away': t_info.get('games_away', 0),
                             },
                         }
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'reconcile_aged_and_completed_wagers:L2433', _sw_exc)
 
         # Load verified bet outcomes from engine.sqlite3
         engine_db = self.data_dir / 'engine.sqlite3'
@@ -2457,8 +2462,8 @@ class ShadowMarketIncubator:
                                 'start': st,
                                 'context': {},
                             }
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'reconcile_aged_and_completed_wagers:L2460', _sw_exc)
 
         # 2. Query open incubated wagers
         conn = self._get_connection()
@@ -2740,12 +2745,23 @@ class ShadowMarketIncubator:
             except Exception as exc:
                 log.warning('Incubator graduation review after reconciliation warning: %s', exc)
 
-        return {
+        summary = {
             'reconciled_with_scores': score_settled,
             'voided_stale': voided_stale,
             'kept_open': kept_open,
             'total_settled': total_settled,
         }
+        try:
+            from .verbose_logger import get_verbose_logger
+            get_verbose_logger().trace_stage(
+                "shadow_market_incubator",
+                "settle_incubated_wagers",
+                status="completed",
+                metrics=summary,
+            )
+        except Exception as _sw_exc:
+            trace_swallowed('shadow_market_incubator', 'reconcile_aged_and_completed_wagers:L2757', _sw_exc)
+        return summary
 
     # -------------------------------------------------------------------------
     # 3. CRUCIBLE EVALUATION & DYNAMIC GRADUATION GATEKEEPER
@@ -3116,8 +3132,8 @@ class ShadowMarketIncubator:
                                 if col_nm not in existing_fb_cols:
                                     try:
                                         cur_w.execute(f"ALTER TABLE ai_synthesis_feedback_loop ADD COLUMN {opt_col}")
-                                    except Exception:
-                                        pass
+                                    except Exception as _sw_exc:
+                                        trace_swallowed('shadow_market_incubator', 'evaluate_tier2_lifecycle:L3130', _sw_exc)
                             cur_w.executemany("""
                                 INSERT OR REPLACE INTO ai_synthesis_feedback_loop (
                                     id, model_id, segment_key, league, scope, family,
@@ -3329,8 +3345,8 @@ class ShadowMarketIncubator:
                                 demoted_model_map[ak] = mid
                             else:
                                 demoted_model_map.pop(ak, None)
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'evaluate_graduation:L3343', _sw_exc)
 
             # Diagnostic recalibration map for stuck incubator markets
             recalibrated_map = {}
@@ -3338,8 +3354,8 @@ class ShadowMarketIncubator:
                 cur.execute("SELECT segment_key, recalibrated_at FROM incubator_diagnostic_repairs")
                 for sk, ra in cur.fetchall():
                     recalibrated_map[sk] = ra
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'evaluate_graduation:L3352', _sw_exc)
         finally:
             conn.close()
 
@@ -3659,8 +3675,8 @@ class ShadowMarketIncubator:
                             stats.setdefault('champion_model_id', champ.model_id)
                             stats['champion_version'] = champ.version
                             stats['tournament_scorecard_s'] = champ.scorecard_s
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'evaluate_graduation:L3673', _sw_exc)
                     if not stats.get('champion_model_id'):
                         try:
                             dm_row = cur_rec.execute(
@@ -3669,8 +3685,8 @@ class ShadowMarketIncubator:
                             ).fetchone()
                             if dm_row and dm_row[0]:
                                 stats['champion_model_id'] = dm_row[0]
-                        except Exception:
-                            pass
+                        except Exception as _sw_exc:
+                            trace_swallowed('shadow_market_incubator', 'evaluate_graduation:L3683', _sw_exc)
 
                     try:
                         cur_rec.execute("""
@@ -3709,8 +3725,8 @@ class ShadowMarketIncubator:
                     try:
                         from .telegram_notifier import notify_rd_graduation
                         notify_rd_graduation(league, segment_key, n_samples, roi * 100.0, win_rate * 100.0)
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'evaluate_graduation:L3723', _sw_exc)
 
                     # High-probability & proven core challenger cohorts graduate to SOLID_ALPHA; gap markets start in PROBATION.
                     initial_tier = 'SOLID_ALPHA' if cohort_val in ('high_probability', 'core_challenger') and roi >= 0.035 else 'PROBATION'
@@ -3754,8 +3770,8 @@ class ShadowMarketIncubator:
                             'rd_actionable_remedy': f"Promote to live issuance in {initial_tier} tier ($0.50 evolutionary floor) under TierStateMachine oversight.",
                             'failure_mode': 'NONE_GRADUATED'
                         })
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'evaluate_graduation:L3768', _sw_exc)
         finally:
             conn_rec.close()
 
@@ -3921,8 +3937,8 @@ class ShadowMarketIncubator:
                             WHERE segment_key IN (?, ?) 
                                OR (league = ? AND scope = ? AND (family = ? OR sub_family = ?))
                         """, (seg_key, canon_k, lg, sc, fam, fam))
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'evaluate_graduation:L3935', _sw_exc)
                     conn_core.commit()
                 finally:
                     conn_core.close()
@@ -3930,8 +3946,8 @@ class ShadowMarketIncubator:
                 try:
                     from .telegram_notifier import notify_rd_graduation
                     notify_rd_graduation(lg, seg_key, n_samples, roi * 100.0, win_rate * 100.0)
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'evaluate_graduation:L3944', _sw_exc)
 
                 grad_entry = {
                     'id': grad_id,
@@ -3969,8 +3985,8 @@ class ShadowMarketIncubator:
                         'rd_actionable_remedy': f"Promote to live issuance in {initial_tier} tier ($0.50 evolutionary floor) under TierStateMachine oversight.",
                         'failure_mode': 'NONE_GRADUATED'
                     })
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'evaluate_graduation:L3983', _sw_exc)
 
         if graduated_records:
             save_graduated_markets(current_graduated, self.data_dir)
@@ -4037,8 +4053,8 @@ class ShadowMarketIncubator:
                 for r in cur.fetchall():
                     demoted_set.add(r[0])
                     demoted_reason_map[r[0]] = str(r[1] or "")
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'enforce_minimum_league_quotas:L4051', _sw_exc)
         finally:
             conn.close()
 
@@ -4226,8 +4242,8 @@ class ShadowMarketIncubator:
                             stats['champion_model_id'] = champ.model_id
                             stats['champion_version'] = champ.version
                             stats['tournament_scorecard_s'] = champ.scorecard_s
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'enforce_minimum_league_quotas:L4240', _sw_exc)
 
                     conn_quota = self._get_connection()
                     try:
@@ -4247,8 +4263,8 @@ class ShadowMarketIncubator:
                                 WHERE segment_key IN (?, ?, ?)
                                    OR (league = ? AND scope = ? AND (family = ? OR sub_family = ?))
                             """, (cand['segment_key'], cand['canonical_key'], cand_sub_key, league, cand['scope'], cand['family'], cand['sub_family']))
-                        except Exception:
-                            pass
+                        except Exception as _sw_exc:
+                            trace_swallowed('shadow_market_incubator', 'enforce_minimum_league_quotas:L4261', _sw_exc)
                         conn_quota.commit()
                     finally:
                         conn_quota.close()
@@ -4256,8 +4272,8 @@ class ShadowMarketIncubator:
                     try:
                         from .telegram_notifier import notify_rd_graduation
                         notify_rd_graduation(league, cand['segment_key'], cand['n_samples'], cand['roi'] * 100.0, cand['win_rate'] * 100.0)
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'enforce_minimum_league_quotas:L4270', _sw_exc)
 
                     initial_tier = 'SOLID_ALPHA' if cand['cohort'] == 'high_probability' and cand['roi'] >= 0.035 else 'PROBATION'
                     grad_entry = {
@@ -4297,8 +4313,8 @@ class ShadowMarketIncubator:
                             'rd_actionable_remedy': f"Promote to live issuance in {initial_tier} tier ($0.50 evolutionary floor).",
                             'failure_mode': 'NONE_GRADUATED'
                         })
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'enforce_minimum_league_quotas:L4311', _sw_exc)
         finally:
             conn_rec.close()
 
@@ -4372,8 +4388,8 @@ class ShadowMarketIncubator:
                                 demoted_model_map[ak] = mid
                             else:
                                 demoted_model_map.pop(ak, None)
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'trigger_volume_deficit_expansion:L4386', _sw_exc)
 
             # Diagnostic recalibration map for stuck incubator markets
             recalibrated_map = {}
@@ -4381,8 +4397,8 @@ class ShadowMarketIncubator:
                 cur.execute("SELECT segment_key, recalibrated_at FROM incubator_diagnostic_repairs")
                 for sk, ra in cur.fetchall():
                     recalibrated_map[sk] = ra
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'trigger_volume_deficit_expansion:L4395', _sw_exc)
         finally:
             conn.close()
 
@@ -4599,8 +4615,8 @@ class ShadowMarketIncubator:
                             stats.setdefault('champion_model_id', champ.model_id)
                             stats['champion_version'] = champ.version
                             stats['tournament_scorecard_s'] = champ.scorecard_s
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'trigger_volume_deficit_expansion:L4613', _sw_exc)
                     if not stats.get('champion_model_id'):
                         try:
                             dm_row = cur_rec.execute(
@@ -4609,8 +4625,8 @@ class ShadowMarketIncubator:
                             ).fetchone()
                             if dm_row and dm_row[0]:
                                 stats['champion_model_id'] = dm_row[0]
-                        except Exception:
-                            pass
+                        except Exception as _sw_exc:
+                            trace_swallowed('shadow_market_incubator', 'trigger_volume_deficit_expansion:L4623', _sw_exc)
 
                     try:
                         cur_rec.execute("""
@@ -4649,8 +4665,8 @@ class ShadowMarketIncubator:
                     try:
                         from .telegram_notifier import notify_rd_graduation
                         notify_rd_graduation(league, segment_key, n_samples, roi * 100.0, win_rate * 100.0)
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'trigger_volume_deficit_expansion:L4663', _sw_exc)
 
                     grad_entry = {
                         'id': grad_id,
@@ -4687,8 +4703,8 @@ class ShadowMarketIncubator:
                             'rd_actionable_remedy': "Promoted to live issuance in PROBATION tier ($0.50 evolutionary floor).",
                             'failure_mode': 'NONE_GRADUATED'
                         })
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'trigger_volume_deficit_expansion:L4701', _sw_exc)
         finally:
             conn_rec.close()
 
@@ -4742,8 +4758,8 @@ class ShadowMarketIncubator:
                 cur.execute("SELECT segment_key, demoted_at FROM demoted_markets")
                 for sk, da in cur.fetchall():
                     demoted_map[sk] = da
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'diagnose_and_repair_stuck_incubator_markets:L4756', _sw_exc)
 
             repaired_records = []
             repairs_to_insert = []
@@ -4895,8 +4911,8 @@ class ShadowMarketIncubator:
                                 remedy=item['remedy'],
                                 stats=item['stats']
                             )
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'diagnose_and_repair_stuck_incubator_markets:L4909', _sw_exc)
 
         # Phase 2: Atomic batched write with exponential backoff to eliminate SQLite locks
         if repairs_to_insert:
@@ -5069,8 +5085,8 @@ class ShadowMarketIncubator:
                     incubated_stats_cache.setdefault((lg_a, sc_a, fa_a, ''), (0, 0.0))
                     old_c, old_s = incubated_stats_cache[(lg_a, sc_a, fa_a, '')]
                     incubated_stats_cache[(lg_a, sc_a, fa_a, '')] = (old_c + int(cnt_a or 0), old_s + float(sum_a or 0.0))
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'evaluate_demotions_and_substitutions:L5083', _sw_exc)
 
             for seg_key, meta in list(markets_to_evaluate.items()):
                 league = meta.get('league')
@@ -5309,8 +5325,8 @@ class ShadowMarketIncubator:
                                     stats={'pnl': rolling_pnl, 'roi_pct': round(rolling_roi * 100.0, 2), 'games': len(recent)}
                                 )
                                 conn_main.close()
-                            except Exception:
-                                pass
+                            except Exception as _sw_exc:
+                                trace_swallowed('shadow_market_incubator', 'evaluate_demotions_and_substitutions:L5323', _sw_exc)
         finally:
             conn_d.close()
 
@@ -5347,8 +5363,8 @@ class ShadowMarketIncubator:
                     cached_snap = json.loads(snapshot_path.read_text(encoding='utf-8'))
                     if isinstance(cached_snap, dict) and 'graduated_markets_count' in cached_snap:
                         return cached_snap
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'get_incubator_status:L5361', _sw_exc)
         if self.read_only and not self.db_path.exists():
             return {
                 'department': 'Autonomous Market Expansion & Shadow Graduation Department (AMIE-GD)',
@@ -5392,15 +5408,15 @@ class ShadowMarketIncubator:
                     FROM demoted_markets
                 """)
                 demoted_rows = cur.fetchall()
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'get_incubator_status:L5406', _sw_exc)
 
             repair_rows = []
             try:
                 cur.execute("SELECT id, segment_key, league, scope, family, sub_family, diagnosed_at, failure_mode, actionable_remedy, prior_roi, prior_pnl, sample_size FROM incubator_diagnostic_repairs")
                 repair_rows = cur.fetchall()
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'get_incubator_status:L5413', _sw_exc)
         finally:
             conn.close()
 
@@ -5507,6 +5523,6 @@ class ShadowMarketIncubator:
                 from .io_utils import atomic_json
                 if self.data_dir.is_dir() and _os.access(self.data_dir, _os.W_OK):
                     atomic_json(snapshot_path, res_payload)
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'get_incubator_status:L5521', _sw_exc)
         return res_payload

@@ -315,6 +315,14 @@ class Engine:
 
     def refresh(self,force_data=False):
         if not self.lock.acquire(False):return False
+        from .verbose_logger import get_verbose_logger, trace_scope
+        import uuid as _uuid
+        cycle_id = f"eng_{_uuid.uuid4().hex[:10]}"
+        cycle_t0 = time.monotonic()
+        with trace_scope(cycle_id=cycle_id, component="engine", stage="refresh"):
+            return self._refresh_traced(force_data=force_data, cycle_id=cycle_id, cycle_t0=cycle_t0)
+
+    def _refresh_traced(self,force_data=False,cycle_id="",cycle_t0=0.0):
         priority=None;completed=False
         self.status={
             'running':True,
@@ -789,6 +797,21 @@ class Engine:
             self._last_refresh_error=None
             self.status={'running':False,'stage':'Updated' if feed_health['state']=='healthy' else 'Odds feed unavailable' if feed_health['state']=='unavailable' else 'Partial odds coverage','error':feed_health['message'],'market_feed':feed_health,'finished_at':utcnow().isoformat(),'autonomous_healing':get_healing_statistics(),'consecutive_refresh_failures':0,'last_refresh_error':None}
             completed=True
+            try:
+                from .verbose_logger import get_verbose_logger
+                get_verbose_logger().trace_stage(
+                    "engine",
+                    "refresh_cycle",
+                    status="completed",
+                    duration_ms=(time.monotonic() - cycle_t0) * 1000.0 if cycle_t0 else None,
+                    metrics={
+                        "cycle_id": cycle_id,
+                        "feed_state": feed_health.get("state"),
+                        "issues_count": len(issues) + len(qissues),
+                    },
+                )
+            except Exception:
+                pass
             return True
         except Exception as e:
             self._consecutive_refresh_failures=getattr(self,'_consecutive_refresh_failures',0)+1

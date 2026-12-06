@@ -113,3 +113,97 @@ def test_settle_correct_score_exact_goals_and_tennis_win_a_set(tmp_path):
     assert res["w_eg_lose"] == "lost"
     assert res["w_tws_lose"] == "lost"
     assert res["w_tws_win"] == "won"
+
+
+
+def test_shadow_capture_contract_validation_and_strict_scope_boundaries():
+    import pytest
+    from betting_engine.closing_prices import _contract
+
+    # 1. Soccer full_game Asian Total & NCAAM 1st Half - Asian Total are accepted
+    epl_total = {
+        "league": "EPL",
+        "home": "Newcastle United",
+        "away": "Sunderland",
+        "model_scope": "full_game",
+        "market": "totals",
+        "side": "over",
+        "line": 2.75,
+        "stake_evidence": {"market_name": "Asian Total", "outcome_name": "Over 2.75"},
+    }
+    assert _contract(epl_total) == ("Asian Total", "Over 2.75", "full_game", "totals")
+
+    ncaam_h1 = {
+        "league": "NCAAM",
+        "home": "Duke Blue Devils",
+        "away": "North Carolina Tar Heels",
+        "model_scope": "half_1",
+        "market": "half_1:totals",
+        "side": "under",
+        "line": 66.5,
+        "stake_evidence": {"market_name": "1st Half - Asian Total", "outcome_name": "Under 66.5"},
+    }
+    assert _contract(ncaam_h1) == ("1st Half - Asian Total", "Under 66.5", "half_1", "totals")
+
+    # 2. Canonical team-name aliases work on team_total, moneyline, and double_chance,
+    #    while misclassified totals or opponent-side names MUST still fail closed.
+    mls_team_total_ok = {
+        "league": "MLS",
+        "home": "Charlotte FC",
+        "away": "FC Cincinnati",
+        "model_scope": "full_game",
+        "market": "home_total",
+        "side": "over",
+        "line": 1.5,
+        "stake_evidence": {"market_name": "Charlotte Total", "outcome_name": "Over 1.5"},
+    }
+    assert _contract(mls_team_total_ok) == ("Charlotte Total", "Over 1.5", "full_game", "home_total")
+
+    mls_team_total_misclassified = {**mls_team_total_ok, "market": "totals"}
+    with pytest.raises(ValueError, match="scope_or_market_mismatch"):
+        _contract(mls_team_total_misclassified)
+
+    epl_dc_alias = {
+        "league": "EPL",
+        "home": "Newcastle United",
+        "away": "Sunderland",
+        "model_scope": "half_1",
+        "market": "half_1:double_chance",
+        "side": "home_draw",
+        "line": None,
+        "stake_evidence": {"market_name": "1st Half - Double Chance", "outcome_name": "Newcastle or Draw"},
+    }
+    assert _contract(epl_dc_alias) == ("1st Half - Double Chance", "Newcastle or Draw", "half_1", "double_chance")
+
+    ncaam_ml_alias = {
+        "league": "NCAAM",
+        "home": "Charleston Cougars",
+        "away": "Davidson Wildcats",
+        "model_scope": "full_game",
+        "market": "moneyline",
+        "side": "home",
+        "line": None,
+        "stake_evidence": {"market_name": "Winner (Incl. Overtime)", "outcome_name": "College of Charleston Cougars"},
+    }
+    assert _contract(ncaam_ml_alias) == ("Winner (Incl. Overtime)", "College of Charleston Cougars", "full_game", "moneyline")
+
+    ncaam_ml_wrong_side = {**ncaam_ml_alias, "side": "away"}
+    with pytest.raises(ValueError, match="side_or_line_mismatch"):
+        _contract(ncaam_ml_wrong_side)
+
+    # 3. NHL bare "Double Chance" is strictly regulation (60m), never full_game
+    nhl_dc_reg = {
+        "league": "NHL",
+        "home": "Pittsburgh Penguins",
+        "away": "San Jose Sharks",
+        "model_scope": "regulation",
+        "market": "regulation:double_chance",
+        "side": "home_away",
+        "line": None,
+        "stake_evidence": {"market_name": "Double Chance", "outcome_name": "Pittsburgh Penguins or San Jose Sharks"},
+    }
+    assert _contract(nhl_dc_reg) == ("Double Chance", "Pittsburgh Penguins or San Jose Sharks", "regulation", "double_chance")
+
+    nhl_dc_wrong_scope = {**nhl_dc_reg, "model_scope": "full_game", "market": "double_chance"}
+    with pytest.raises(ValueError, match="scope_or_market_mismatch"):
+        _contract(nhl_dc_wrong_scope)

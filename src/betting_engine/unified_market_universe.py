@@ -31,6 +31,7 @@ from pathlib import Path
 import sqlite3
 from typing import Any, Dict, List, Optional, Set, Tuple
 from contextlib import closing
+from .verbose_logger import trace_swallowed
 
 
 # Contract families that are the same wager under different spellings. Live activity booked under any
@@ -204,8 +205,8 @@ class UnifiedMarketProfile:
             else:
                 self.is_dual_polymarket = False
                 self.polymarket_pairing = None
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('unified_market_universe', '__post_init__:L207', _sw_exc)
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -349,8 +350,8 @@ class UnifiedMarketUniverse:
                             UnifiedMarketUniverse._cached_dir = resolved_dir
                             UnifiedMarketUniverse._cached_sig = source_sig
                             return rebuilt
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('unified_market_universe', 'build_universe_roster:L352', _sw_exc)
 
         roster: Dict[str, UnifiedMarketProfile] = {}
 
@@ -418,8 +419,8 @@ class UnifiedMarketUniverse:
                                 if fk_iw:
                                     prev_cnt, prev_dg = inc_fam_games.get((str(iw_lg), str(iw_sc), fk_iw), (0, 0))
                                     inc_fam_games[(str(iw_lg), str(iw_sc), fk_iw)] = (prev_cnt + int(iw_cnt or 0), max(prev_dg, int(iw_dg or 0)))
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('unified_market_universe', 'build_universe_roster:L421', _sw_exc)
                 from .contracts import is_supported_stake_contract
                 for r in grad_rows:
                     seg_key, lg, sc, fam, sub_fam, n, roi, dbrier, stats_raw, grad_at = r
@@ -534,8 +535,8 @@ class UnifiedMarketUniverse:
                                     roster[g_k] = prof
                                     grad_keys_set.add(g_k)
                                     grad_at_map[g_k] = g_ts
-                    except Exception:
-                        pass
+                    except Exception as _sw_exc:
+                        trace_swallowed('unified_market_universe', 'build_universe_roster:L537', _sw_exc)
 
                 # 2. Ingest Demoted Markets (Tier 1 & Tier 2)
                 # Timestamp Precedence: If demoted_at > graduated_at, demotion overrides old graduation!
@@ -669,8 +670,8 @@ class UnifiedMarketUniverse:
                         _assign_roster_profile(k_ov, prof)
                         grad_keys_set.discard(k_ov)
 
-        except FileNotFoundError:
-            pass
+        except FileNotFoundError as _sw_exc:
+            trace_swallowed('unified_market_universe', 'build_universe_roster:L672', _sw_exc)
         except Exception as exc:
             if "no such table" in str(exc).lower():
                 logger.debug("Incubator db table not initialized yet for universe roster: %s", exc)
@@ -1324,8 +1325,8 @@ class UnifiedMarketUniverse:
                         m_ver = d.get('version', f'{m_lg}-v1')
                         for m_fam in d.get('validated_markets', []):
                             _register_market_candidate(m_lg, 'full_game', m_fam, m_ver, 'DomainFullGameModel')
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('unified_market_universe', 'build_universe_roster:L1327', _sw_exc)
 
         # Period models
         period_models_dir = self.data_dir / 'period_models'
@@ -1342,8 +1343,8 @@ class UnifiedMarketUniverse:
                             p_ver = d.get('version', f'{p_lg}-{p_sc}-v1')
                             for m_fam in d.get('validated_markets', []):
                                 _register_market_candidate(p_lg, p_sc, m_fam, p_ver, 'EmpiricalPeriodModel')
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('unified_market_universe', 'build_universe_roster:L1345', _sw_exc)
 
         # Segment models
         segment_models_dir = self.data_dir / 'segment_models'
@@ -1360,8 +1361,8 @@ class UnifiedMarketUniverse:
                             s_ver = d.get('version', f'{s_lg}-{s_sc}-v1')
                             for m_fam in d.get('validated_markets', []):
                                 _register_market_candidate(s_lg, s_sc, m_fam, s_ver, 'EmpiricalSegmentModel')
-                except Exception:
-                    pass
+                except Exception as _sw_exc:
+                    trace_swallowed('unified_market_universe', 'build_universe_roster:L1363', _sw_exc)
 
         # 5. Ingest all distinct baseline production markets ever issued in system_decisions
         all_time_perf_map: Dict[str, Dict[str, Any]] = {}
@@ -1544,8 +1545,8 @@ class UnifiedMarketUniverse:
             if data_path.is_dir() and _os.access(data_path, _os.W_OK) and roster:
                 atomic_json(snap_file, {k: asdict(v) for k, v in roster.items()})
                 atomic_json(snap_meta_file, {'source_sig': final_sig, 'saved_at': now})
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('unified_market_universe', 'build_universe_roster:L1547', _sw_exc)
         return roster
 
     def get_market_tier(self, league: str, scope: str, family: str, sub_family: Optional[str] = None) -> MarketTier:
@@ -1588,8 +1589,8 @@ class UnifiedMarketUniverse:
                         and (not dem_t or (adm_t and adm_t > dem_t))
                     )
                     return MarketTier.SHADOW_INCUBATOR if is_t2 else MarketTier.RESEARCH_RND
-        except Exception:
-            pass
+        except Exception as _sw_exc:
+            trace_swallowed('unified_market_universe', 'get_market_tier:L1591', _sw_exc)
 
         # Supported un-demoted production markets default to Tier 3
         return MarketTier.PRODUCTION_GRADUATED
@@ -1638,8 +1639,8 @@ class UnifiedMarketUniverse:
                                 active_offered_keys.add(target_k)
                                 lg_up = lg_o.upper()
                                 offered_by_league[lg_up] = offered_by_league.get(lg_up, 0) + 1
-            except Exception:
-                pass
+            except Exception as _sw_exc:
+                trace_swallowed('unified_market_universe', 'get_summary:L1641', _sw_exc)
 
         leagues_breakdown: Dict[str, Dict[str, int]] = {}
         for m in unique_profiles.values():
