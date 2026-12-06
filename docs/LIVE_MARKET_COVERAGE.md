@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-06T08:48:34.115455+00:00
+Checked: 2026-12-06T09:06:15.802381+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -162,8 +162,8 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NFL | 1st Half - Draw No Bet | standard | half_1 | offered_now | 0/10 | not_observed 0/26 | not_observed 0/26 | not_observed 0/26 | not_observed 0/26 | not_observed 0/26 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Odd/Even | standard | half_1 | offered_now | 1/10 | not_observed 0/26 | verified 26/26 | not_observed 0/26 | not_observed 0/26 | not_observed 0/26 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Quarter - 1x2 | standard | quarter_1 | offered_now | 1/10 | not_observed 0/36 | verified 36/36 | not_observed 0/36 | not_observed 0/36 | not_observed 0/36 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NFL | 1st Quarter - Draw No Bet | standard | quarter_1 | offered_now | 3/10 | partial 12/26 | verified 26/26 | partial 12/26 | partial 12/26 | partial 12/26 | verified 12/12 | verified 12/12 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NFL | 1st Quarter - Handicap | standard | quarter_1 | offered_now | 5/10 | partial 29/70 | verified 70/70 | partial 29/70 | partial 29/70 | partial 29/70 | verified 29/29 | verified 29/29 | verified 25/25 | verified 20/20 | partial 20/21 | 0 |
+| NFL | 1st Quarter - Draw No Bet | standard | quarter_1 | offered_now | 3/10 | partial 11/24 | verified 24/24 | partial 11/24 | partial 11/24 | partial 11/24 | verified 11/11 | verified 11/11 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NFL | 1st Quarter - Handicap | standard | quarter_1 | offered_now | 5/10 | partial 28/68 | verified 68/68 | partial 28/68 | partial 28/68 | partial 28/68 | verified 28/28 | verified 28/28 | verified 25/25 | verified 20/20 | partial 20/21 | 0 |
 | NFL | 1st Quarter - Total | standard | quarter_1 | offered_now | 0/10 | not_observed 0/74 | not_observed 0/74 | not_observed 0/74 | not_observed 0/74 | not_observed 0/74 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st half 1x2 & 1st half total | standard | half_1 | offered_now | 0/10 | not_observed 0/72 | not_observed 0/72 | not_observed 0/72 | not_observed 0/72 | not_observed 0/72 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st half handicap & 1st half total | standard | half_1 | offered_now | 0/10 | not_observed 0/48 | not_observed 0/48 | not_observed 0/48 | not_observed 0/48 | not_observed 0/48 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
@@ -186,7 +186,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NFL | 4th Quarter - Draw No Bet | standard | quarter_4 | offered_now | 3/10 | partial 6/24 | verified 24/24 | partial 6/24 | partial 6/24 | partial 6/24 | verified 6/6 | verified 6/6 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 4th Quarter - Draw No Bet (incl. Overtime) | standard | quarter_4_ot | offered_now | 3/10 | partial 6/24 | verified 24/24 | partial 6/24 | partial 6/24 | partial 6/24 | verified 6/6 | verified 6/6 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 4th Quarter - Handicap | standard | quarter_4 | offered_now | 5/10 | partial 13/68 | verified 68/68 | partial 13/68 | partial 13/68 | partial 13/68 | verified 13/13 | verified 13/13 | verified 32/32 | verified 27/27 | partial 27/28 | 0 |
-| NFL | 4th Quarter - Total | standard | quarter_4 | offered_now | 3/10 | partial 10/70 | verified 70/70 | partial 10/70 | partial 10/70 | partial 10/70 | verified 10/10 | verified 10/10 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NFL | 4th Quarter - Total | standard | quarter_4 | offered_now | 3/10 | partial 9/68 | verified 68/68 | partial 9/68 | partial 9/68 | partial 9/68 | verified 9/9 | verified 9/9 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | Arizona Cardinals Total (Incl. Overtime) | standard | full_game | offered_now | 7/10 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | Atlanta Falcons Total (Incl. Overtime) | standard | full_game | offered_now | 7/10 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | Baltimore Ravens Total (Incl. Overtime) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
