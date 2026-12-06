@@ -31,6 +31,31 @@ def evidence_digest(tip):
     return hashlib.sha256(json.dumps(fields,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
 
+def _is_real_amount(value):
+    return isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value)
+
+
+def _receipt_reproduces(sizing,reproduced,stake,limit_bound=False):
+    """Return True when a stake_sizing receipt is reproduced by ``reproduced``.
+
+    An exact match is always accepted. When ``limit_bound`` is set (the tip
+    carries sealed event-limit evidence or the guard carries reviewed
+    publication limits), a receipt whose only difference is a downward clamp
+    of ``amount`` is also accepted. The clamped amount must stay within
+    [0.5, reproduced amount] and equal the published stake. Every other
+    sizing field must still reproduce exactly, so risk never exceeds the
+    reproduced risk-sized amount.
+    """
+    if not isinstance(sizing,dict) or not isinstance(reproduced,dict):return False
+    if reproduced==sizing and stake==reproduced.get('amount'):return True
+    if not limit_bound:return False
+    if set(sizing)!=set(reproduced):return False
+    if any(sizing[key]!=reproduced[key] for key in sizing if key!='amount'):return False
+    amount=sizing.get('amount');full=reproduced.get('amount')
+    if not (_is_real_amount(amount) and _is_real_amount(full) and _is_real_amount(stake)):return False
+    return 0.5<=amount<=full and stake==amount
+
+
 def verify_publication(tip,now,active_settings=None,max_quote_age=MAX_QUOTE_AGE_SECONDS,_preverified_digest=None):
     from .stake_website_availability import website_availability_issue
     issue=website_availability_issue(tip)
@@ -154,14 +179,20 @@ def verify_publication(tip,now,active_settings=None,max_quote_age=MAX_QUOTE_AGE_
                 else:reviewed_only.pop(key,None)
             for candidate in _plans(reviewed_only):
                 if candidate not in candidates:candidates.append(candidate)
+        # A reviewed exposure/event limit may clamp the published amount below
+        # the risk-sized amount after sizing. Accept that only when the limit
+        # evidence is sealed or reviewed, and only as a downward clamp.
+        _limit_bound=bool(tip.get('event_limit_evidence')) or guard.get('publication_limits') is not None
         reproduced=_reproduce(*candidates[0])
-        if reproduced!=sizing or stake!=reproduced.get('amount'):
-            for candidate in candidates[1:]:
-                alternative=_reproduce(*candidate)
-                if alternative==sizing and stake==alternative.get('amount'):
-                    reproduced=alternative
+        _matched=_receipt_reproduces(sizing,reproduced,stake)
+        if not _matched:
+            _alternatives=[reproduced]+[_reproduce(*candidate) for candidate in candidates[1:]]
+            for _limited in ((False,True) if _limit_bound else (False,)):
+                _match=next((alt for alt in _alternatives if _receipt_reproduces(sizing,alt,stake,limit_bound=_limited)),None)
+                if _match is not None:
+                    reproduced,_matched=_match,True
                     break
-        if reproduced!=sizing or stake!=reproduced['amount']:
+        if not _matched:
             _missing='<missing>'
             def _leaf_diffs(a,b,path=''):
                 if isinstance(a,dict) and isinstance(b,dict):

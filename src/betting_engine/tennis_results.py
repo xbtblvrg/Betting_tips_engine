@@ -381,20 +381,54 @@ def recover_pending_tennis(
                             if not gid_s or gid_s in pending_games:
                                 continue
                             g_obj = games_lookup.get(gid_s)
-                            if g_obj is None or g_obj.state in ('final', 'walkover'):
-                                continue
+                            if g_obj is not None:
+                                if g_obj.state in ('final', 'walkover'):
+                                    continue
+                                inc_home, inc_away, inc_start, inc_src = g_obj.home, g_obj.away, g_obj.start, g_obj.source
+                                inc_league = str(lg_raw or g_obj.league)
+                            else:
+                                # Started matches drop off the rolling pre-match schedule. Fall back
+                                # (fail closed) to the identity persisted on the incubated wager rows,
+                                # mirroring ledger tip reconstruction in step 1. No start is guessed.
+                                inc_home = inc_away = inc_start = inc_src = ''
+                                inc_league = str(lg_raw or '')
+                                try:
+                                    for meta_raw, sel_raw, side_raw, fam_raw in conn.execute(
+                                        "SELECT metadata, selection, side, family FROM incubated_wagers WHERE game_id = ? LIMIT 200",
+                                        (gid_raw,),
+                                    ).fetchall():
+                                        try:
+                                            meta = json.loads(meta_raw) if isinstance(meta_raw, (str, bytes)) else {}
+                                        except ValueError:
+                                            meta = {}
+                                        srcs = ([meta] + [meta[k] for k in ('game', 'fixture', 'event', 'match') if isinstance(meta.get(k), dict)]) if isinstance(meta, dict) else []
+                                        for src in srcs:
+                                            inc_home = inc_home or next((src[k].strip() for k in ('home', 'home_team') if isinstance(src.get(k), str) and src[k].strip()), '')
+                                            inc_away = inc_away or next((src[k].strip() for k in ('away', 'away_team') if isinstance(src.get(k), str) and src[k].strip()), '')
+                                            inc_start = inc_start or next((src[k].strip() for k in ('start', 'game_start', 'commence_time') if isinstance(src.get(k), str) and src[k].strip()), '')
+                                            inc_src = inc_src or next((src[k].strip() for k in ('source_url',) if isinstance(src.get(k), str) and src[k].strip()), '')
+                                        sel = str(sel_raw or '').strip()
+                                        if fam_raw == 'moneyline' and sel.lower() not in ('', 'home', 'away', '1', '2', 'draw', 'x'):
+                                            if side_raw == 'home' and not inc_home:
+                                                inc_home = sel
+                                            elif side_raw == 'away' and not inc_away:
+                                                inc_away = sel
+                                except (sqlite3.Error, TypeError, ValueError):
+                                    continue
+                                if not (inc_home and inc_away and inc_start and inc_league) or inc_home.lower() == inc_away.lower():
+                                    continue
                             try:
-                                if parse_time(g_obj.start) >= now:
+                                if parse_time(inc_start) >= now:
                                     continue
                             except (TypeError, ValueError):
                                 continue
                             pending_games[gid_s] = {
                                 'game_id': gid_s,
-                                'league': str(lg_raw or g_obj.league),
-                                'home': g_obj.home,
-                                'away': g_obj.away,
-                                'start': g_obj.start,
-                                'source_url': g_obj.source,
+                                'league': inc_league,
+                                'home': inc_home,
+                                'away': inc_away,
+                                'start': inc_start,
+                                'source_url': inc_src,
                             }
             except Exception as exc:
                 log.debug('Incubator tennis pending lookup warning: %s', exc)
