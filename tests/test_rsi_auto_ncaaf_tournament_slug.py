@@ -26,8 +26,8 @@ def test_ncaaf_fixed_slug_matches_documented_league_path():
     assert path_slug == 'ncaa-regular'
     assert stake_api.TOURNAMENTS['NCAAF'] == path_slug
     assert StakeSportsbook.TOURNAMENT_BY_LEAGUE['NCAAF'] == path_slug
-    # Basketball NCAA is untouched.
-    assert stake_api.TOURNAMENTS['NCAAM'] == 'ncaa'
+    # Basketball NCAA also matches its documented in-season Stake slug.
+    assert stake_api.TOURNAMENTS['NCAAM'] == StakeSportsbook.LEAGUE_PATH['NCAAM'].rsplit('/', 1)[-1]
     fallback = '{}/{}/{}'.format(stake_api.SPORTS['NCAAF'],
                                  stake_api.TOURNAMENT_CATEGORIES.get('NCAAF', 'usa'),
                                  stake_api.TOURNAMENTS['NCAAF'])
