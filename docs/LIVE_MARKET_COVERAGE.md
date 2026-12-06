@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-06T13:30:43.453290+00:00
+Checked: 2026-12-06T13:51:24.689495+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
