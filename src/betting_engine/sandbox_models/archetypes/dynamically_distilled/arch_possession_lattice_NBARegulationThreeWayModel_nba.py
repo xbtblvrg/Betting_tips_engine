@@ -110,7 +110,7 @@ class NBARegulationThreeWayModel(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_nba_full_game_1106_200045",
+        model_id: str = "codex_synth_nba_full_game_1207_004246",
         version: str = "1.0.0",
         league: str = "NBA",
         scope: str = "full_game",
