@@ -142,18 +142,32 @@ def tournaments(fetcher):
         refs=[]
         is_live=type(fetcher).__name__!='Replay' and not hasattr(fetcher,'rows')
         if is_live and sport=='tennis':
-            t_rows=[]
-            for cat in ('atp','wta','challenger'):
+            # Each category feeds exactly one league. A failed category is a
+            # surfaced source fault, never a silent zero-tournament league, and
+            # one malformed row must not discard its valid neighbours.
+            t_rows=[];t_issues=[];t_fault=False
+            for cat,cat_league in (('atp','ATP'),('wta','WTA'),('challenger','CHALLENGER')):
                 url=f'{BASE}/sports/tennis/{cat}/tournaments'
                 try:
                     j,m=archived_json(fetcher,url,900)
-                    if isinstance(j.get('tournaments'),list):
-                        for row in j['tournaments']:
-                            t_rows.append({**row,'category':cat})
-                        refs.append(meta_ref(m))
-                except Exception:
-                    pass
-            return sport,t_rows,refs,[],False
+                    m_ref=meta_ref(m)
+                    refs.append(m_ref)
+                    if not isinstance(j,dict) or not isinstance(j.get('tournaments'),list):
+                        t_fault=True
+                        t_issues.append({'league':cat_league,'sport':sport,'reason':'stake_tournament_error',
+                                         'detail':'Tournament schema is missing','url':url,'source':m_ref})
+                        continue
+                    for idx,row in enumerate(j['tournaments']):
+                        if not isinstance(row,dict):
+                            t_issues.append({'league':cat_league,'sport':sport,'reason':'stake_tournament_error',
+                                             'detail':'Invalid tournament row','url':url,'row_index':idx,'source':m_ref})
+                            continue
+                        t_rows.append({**row,'category':cat})
+                except Exception as e:
+                    t_fault=True
+                    t_issues.append({'league':cat_league,'sport':sport,'reason':'stake_tournament_error',
+                                     'detail':str(e)[:300],'url':url})
+            return sport,t_rows,refs,t_issues,t_fault
         if is_live and sport=='soccer':
             t_rows=[]
             for cat in ('usa','england','spain','germany','italy','international-clubs'):

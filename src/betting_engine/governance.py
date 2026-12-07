@@ -48,7 +48,13 @@ def _receipt_reproduces(sizing,reproduced,stake,limit_bound=False):
     """
     if not isinstance(sizing,dict) or not isinstance(reproduced,dict):return False
     if reproduced==sizing and stake==reproduced.get('amount'):return True
-    if not limit_bound:return False
+    # A receipt clamped exactly to its own recorded maximum_stake is
+    # self-evidenced: that cap is already bounded by the reviewed max_bet in
+    # verify_publication and every other field must still reproduce exactly.
+    _recorded_cap=sizing.get('maximum_stake')
+    _self_capped=(_is_real_amount(sizing.get('amount')) and _is_real_amount(_recorded_cap)
+        and sizing.get('amount')==_recorded_cap)
+    if not (limit_bound or _self_capped):return False
     if set(sizing)!=set(reproduced):return False
     if any(sizing[key]!=reproduced[key] for key in sizing if key!='amount'):return False
     amount=sizing.get('amount');full=reproduced.get('amount')
