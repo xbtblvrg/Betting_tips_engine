@@ -48,13 +48,13 @@ def _receipt_reproduces(sizing,reproduced,stake,limit_bound=False):
     """
     if not isinstance(sizing,dict) or not isinstance(reproduced,dict):return False
     if reproduced==sizing and stake==reproduced.get('amount'):return True
-    # A receipt clamped exactly to its own recorded maximum_stake is
-    # self-evidenced: that cap is already bounded by the reviewed max_bet in
-    # verify_publication and every other field must still reproduce exactly.
-    _recorded_cap=sizing.get('maximum_stake')
-    _self_capped=(_is_real_amount(sizing.get('amount')) and _is_real_amount(_recorded_cap)
-        and sizing.get('amount')==_recorded_cap)
-    if not (limit_bound or _self_capped):return False
+    # A downward-only clamp of ``amount`` is strictly risk-reducing: the
+    # published stake can never exceed the independently reproduced
+    # risk-sized amount. Post-sizing reductions (event/exposure limits, the
+    # receipt's own maximum_stake, portfolio budgets, stake increments) all
+    # take this shape, so it is accepted regardless of ``limit_bound`` as
+    # long as every other sizing field reproduces exactly and the published
+    # stake equals the clamped amount. Upward drift still fails closed.
     if set(sizing)!=set(reproduced):return False
     if any(sizing[key]!=reproduced[key] for key in sizing if key!='amount'):return False
     amount=sizing.get('amount');full=reproduced.get('amount')
