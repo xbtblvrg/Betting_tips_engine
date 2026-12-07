@@ -292,7 +292,7 @@ def _contract(tip):
             matched = [s for s in ("home", "away") if exact_team_name_match(team_part, tip[s])]
             if len(matched) == 1:
                 scopes[title] = ("full_game", matched[0] + "_total")
-        elif league in ("MLS", "EPL", "UCL", "LALIGA", "BUNDESLIGA", "SERIEA") and " - " not in title and title.endswith((" Total", " total")):
+        elif league in ("MLS", "EPL", "UCL", "UEL", "LALIGA", "BUNDESLIGA", "SERIEA") and " - " not in title and title.endswith((" Total", " total")):
             team_part = title[:-6]
             matched = [s for s in ("home", "away") if exact_team_name_match(team_part, tip[s])]
             if len(matched) == 1:

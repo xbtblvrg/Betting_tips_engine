@@ -12,7 +12,7 @@ def named_scopes(league,home,away):
         prefixes=[('1st Half','half_1'),('2nd Half','half_2')]+[(p+' Quarter',f'quarter_{i}') for i,p in enumerate(('1st','2nd','3rd','4th'),1)]
     if league=='NCAAM':
         prefixes=[('1st Half','half_1'),('2nd Half','half_2')]
-    if league in ('MLS','EPL','UCL','LALIGA','BUNDESLIGA','SERIEA'):
+    if league in ('MLS','EPL','UCL','UEL','LALIGA','BUNDESLIGA','SERIEA'):
         prefixes=[('1st Half','half_1'),('2nd Half','half_2')]
         for name,kind in names:result[name]=('full_game',kind)
         for team,side in ((home,'home'),(away,'away')):
@@ -45,6 +45,10 @@ def named_scopes(league,home,away):
                     result[f'{prefix} - {team} {tot}']=(scope,side+'_total')
         result['1st inning - Winner']=('inning_1','moneyline')
     if league in ('ATP', 'WTA', 'CHALLENGER'):
+        # Full-match tennis contracts settle in games (or match winner). Set
+        # Handicap and match Correct Score settle in sets and stay unsupported.
+        for name, kind in [('Winner', 'moneyline'), ('Total Games', 'totals'), ('Game Handicap', 'spreads')]:
+            result[name] = ('full_game', kind)
         for prefix, scope in [('1st Set', 'period_1'), ('2nd Set', 'period_2')]:
             for name, kind in [('Winner', 'moneyline'), ('Total Games', 'totals'), ('Total', 'totals'), ('Game Handicap', 'spreads'), ('Handicap', 'spreads'), ('Set Handicap', 'spreads'), ('Correct Score', 'exact_score')]:
                 result[f'{prefix} - {name}'] = (scope, kind)
