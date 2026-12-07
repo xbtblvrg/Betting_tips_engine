@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-07T08:39:52.216134+00:00
+Checked: 2026-12-07T08:57:19.029738+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -154,7 +154,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | Winning Margin (Incl. Overtime) | standard | full_game | offered_now | 0/10 | not_observed 0/36 | not_observed 0/36 | not_observed 0/36 | not_observed 0/36 | not_observed 0/36 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | match rebounds | swishMarkets.matchProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/56 | activity_unverified 0/56 | activity_unverified 0/56 | activity_unverified 0/56 | activity_unverified 0/56 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | first scorer | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/148 | activity_unverified 0/148 | activity_unverified 0/148 | activity_unverified 0/148 | activity_unverified 0/148 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | team turnovers | swishMarkets.teamProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/32 | activity_unverified 0/32 | activity_unverified 0/32 | activity_unverified 0/32 | activity_unverified 0/32 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | team turnovers | swishMarkets.teamProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/34 | activity_unverified 0/34 | activity_unverified 0/34 | activity_unverified 0/34 | activity_unverified 0/34 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - 1x2 | standard | half_1 | offered_now | 0/10 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Asian Handicap | standard | half_1 | offered_now | 5/10 | partial 3/6 | verified 6/6 | partial 3/6 | partial 3/6 | partial 3/6 | verified 3/3 | verified 3/3 | verified 22/22 | verified 20/20 | partial 20/21 | 1 |
 | NFL | 1st Half - Asian Total | standard | half_1 | offered_now | 3/10 | partial 3/6 | verified 6/6 | partial 3/6 | partial 3/6 | partial 3/6 | verified 3/3 | verified 3/3 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
