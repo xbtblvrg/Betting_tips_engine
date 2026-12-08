@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-08T04:38:41.398804+00:00
+Checked: 2026-12-08T04:59:48.844076+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -221,7 +221,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | 3rd Period - Both Teams to Score | standard | period_3 | offered_now | 1/10 | not_observed 0/20 | verified 20/20 | not_observed 0/20 | not_observed 0/20 | not_observed 0/20 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 3rd Period - Double Chance | standard | period_3 | offered_now | 9/10 | verified 30/30 | verified 30/30 | verified 30/30 | verified 30/30 | verified 30/30 | verified 30/30 | verified 30/30 | verified 2/2 | verified 2/2 | partial 2/3 | 0 |
 | NHL | 3rd Period - Draw No Bet | standard | period_3 | offered_now | 7/10 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NHL | 3rd Period - Handicap | standard | period_3 | offered_now | 9/10 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 69/69 | verified 66/66 | partial 66/67 | 2 |
+| NHL | 3rd Period - Handicap | standard | period_3 | offered_now | 9/10 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 69/69 | verified 67/67 | partial 67/68 | 2 |
 | NHL | 3rd Period - Last Team to Score | standard | period_3 | offered_now | 0/10 | not_observed 0/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 3rd Period - Odd/Even | standard | period_3 | offered_now | 1/10 | not_observed 0/20 | verified 20/20 | not_observed 0/20 | not_observed 0/20 | not_observed 0/20 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 3rd Period - Total | standard | period_3 | offered_now | 5/10 | partial 10/20 | verified 20/20 | partial 10/20 | partial 10/20 | partial 10/20 | verified 10/10 | verified 10/10 | verified 26/26 | verified 26/26 | partial 26/27 | 0 |
@@ -233,7 +233,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | Chicago Blackhawks Total | standard | regulation | offered_now | 7/10 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Colorado Avalanche Total | standard | regulation | offered_now | 7/10 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Correct Score | standard | regulation | offered_now | 0/10 | not_observed 0/370 | not_observed 0/370 | not_observed 0/370 | not_observed 0/370 | not_observed 0/370 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NHL | Double Chance | standard | regulation | offered_now | 7/10 | partial 27/30 | verified 30/30 | verified 30/30 | verified 30/30 | partial 27/30 | verified 27/27 | verified 27/27 | verified 14/14 | verified 13/13 | partial 13/14 | 0 |
+| NHL | Double Chance | standard | regulation | offered_now | 7/10 | partial 27/30 | verified 30/30 | verified 30/30 | verified 30/30 | partial 27/30 | verified 27/27 | verified 27/27 | verified 14/14 | verified 14/14 | partial 14/15 | 0 |
 | NHL | Edmonton Oilers Total | standard | regulation | offered_now | 7/10 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | verified 2/2 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Florida Panthers Total | standard | regulation | offered_now | 3/10 | partial 1/2 | verified 2/2 | partial 1/2 | partial 1/2 | partial 1/2 | verified 1/1 | verified 1/1 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NHL | Handicap (Incl. Overtime and Penalties) | standard | full_game | offered_now | 5/10 | partial 20/60 | verified 60/60 | partial 20/60 | partial 20/60 | partial 20/60 | verified 20/20 | verified 20/20 | verified 28/28 | verified 28/28 | partial 28/29 | 0 |
