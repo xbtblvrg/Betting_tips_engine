@@ -37,6 +37,16 @@ def named_scopes(league,home,away):
                     result[f'{team} {tot} ({suffix})']=('full_game',side+'_total')
         if league=='NHL':
             for team,side in ((home,'home'),(away,'away')):result[team+' Total']=('regulation',side+'_total')
+    if league in ('NCAAM','NCAAW'):
+        # Plain college basketball titles exclude overtime; the '(Incl. Overtime)'
+        # sibling is the full-game contract. Tag plain titles as regulation so a
+        # full_game tip still fails closed on scope instead of being unsupported.
+        for name,kind in names:result[name]=('regulation',kind)
+        for team,side in ((home,'home'),(away,'away')):
+            for tot in ('Total','total'):
+                result[f'{team} {tot}']=('regulation',side+'_total')
+                for suffix in ('Incl. Overtime','incl. Overtime','incl. overtime'):
+                    result[f'{team} {tot} ({suffix})']=('full_game',side+'_total')
     if league=='MLB':
         for prefix,scope in [('1st Inning','inning_1'),('Innings 1 to 5','innings_1_5')]:
             for name,kind in names:result[f'{prefix} - {name}']=(scope,kind)
