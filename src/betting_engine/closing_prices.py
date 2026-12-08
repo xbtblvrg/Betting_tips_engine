@@ -316,7 +316,10 @@ def _contract(tip):
     if suffix:
         for side in ("home","away"):
             for team in team_name_variants(tip[side]):
-                scopes[f"{team} Total (Incl. {suffix})"]=("full_game",side+"_total")
+                # Same casing variants as the generic suffixed titles above.
+                for tot in ("Total", "total"):
+                    for spelled in (f"Incl. {suffix}", f"incl. {suffix}", f"incl. {suffix.lower()}"):
+                        scopes[f"{team} {tot} ({spelled})"]=("full_game",side+"_total")
     if title not in scopes:
         # Match Stake's canonical team-name aliases on team-total titles
         # (e.g. "San Jose Total" vs "San Jose Earthquakes", "Newcastle Total" vs "Newcastle United")
