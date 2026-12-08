@@ -1148,31 +1148,73 @@ class BottleneckWatchdog:
         return anomalies, healed_count
 
     def _enqueue_league_synthesis(self, league: str) -> None:
-        """Enqueues candidate model synthesis for a zero-volume liquid league."""
+        """Enqueues candidate model synthesis for a zero-volume liquid league without spinning on Tier 2 markets."""
         engine_db = self.data_dir / 'engine.sqlite3'
         if not engine_db.exists():
             return
+        default_market = 'moneyline' if league in ('ATP', 'WTA', 'CHALLENGER') else 'spreads'
+        target_market = default_market
+        target_scope = 'full_game'
+        # Pick an actual Tier 1 (research_training) core market for this league so we don't spin
+        # repeatedly on a market that is already incubating in Tier 2.
+        inc_db = self.data_dir / 'shadow_incubator.sqlite3'
+        if inc_db.exists():
+            try:
+                with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as iconn:
+                    row = iconn.execute(
+                        """
+                        SELECT scope, COALESCE(sub_family, family) AS mkt
+                        FROM demoted_markets
+                        WHERE league = ? AND incubation_phase = 'research_training'
+                          AND COALESCE(sub_family, family) IN ('moneyline', 'spreads', 'totals', 'home_total', 'away_total')
+                        ORDER BY CASE WHEN scope = 'full_game' THEN 0 ELSE 1 END,
+                                 COALESCE(last_screened_at, '') ASC
+                        LIMIT 1
+                        """,
+                        (league,),
+                    ).fetchone()
+                    if row and row[1]:
+                        target_scope = str(row[0] or 'full_game')
+                        target_market = str(row[1])
+            except Exception:
+                pass
+
         now_dt = utcnow()
         now_iso = now_dt.isoformat()
-        job_id = f"vol_synth_{league}_{now_dt.strftime('%Y%m%d_%H')}"
+        cooldown_iso = (now_dt - timedelta(hours=6)).isoformat()
+        job_id = f"vol_synth_{league}_{target_scope}_{target_market}"
         payload = json.dumps({
             'job_kind': 'market_gap_model_synthesis',
             'league': league,
-            'model_scope': 'full_game',
-            'market': 'moneyline' if league in ('ATP', 'WTA', 'CHALLENGER') else 'spreads',
-            'objective': f"Synthesize and calibrate candidate model for zero-volume liquid league {league}",
+            'model_scope': target_scope,
+            'market': target_market,
+            'objective': f"Synthesize and calibrate candidate model for zero-volume liquid league {league} ({target_scope}:{target_market})",
             'created_by': 'BottleneckWatchdog'
         })
         try:
             with closing(sqlite3.connect(engine_db, timeout=45.0)) as conn:
                 conn.execute("PRAGMA busy_timeout = 60000")
+                # Respect a 6h cooldown per (league, scope, market) to prevent hourly job churn
+                existing = conn.execute(
+                    """
+                    SELECT status, updated_at FROM learning_jobs
+                    WHERE id = ?
+                    """,
+                    (job_id,),
+                ).fetchone()
+                if existing and (existing[0] in ('queued', 'running', 'retry') or (existing[1] and str(existing[1]) > cooldown_iso)):
+                    return
                 conn.execute("""
                     INSERT INTO learning_jobs (id, kind, league, status, created_at, updated_at, next_attempt, attempts, payload)
                     VALUES (?, 'market_gap_model_synthesis', ?, 'queued', ?, ?, ?, 0, ?)
-                    ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at
+                    ON CONFLICT(id) DO UPDATE SET
+                        status = 'queued',
+                        updated_at = excluded.updated_at,
+                        next_attempt = excluded.next_attempt,
+                        payload = excluded.payload
                 """, (job_id, league, now_iso, now_iso, now_iso, payload))
                 conn.commit()
-                log.info("[WATCHDOG] Enqueued market_gap_model_synthesis for league %s", league)
+                log.info("[WATCHDOG] Enqueued market_gap_model_synthesis for %s (%s:%s)", league, target_scope, target_market)
         except Exception as e:
             log.warning("[WATCHDOG] Failed to enqueue league synthesis for %s: %s", league, e)
 

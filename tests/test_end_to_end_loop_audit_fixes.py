@@ -207,3 +207,120 @@ def test_shadow_capture_contract_validation_and_strict_scope_boundaries():
     nhl_dc_wrong_scope = {**nhl_dc_reg, "model_scope": "full_game", "market": "double_chance"}
     with pytest.raises(ValueError, match="scope_or_market_mismatch"):
         _contract(nhl_dc_wrong_scope)
+
+
+
+def test_funnel_supervisor_prevents_nba_head_of_line_starvation(tmp_path):
+    import json
+    import sqlite3
+    from betting_engine.funnel_proportionality_supervisor import FunnelProportionalitySupervisor
+
+    eng_db = tmp_path / "engine.sqlite3"
+    inc_db = tmp_path / "shadow_incubator.sqlite3"
+
+    with sqlite3.connect(eng_db) as ec:
+        ec.execute(
+            """
+            CREATE TABLE learning_jobs (
+                id TEXT PRIMARY KEY, kind TEXT, league TEXT, status TEXT,
+                created_at TEXT, updated_at TEXT, next_attempt TEXT, attempts INTEGER, payload TEXT
+            )
+            """
+        )
+
+    with sqlite3.connect(inc_db) as ic:
+        ic.execute(
+            """
+            CREATE TABLE demoted_markets (
+                id TEXT PRIMARY KEY, segment_key TEXT, league TEXT, scope TEXT,
+                family TEXT, sub_family TEXT, incubation_phase TEXT, last_screened_at TEXT
+            )
+            """
+        )
+        # 20 NBA quarter/derivative markets that used to monopolize pool[:15]
+        for i in range(20):
+            ic.execute(
+                "INSERT INTO demoted_markets VALUES (?, ?, 'NBA', 'quarter_4', 'three_way', 'three_way', 'research_training', '2026-12-08T08:00:00+00:00')",
+                (f"nba_q_{i}", f"NBA|quarter_4|three_way_{i}"),
+            )
+        # High-value full_game core markets in other priority leagues
+        starved = [
+            ("nfl_ml", "NFL|full_game|moneyline", "NFL", "full_game", "moneyline", "moneyline", None),
+            ("nhl_ml", "NHL|full_game|moneyline", "NHL", "full_game", "moneyline", "moneyline", "2026-12-07T06:00:00+00:00"),
+            ("epl_ht", "EPL|full_game|home_total", "EPL", "full_game", "team_total", "home_total", None),
+            ("ncaam_ml", "NCAAM|full_game|moneyline", "NCAAM", "full_game", "moneyline", "moneyline", None),
+            ("ucl_ml", "UCL|full_game|moneyline", "UCL", "full_game", "moneyline", "moneyline", None),
+        ]
+        for r in starved:
+            ic.execute(
+                "INSERT INTO demoted_markets VALUES (?, ?, ?, ?, ?, ?, 'research_training', ?)",
+                r,
+            )
+
+    sup = FunnelProportionalitySupervisor(data_dir=tmp_path)
+    sup._enqueue_priority_league_synthesis()
+
+    with sqlite3.connect(eng_db) as ec:
+        rows = ec.execute("SELECT league, payload FROM learning_jobs WHERE kind='priority_model_synthesis'").fetchall()
+
+    enqueued_keys = {json.loads(p)["segment_key"] for _, p in rows}
+    enqueued_leagues = {lg for lg, _ in rows}
+    # All 5 non-NBA full_game core markets MUST be enqueued (zero Head-of-Line starvation!)
+    for expected in (
+        "NFL|full_game|moneyline",
+        "NHL|full_game|moneyline",
+        "EPL|full_game|home_total",
+        "NCAAM|full_game|moneyline",
+        "UCL|full_game|moneyline",
+    ):
+        assert expected in enqueued_keys, f"{expected} was starved! Got: {sorted(enqueued_keys)}"
+    assert len(enqueued_leagues) >= 5
+
+
+def test_watchdog_league_synthesis_targets_actual_tier1_market_with_cooldown(tmp_path):
+    import json
+    import sqlite3
+    from betting_engine.bottleneck_watchdog import BottleneckWatchdog
+
+    eng_db = tmp_path / "engine.sqlite3"
+    inc_db = tmp_path / "shadow_incubator.sqlite3"
+
+    with sqlite3.connect(eng_db) as ec:
+        ec.execute(
+            """
+            CREATE TABLE learning_jobs (
+                id TEXT PRIMARY KEY, kind TEXT, league TEXT, status TEXT,
+                created_at TEXT, updated_at TEXT, next_attempt TEXT, attempts INTEGER, payload TEXT
+            )
+            """
+        )
+
+    with sqlite3.connect(inc_db) as ic:
+        ic.execute(
+            """
+            CREATE TABLE demoted_markets (
+                id TEXT PRIMARY KEY, segment_key TEXT, league TEXT, scope TEXT,
+                family TEXT, sub_family TEXT, incubation_phase TEXT, last_screened_at TEXT
+            )
+            """
+        )
+        # spreads is ALREADY incubating in Tier 2; moneyline is in Tier 1 research_training
+        ic.execute(
+            "INSERT INTO demoted_markets VALUES ('d1', 'NCAAM|full_game|spreads', 'NCAAM', 'full_game', 'spreads', 'spreads', 'incubating_with_new_model', '2026-12-08T01:00:00+00:00')"
+        )
+        ic.execute(
+            "INSERT INTO demoted_markets VALUES ('d2', 'NCAAM|full_game|moneyline', 'NCAAM', 'full_game', 'moneyline', 'moneyline', 'research_training', NULL)"
+        )
+
+    wd = BottleneckWatchdog(data_dir=tmp_path)
+    wd._enqueue_league_synthesis("NCAAM")
+    # Second call immediately must be skipped by 6h cooldown (no job churn)
+    wd._enqueue_league_synthesis("NCAAM")
+
+    with sqlite3.connect(eng_db) as ec:
+        rows = ec.execute("SELECT id, payload FROM learning_jobs WHERE kind='market_gap_model_synthesis'").fetchall()
+
+    assert len(rows) == 1
+    payload = json.loads(rows[0][1])
+    assert payload["market"] == "moneyline"
+    assert payload["model_scope"] == "full_game"

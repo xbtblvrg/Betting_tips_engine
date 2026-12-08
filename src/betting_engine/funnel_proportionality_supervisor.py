@@ -539,43 +539,107 @@ class FunnelProportionalitySupervisor:
         return report
 
     def _enqueue_priority_league_synthesis(self) -> None:
-        """Autonomously enqueues targeted AI model synthesis jobs for demoted markets in priority leagues."""
+        """Autonomously enqueues targeted AI model synthesis jobs for demoted markets in priority leagues.
+
+        Prevents Head-of-Line starvation by:
+        1. Filtering out segments already queued/running or completed within the 6h cooldown BEFORE slicing.
+        2. Prioritizing full_game core markets (moneyline/spreads/totals/team totals) and least-recently screened markets.
+        3. Enforcing a per-league diversity cap (max 3 per league per pass, backfilled if slots remain) so NBA
+           cannot starve NFL, NHL, EPL, UCL, MLS, NCAAM, NCAAW, or ATP Tier 1 markets.
+        """
         if not self.engine_db.exists() or not self.incubator_db.exists():
             return
 
-        priority_leagues = ['NBA', 'NFL', 'NHL', 'MLS', 'NCAAF', 'UCL', 'EPL', 'MLB', 'ATP', 'WTA']
+        priority_leagues = ['NBA', 'NFL', 'NHL', 'MLS', 'NCAAF', 'NCAAM', 'NCAAW', 'UCL', 'EPL', 'MLB', 'ATP', 'WTA']
+        core_subfamilies = {'moneyline', 'spreads', 'totals', 'home_total', 'away_total'}
         to_enqueue = []
+
+        now_dt = utcnow()
+        now_iso = now_dt.isoformat()
+        requeue_cutoff_iso = (now_dt - timedelta(hours=6)).isoformat()
+
+        # Pre-fetch recently completed or currently active priority_model_synthesis job IDs so
+        # cooldown segments never consume the top-15 budget and starve other leagues.
+        recent_or_active_ids: set[str] = set()
+        try:
+            with closing(sqlite3.connect(f"file:{self.engine_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as eng_ro:
+                for (jid,) in eng_ro.execute(
+                    """
+                    SELECT id FROM learning_jobs
+                    WHERE kind = 'priority_model_synthesis'
+                      AND (
+                          status IN ('queued', 'running', 'retry')
+                          OR (status IN ('completed', 'superseded') AND updated_at > ?)
+                      )
+                    """,
+                    (requeue_cutoff_iso,),
+                ).fetchall():
+                    if jid:
+                        recent_or_active_ids.add(str(jid))
+        except Exception:
+            pass
 
         try:
             from .contracts import get_live_active_leagues
             live_active = get_live_active_leagues(self.data_dir)
+            placeholders = ', '.join('?' for _ in priority_leagues)
             with closing(sqlite3.connect(f"file:{self.incubator_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as inc_conn:
                 cur = inc_conn.cursor()
-                cur.execute("""
-                    SELECT segment_key, league, scope, family, sub_family
+                cur.execute(
+                    f"""
+                    SELECT segment_key, league, scope, family, sub_family, last_screened_at
                     FROM demoted_markets
                     WHERE incubation_phase = 'research_training'
-                      AND league IN (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, priority_leagues)
+                      AND league IN ({placeholders})
+                    """,
+                    priority_leagues,
+                )
                 rows = cur.fetchall()
-                live_rows = [r for r in rows if not live_active or str(r[1] or '').upper().strip() in live_active]
-                pool = live_rows if live_rows else rows
+                eligible = []
+                for r in rows:
+                    seg_key = str(r[0])
+                    jid = f"funnel_priority_synth_{hashlib.sha256(seg_key.encode()).hexdigest()[:16]}"
+                    if jid in recent_or_active_ids:
+                        continue
+                    eligible.append(r)
+                live_rows = [r for r in eligible if not live_active or str(r[1] or '').upper().strip() in live_active]
+                pool = live_rows if live_rows else eligible
+
+                def _market_tier_rank(scope: Any, fam: Any, sub_fam: Any) -> int:
+                    sc_l = str(scope or 'full_game').lower().strip()
+                    leaf = str(sub_fam or fam or '').lower().strip()
+                    if sc_l == 'full_game' and leaf in core_subfamilies:
+                        return 0
+                    if leaf in core_subfamilies:
+                        return 1
+                    return 2
+
                 pool.sort(key=lambda r: (
                     0 if str(r[1] or '').upper().strip() in live_active else 1,
+                    _market_tier_rank(r[2], r[3], r[4]),
                     0 if is_dual_reachable_contract(r[1], r[2], r[3], r[4] or '') else 1,
+                    str(r[5] or ''),
                     get_sport_priority(r[1]),
                     str(r[0]),
                 ))
-                to_enqueue = pool[:15]
+
+                # Fair per-league round-robin cap (max 3 per league first, then backfill up to 15)
+                per_league: Dict[str, int] = {}
+                overflow = []
+                for r in pool:
+                    lg_u = str(r[1] or '').upper().strip()
+                    if len(to_enqueue) < 15 and per_league.get(lg_u, 0) < 3:
+                        to_enqueue.append(r[:5])
+                        per_league[lg_u] = per_league.get(lg_u, 0) + 1
+                    else:
+                        overflow.append(r[:5])
+                if len(to_enqueue) < 15:
+                    to_enqueue.extend(overflow[: 15 - len(to_enqueue)])
         except Exception:
             return
 
         if not to_enqueue:
             return
-
-        now_dt = utcnow()
-        now_iso = now_dt.isoformat()
-        requeue_cutoff_iso = (now_dt - timedelta(hours=6)).isoformat()
         try:
             with closing(sqlite3.connect(str(self.engine_db), timeout=30.0)) as eng_conn:
                 cur_eng = eng_conn.cursor()
