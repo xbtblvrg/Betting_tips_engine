@@ -233,6 +233,38 @@ def _quote(row, tip, kind, name, outcome_id):
         raise ValueError("invalid_closing_odds") from None
 
 
+_TEAM_TOTAL_TITLE = re.compile(r"(.+?) (Total|total)((?: \([^()]+\))?)")
+
+
+def _canonical_team_total_scope(title, tip, scopes):
+    """Resolve a team-name alias in a Stake team-total title.
+
+    The alias is replaced by the canonical tip team name and the resulting
+    title must already be authorized in ``scopes``; its (scope, kind) is reused
+    verbatim. Ambiguous or unknown titles return None (still unsupported).
+    """
+    match = _TEAM_TOTAL_TITLE.fullmatch(title)
+    if not match:
+        return None
+    head, total, suffix = match[1], match[2], match[3]
+    splits = [("", head)]
+    start = head.find(" - ")
+    while start != -1:
+        splits.append((head[:start + 3], head[start + 3:]))
+        start = head.find(" - ", start + 1)
+    found = set()
+    for prefix, team in splits:
+        if not team:
+            continue
+        sides = [s for s in ("home", "away") if exact_team_name_match(team, tip[s])]
+        if len(sides) != 1:
+            continue
+        canonical = f"{prefix}{tip[sides[0]]} {total}{suffix}"
+        if canonical in scopes:
+            found.add(scopes[canonical])
+    return found.pop() if len(found) == 1 else None
+
+
 def _contract(tip):
     """Validate issued model identity against its recorded Stake title/outcome."""
     league, home, away = (_text(tip[k]) for k in ("league", "home", "away"))
@@ -278,7 +310,9 @@ def _contract(tip):
                            ("Both Teams to Score", "both_score"),
                            ("Double Chance", "double_chance"), (home + " Total", "home_total"),
                            (away + " Total", "away_total")):
-            scopes[f"{name} (Incl. {suffix})"] = ("full_game", kind)
+            # Stake emits the suffix in several casings (see scope_markets).
+            for spelled in (f"Incl. {suffix}", f"incl. {suffix}", f"incl. {suffix.lower()}"):
+                scopes[f"{name} ({spelled})"] = ("full_game", kind)
     if suffix:
         for side in ("home","away"):
             for team in team_name_variants(tip[side]):
@@ -305,6 +339,10 @@ def _contract(tip):
                 matched = [s for s in ("home", "away") if exact_team_name_match(team_part, tip[s])]
                 if len(matched) == 1:
                     scopes[title] = (prefix_scope, matched[0] + "_total")
+    if title not in scopes:
+        resolved = _canonical_team_total_scope(title, tip, scopes)
+        if resolved is not None:
+            scopes[title] = resolved
     if title not in scopes:
         raise ValueError("unsupported_contract_title")
     scope, kind = scopes[title]

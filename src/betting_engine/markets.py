@@ -74,10 +74,16 @@ def tennis_player_matches(label, name):
         return False
     if exact_team_name_match(label, name):
         return True
-    cleaned_l = re.sub(r'[/,\-–—.]', ' ', str(label).lower())
-    cleaned_n = re.sub(r'[/,\-–—.]', ' ', str(name).lower())
-    tokens_l = {w for w in cleaned_l.split() if len(w) >= 3}
-    tokens_n = {w for w in cleaned_n.split() if len(w) >= 3}
+    def _tokens(text):
+        # Fold diacritics (Báez -> baez), drop parenthesised/bracketed country
+        # codes and seeds ('(ARG)', '[3]') that would make both players match,
+        # and join apostrophe surnames (O'Connell -> oconnell).
+        folded = unicodedata.normalize('NFKD', str(text)).encode('ascii', 'ignore').decode().lower()
+        folded = re.sub(r'\([^)]*\)|\[[^\]]*\]', ' ', folded)
+        folded = re.sub(r"['`]", '', folded)
+        return {w for w in re.split(r'[^a-z0-9]+', folded) if len(w) >= 3}
+    tokens_l = _tokens(label)
+    tokens_n = _tokens(name)
     if tokens_l and tokens_n and (tokens_l & tokens_n):
         return True
     return False
