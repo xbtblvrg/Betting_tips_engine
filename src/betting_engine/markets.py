@@ -14,7 +14,7 @@ from . import domain as _domain
 SUPPORTED_MODEL_LEAGUES = frozenset((*LEAGUES, *tuple(getattr(_domain, 'LEAGUES', ()) or ()),
                                      'LALIGA', 'BUNDESLIGA', 'SERIEA', 'UEL', 'CHALLENGER', 'NCAAW'))
 from .providers import Fetcher,DATA
-from .team_identity import exact_team_name_match, team_name_variants
+from .team_identity import exact_team_name_match, team_name_variants, strip_gender_marker
 
 @dataclass
 class Market:
@@ -54,7 +54,7 @@ class Quote:
 
 ALIASES={'la':'losangeles','st':'saint'}
 def normalize(s):
-    s=unicodedata.normalize('NFKD',s).encode('ascii','ignore').decode().lower()
+    s=unicodedata.normalize('NFKD',strip_gender_marker(s)).encode('ascii','ignore').decode().lower()
     s=s.replace('l.a.','los angeles').replace('l.a.','los angeles')
     return re.sub(r'[^a-z0-9]','',s)
 

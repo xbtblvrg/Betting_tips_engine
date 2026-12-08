@@ -373,9 +373,16 @@ def recover_pending_tennis(
                 with closing(sqlite3.connect(f'file:{inc_db.resolve()}?mode=ro', uri=True, timeout=5.0)) as conn:
                     tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
                     if 'incubated_wagers' in tables:
+                        inc_cols = {r[1] for r in conn.execute("PRAGMA table_info(incubated_wagers)").fetchall()}
+                        # Shadow captures may persist the event identity only in fixture_id (blank game_id).
+                        # Mirror the ESPN recovery identity key so those tennis wagers are not stranded unsettled.
+                        inc_key_expr = (
+                            "COALESCE(NULLIF(TRIM(game_id), ''), NULLIF(TRIM(fixture_id), ''))"
+                            if 'fixture_id' in inc_cols else "NULLIF(TRIM(game_id), '')"
+                        )
                         for gid_raw, lg_raw in conn.execute(
-                            "SELECT DISTINCT game_id, league FROM incubated_wagers "
-                            "WHERE status = 'open' AND league IN ('ATP', 'WTA', 'CHALLENGER') AND game_id IS NOT NULL"
+                            f"SELECT DISTINCT {inc_key_expr}, UPPER(TRIM(league)) FROM incubated_wagers "
+                            f"WHERE status = 'open' AND UPPER(TRIM(league)) IN ('ATP', 'WTA', 'CHALLENGER') AND {inc_key_expr} IS NOT NULL"
                         ).fetchall():
                             gid_s = str(gid_raw or '')
                             if not gid_s or gid_s in pending_games:
@@ -394,8 +401,8 @@ def recover_pending_tennis(
                                 inc_league = str(lg_raw or '')
                                 try:
                                     for meta_raw, sel_raw, side_raw, fam_raw in conn.execute(
-                                        "SELECT metadata, selection, side, family FROM incubated_wagers WHERE game_id = ? LIMIT 200",
-                                        (gid_raw,),
+                                        f"SELECT metadata, selection, side, family FROM incubated_wagers WHERE {inc_key_expr} = ? LIMIT 200",
+                                        (gid_s,),
                                     ).fetchall():
                                         try:
                                             meta = json.loads(meta_raw) if isinstance(meta_raw, (str, bytes)) else {}

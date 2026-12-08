@@ -9,8 +9,19 @@ import unicodedata
 CLIPPERS_NAMES=('LA Clippers','Los Angeles Clippers')
 
 
+# Women's-league feeds (Stake, Polymarket) suffix complete names with a
+# gender designation such as 'UConn Huskies (W)'; independent schedules do
+# not. The marker is a league designation, not team identity, and event joins
+# remain league-scoped, so stripping it cannot merge men's/women's fixtures.
+_GENDER_MARKER_RE=re.compile(r"\s*[\(\[]\s*(?:w|women|women'?s)\s*[\)\]]\s*$",re.I)
+
+
+def strip_gender_marker(name):
+    return _GENDER_MARKER_RE.sub('',str(name))
+
+
 def compact(name):
-    value=unicodedata.normalize('NFKD',str(name)).encode('ascii','ignore').decode().lower()
+    value=unicodedata.normalize('NFKD',strip_gender_marker(name)).encode('ascii','ignore').decode().lower()
     return re.sub(r'[^a-z0-9]','',value)
 
 
