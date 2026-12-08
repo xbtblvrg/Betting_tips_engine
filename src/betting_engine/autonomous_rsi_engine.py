@@ -1533,6 +1533,106 @@ class AutonomousRSIEngine:
             except Exception as exc:
                 log.debug("Shadow incubator funnel audit warning: %s", exc)
 
+        tier1_starved_core_markets: List[Dict[str, Any]] = []
+        if inc_db.is_file() and eng_db.is_file():
+            try:
+                cutoff_48h_dt = now_dt - timedelta(hours=48)
+                cutoff_48h_iso = cutoff_48h_dt.isoformat()
+                core_lgs = {"NBA", "NFL", "NHL", "EPL", "UCL", "MLS", "NCAAM", "NCAAW", "NCAAF", "ATP", "WTA"}
+                core_subs = {"moneyline", "spreads", "totals", "home_total", "away_total"}
+                with closing(sqlite3.connect(f"file:{inc_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as iconn:
+                    itables = {r[0] for r in iconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "demoted_markets" in itables:
+                        idm_cols = {r[1] for r in iconn.execute("PRAGMA table_info(demoted_markets)").fetchall()}
+                        if {"segment_key", "league", "scope", "family", "incubation_phase"} <= idm_cols:
+                            sub_c = "sub_family" if "sub_family" in idm_cols else "''"
+                            dem_c = "demoted_at" if "demoted_at" in idm_cols else "NULL"
+                            t1_rows = iconn.execute(
+                                f"""
+                                SELECT segment_key, league, scope, family, {sub_c}, {dem_c}
+                                FROM demoted_markets
+                                WHERE incubation_phase = 'research_training'
+                                  AND scope = 'full_game'
+                                """
+                            ).fetchall()
+                        else:
+                            t1_rows = []
+                    else:
+                        t1_rows = []
+
+                if t1_rows:
+                    recent_synth_rows: List[Tuple[str, str]] = []
+                    with closing(sqlite3.connect(f"file:{eng_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as econn:
+                        etables = {r[0] for r in econn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                        if "learning_jobs" in etables:
+                            recent_synth_rows = [
+                                (str(lg or "").upper(), str(pay or "").lower())
+                                for lg, pay in econn.execute(
+                                    """
+                                    SELECT league, payload FROM learning_jobs
+                                    WHERE kind IN (
+                                        'priority_model_synthesis',
+                                        'market_gap_model_synthesis',
+                                        'urgent_polymarket_model_repair',
+                                        'autonomous_model_synthesis',
+                                        'incubator_market_repair'
+                                    )
+                                      AND (status IN ('queued', 'running', 'retry') OR updated_at >= ?)
+                                    """,
+                                    (cutoff_48h_iso,),
+                                ).fetchall()
+                            ]
+
+                    seen_t1_starved: set[Tuple[str, str]] = set()
+                    for seg_k, lg_v, sc_v, fam_v, sub_v, dem_v in t1_rows:
+                        lg_u = str(lg_v or "").upper().strip()
+                        leaf = str(sub_v or fam_v or "").split(":")[-1].lower().strip()
+                        if lg_u not in core_lgs or leaf not in core_subs:
+                            continue
+                        if league_games and int(league_games.get(lg_u) or 0) <= 0:
+                            continue
+                        if dem_v:
+                            try:
+                                if parse_time(str(dem_v)) > cutoff_48h_dt:
+                                    continue
+                            except Exception as _sw_exc:
+                                trace_swallowed("autonomous_rsi_engine", "_scan_pillar2_holes:t1_demoted_at", _sw_exc)
+                        if (lg_u, leaf) in seen_t1_starved:
+                            continue
+                        has_recent_job = any(
+                            (j_lg == lg_u or lg_u.lower() in j_pay)
+                            and (leaf in j_pay or (leaf in ("home_total", "away_total") and "team_total" in j_pay))
+                            for j_lg, j_pay in recent_synth_rows
+                        )
+                        if not has_recent_job:
+                            seen_t1_starved.add((lg_u, leaf))
+                            tier1_starved_core_markets.append({
+                                "segment_key": str(seg_k),
+                                "league": lg_u,
+                                "scope": str(sc_v),
+                                "market": leaf,
+                                "demoted_at": str(dem_v) if dem_v else None,
+                            })
+                    if tier1_starved_core_markets:
+                        findings.append({
+                            "pillar": "holes",
+                            "code": "tier1_core_market_synthesis_starvation",
+                            "count": len(tier1_starved_core_markets),
+                            "samples": tier1_starved_core_markets[:8],
+                            "target_paths": [
+                                "src/betting_engine/funnel_proportionality_supervisor.py",
+                                "src/betting_engine/demoted_market_bridge.py",
+                                "src/betting_engine/bottleneck_watchdog.py",
+                            ],
+                            "search_tokens": [
+                                "_enqueue_priority_league_synthesis",
+                                "_bridge_sort_key",
+                                "_enqueue_league_synthesis",
+                            ],
+                        })
+            except Exception as _sw_exc:
+                trace_swallowed("autonomous_rsi_engine", "_scan_pillar2_holes:t1_starvation", _sw_exc)
+
         tier4_by_league: Counter[str] = Counter()
         if eng_db.is_file():
             try:
@@ -1563,12 +1663,14 @@ class AutonomousRSIEngine:
             "tier3_zero_stake_blocks": tier3_zero_stake_blocks,
             "false_dormant_alias_evictions": false_dormant_alias_evictions,
             "tier2_starved_segments": tier2_starved_segments,
+            "tier1_starved_core_markets": tier1_starved_core_markets,
             "unexpected_hole_count": (
                 sum(1 for x in zero_candidate_leagues if x["classification"] == "unexpected_zero_candidate_drop")
                 + len(silent_mid_funnel_chokes)
                 + len(tier3_zero_stake_blocks)
                 + len(false_dormant_alias_evictions)
                 + len(tier2_starved_segments)
+                + int(bool(tier1_starved_core_markets))
             ),
             "daily_volume": daily_volume,
             "tier_funnel_by_league": tier_funnel_by_league,
@@ -2207,6 +2309,7 @@ class AutonomousRSIEngine:
             "swallowed_exception_clusters": (err_p.get("swallowed_exception_clusters") or [])[:10],
             "failed_or_slow_stages": (err_p.get("failed_or_slow_stages") or [])[:10],
             "shadow_capture_summary": err_p.get("shadow_capture_summary") or {},
+            "tier1_starved_core_markets": (hole_p.get("tier1_starved_core_markets") or [])[:10],
             "already_detected_codes": [
                 str(f.get("code"))
                 for f in (sweep.get("actionable_findings") or [])

@@ -286,3 +286,67 @@ def test_rsi_ingests_rotated_gz_swallowed_stages_and_shadow_capture(tmp_path):
     prompt = build_open_ended_discovery_prompt(holistic, [])
     assert "swallowed_exception_clusters" in prompt
     assert "shadow_capture_summary" in prompt
+
+
+
+def test_rsi_detects_tier1_core_market_synthesis_starvation(tmp_path):
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    from betting_engine.autonomous_rsi_engine import (
+        AutonomousRSIEngine,
+        build_open_ended_discovery_prompt,
+    )
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    now_dt = datetime.now(timezone.utc)
+    old_iso = (now_dt - timedelta(hours=72)).isoformat()
+    recent_iso = (now_dt - timedelta(hours=2)).isoformat()
+
+    with sqlite3.connect(data_dir / "shadow_incubator.sqlite3") as ic:
+        ic.execute(
+            """
+            CREATE TABLE demoted_markets (
+                id TEXT PRIMARY KEY, segment_key TEXT, league TEXT, scope TEXT,
+                family TEXT, sub_family TEXT, incubation_phase TEXT, demoted_at TEXT
+            )
+            """
+        )
+        ic.execute(
+            "INSERT INTO demoted_markets VALUES ('d1', 'NHL|full_game|moneyline', 'NHL', 'full_game', 'moneyline', 'moneyline', 'research_training', ?)",
+            (old_iso,),
+        )
+        ic.execute(
+            "INSERT INTO demoted_markets VALUES ('d2', 'UCL|full_game|moneyline', 'UCL', 'full_game', 'moneyline', 'moneyline', 'research_training', ?)",
+            (old_iso,),
+        )
+
+    with sqlite3.connect(data_dir / "engine.sqlite3") as ec:
+        ec.execute(
+            """
+            CREATE TABLE learning_jobs (
+                id TEXT PRIMARY KEY, kind TEXT, league TEXT, status TEXT,
+                created_at TEXT, updated_at TEXT, next_attempt TEXT, attempts INTEGER, payload TEXT
+            )
+            """
+        )
+        # NHL moneyline HAS a recent synthesis job; UCL moneyline has NONE -> UCL must be flagged, NHL must NOT.
+        ec.execute(
+            "INSERT INTO learning_jobs VALUES ('j1', 'priority_model_synthesis', 'NHL', 'queued', ?, ?, ?, 0, ?)",
+            (recent_iso, recent_iso, recent_iso, json.dumps({"segment_key": "NHL|full_game|moneyline", "sub_family": "moneyline"})),
+        )
+
+    pub = {"status": {"league_games": {"NHL": 10, "UCL": 8}}}
+    rsi = AutonomousRSIEngine(root=tmp_path)
+    report, findings = rsi._scan_pillar2_holes(pub, now_dt)
+
+    starved = report.get("tier1_starved_core_markets") or []
+    assert len(starved) == 1
+    assert starved[0]["league"] == "UCL"
+    assert starved[0]["market"] == "moneyline"
+    assert any(f.get("code") == "tier1_core_market_synthesis_starvation" for f in findings)
+
+    holistic = rsi._build_holistic_telemetry_snapshot(pub, {"pillars": {"holes": report}, "actionable_findings": findings})
+    assert len(holistic["tier1_starved_core_markets"]) == 1
+    prompt = build_open_ended_discovery_prompt(holistic, [])
+    assert "tier1_starved_core_markets" in prompt

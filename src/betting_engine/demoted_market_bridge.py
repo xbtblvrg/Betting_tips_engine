@@ -107,17 +107,22 @@ class DemotedMarketIncubationBridge:
             from .contracts import get_live_active_leagues, is_dual_reachable_contract, get_sport_priority
             live_active = get_live_active_leagues(self.data_dir)
 
+            _core_subs = {'moneyline', 'spreads', 'totals', 'home_total', 'away_total'}
+
             def _bridge_sort_key(r):
                 d_id, seg_key, lg, sc, fam, sub_fam, r_roi, r_pnl, g_cnt, phase, mid, l_scr = r
                 lg_u = str(lg or '').upper().strip()
+                sc_l = str(sc or 'full_game').lower().strip()
+                leaf = str(sub_fam or fam or '').lower().strip()
                 is_inc = 1 if (phase == 'incubating_with_new_model' and mid) else 0
                 is_live_lg = 0 if lg_u in live_active else 1
+                core_rank = 0 if (sc_l == 'full_game' and leaf in _core_subs) else (1 if leaf in _core_subs else 2)
                 is_dual = 0 if is_dual_reachable_contract(lg_u, sc or 'full_game', fam or '', sub_fam or '') else 1
                 never_scr = 0 if not l_scr else 1
                 scr_bucket = str(l_scr or '')[:13]
                 sp_prio = get_sport_priority(lg_u)
                 neg_pnl = 0 if float(r_pnl or 0.0) < 0.0 else 1
-                return (is_inc, is_live_lg, is_dual, never_scr, scr_bucket, sp_prio, neg_pnl, str(l_scr or ''), str(d_id))
+                return (is_inc, is_live_lg, core_rank, is_dual, never_scr, scr_bucket, sp_prio, neg_pnl, str(l_scr or ''), str(d_id))
 
             raw_demoted.sort(key=_bridge_sort_key)
             all_demoted = [r[:11] for r in raw_demoted]
