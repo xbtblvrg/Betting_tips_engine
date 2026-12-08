@@ -483,9 +483,18 @@ def recover_pending_tennis(
                     continue
                 match_res = _players_match(home, away, comp['p1'], comp['p2'])
                 if match_res:
-                    is_p1_home = match_res[0]
                     # Fetch linescores on-demand for this matched competition
                     s1, s2, g1, g2, set_pairs = fetch_espn_linescores(comp['c1'], comp['c2'])
+                    # Only a completed ESPN result (winner flagged, decisive set count) is verified.
+                    # Scheduled/in-progress entries or empty linescores must not short-circuit the
+                    # TennisExplorer fallback (that stalled settlement) nor be stamped final.
+                    try:
+                        espn_decisive = int(s1 or 0) != int(s2 or 0)
+                    except (TypeError, ValueError):
+                        espn_decisive = False
+                    if not (comp.get('w1') or comp.get('w2')) or not espn_decisive:
+                        continue
+                    is_p1_home = match_res[0]
                     matched_res = {
                         'source': 'espn_tennis_core_api',
                         'league': league,

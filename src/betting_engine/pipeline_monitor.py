@@ -69,10 +69,51 @@ def record_cycle_funnel(
     blocked_pos_ev_by_code: Counter = Counter()
     game_blocked_pos_ev: Dict[str, List[Dict[str, Any]]] = {}
 
+    def _rejection_code(item: Dict[str, Any]) -> str:
+        explicit = item.get('allocation_code')
+        if explicit:
+            return str(explicit)
+        for key in ('error_code', 'guard_failure', 'rejection_code', 'reason_code'):
+            value = item.get(key)
+            if value:
+                return str(value)
+        readiness = item.get('decision_readiness') or item.get('readiness')
+        if isinstance(readiness, dict):
+            r_errs = readiness.get('errors')
+            if isinstance(r_errs, (list, tuple)) and r_errs:
+                return 'readiness:' + str(r_errs[0])
+        errs = item.get('errors')
+        if isinstance(errs, (list, tuple)) and errs:
+            return str(errs[0])
+        try:
+            item_ev = float(item.get('expected_roi') or 0.0)
+        except (TypeError, ValueError):
+            return 'invalid_expected_roi'
+        if item_ev <= 0.0:
+            return 'non_positive_expected_roi'
+        return 'unattributed_unfunded'
+
+    # Every candidate that does not end funded must leave the funnel with a code.
+    unfunded_by_code: Counter = Counter()
+    for cand in candidates:
+        if not isinstance(cand, dict):
+            unfunded_by_code['invalid_candidate_row'] += 1
+            continue
+        cand_id = cand.get('id')
+        if not cand_id:
+            unfunded_by_code['dropped_before_ranking_unidentified'] += 1
+        elif cand_id not in seen_ids:
+            cand_code = _rejection_code(cand)
+            if cand_code in ('non_positive_expected_roi', 'unattributed_unfunded', 'invalid_expected_roi'):
+                cand_code = 'dropped_before_ranking'
+            unfunded_by_code[cand_code] += 1
+
     for item in unique_evaluated:
         ev = float(item.get('expected_roi') or 0.0)
         stake = float(item.get('stake') or 0.0)
         code = item.get('allocation_code', 'unknown')
+        if stake <= 0.0:
+            unfunded_by_code[_rejection_code(item)] += 1
 
         if ev > 0.0:
             pos_ev_items.append(item)
@@ -126,7 +167,20 @@ def record_cycle_funnel(
         )
         log.info("[OPPORTUNITY_FUNNEL] %s", bottleneck_msg)
 
+    unattributed_count = int(unfunded_by_code.get('unattributed_unfunded', 0))
+    attributed_count = int(sum(unfunded_by_code.values()) - unattributed_count)
+    accounting_gap = total_candidates - funded_count - int(sum(unfunded_by_code.values()))
+    if unattributed_count or accounting_gap:
+        log.warning(
+            "[OPPORTUNITY_FUNNEL] %d unfunded candidates lack a rejection code; accounting gap %d of %d candidates",
+            unattributed_count, accounting_gap, total_candidates,
+        )
+
     funnel_summary = {
+        'unfunded_by_code': dict(unfunded_by_code),
+        'unattributed_unfunded_count': unattributed_count,
+        'attributed_rejection_count': attributed_count,
+        'candidate_accounting_gap': accounting_gap,
         'monitored_at': now_iso,
         'total_evaluated_candidates': total_candidates,
         'positive_ev_candidates_count': len(pos_ev_items),

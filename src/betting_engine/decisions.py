@@ -244,12 +244,77 @@ def _canonical_base_market(base_mkt: str) -> str:
     return base_mkt
 
 
-def _primary_segment_key(item):
+def league_of(item):
+    """Explicit league, else the league prefix of a 'LEAGUE:event' game_id."""
+    if not hasattr(item, 'get'):
+        return ''
     lg = str(item.get('league') or '').upper().strip()
-    if not lg and ':' in str(item.get('game_id') or ''):
-        prefix = str(item.get('game_id')).split(':', 1)[0].upper().strip()
-        if prefix.isalpha():
-            lg = prefix
+    if lg:
+        return lg
+    game_id = str(item.get('game_id') or '')
+    if ':' not in game_id:
+        return ''
+    prefix = game_id.split(':', 1)[0].upper().strip()
+    if prefix[:1].isalpha() and prefix.replace('_', '').isalnum():
+        return prefix
+    return ''
+
+
+def guard_failure_record(guard, item, **extra):
+    """Guard-failure record that always carries a derived league and candidate key."""
+    item = item if hasattr(item, 'get') else {}
+    record = dict(extra)
+    record['guard'] = str(guard)
+    record['game_id'] = item.get('game_id', extra.get('game_id'))
+    record['tip_id'] = item.get('tip_id', item.get('id', extra.get('tip_id')))
+    for key in ('market', 'side', 'line'):
+        if key not in record and item.get(key) is not None:
+            record[key] = item.get(key)
+    record['league'] = league_of(item) or league_of(extra) or league_of(record) or None
+    return record
+
+
+def _guard_candidate_key(record):
+    tip_id = record.get('tip_id', record.get('id'))
+    if tip_id not in (None, ''):
+        return ('tip', str(tip_id))
+    return ('contract', str(record.get('game_id') or ''), str(record.get('market') or ''),
+            str(record.get('side') or ''), str(record.get('line')))
+
+
+def guard_failure_clusters(records):
+    """Count each guard once per distinct candidate, with per-league attribution.
+
+    Repeated evaluation passes and sibling partition sides of the same
+    candidate collapse to one failure, so a cluster can never exceed the
+    number of distinct candidates that actually failed the guard.
+    """
+    clusters = {}
+    seen = set()
+    for record in records or ():
+        if not hasattr(record, 'get'):
+            continue
+        guard = str(record.get('guard') or record.get('reason') or '')
+        if not guard:
+            continue
+        key = (guard, _guard_candidate_key(record))
+        if key in seen:
+            continue
+        seen.add(key)
+        league = league_of(record) or None
+        cluster = clusters.setdefault(guard, {'guard': guard, 'count': 0, 'by_league': Counter(),
+                                              'sample_game_id': record.get('game_id'), 'league': league})
+        if cluster['league'] is None and league is not None:
+            cluster['league'] = league
+        cluster['count'] += 1
+        cluster['by_league'][league or 'UNKNOWN'] += 1
+    for cluster in clusters.values():
+        cluster['by_league'] = dict(cluster['by_league'])
+    return clusters
+
+
+def _primary_segment_key(item):
+    lg = league_of(item)
     raw_mkt = str(item.get('market') or '').lower().strip()
     try:
         mkt_scope, base_mkt = split_market(raw_mkt)
