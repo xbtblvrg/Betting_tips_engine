@@ -193,14 +193,40 @@ def _clean_pm_team(label, league):
     return re.sub(r'\s*\(W\)\s*$', '', text, flags=re.I) if league == 'NCAAW' else text
 
 
+def _pm_label_side(label, g):
+    """Map a Polymarket participant label to 'home'/'away' (or None).
+
+    Team sports keep the exclusive strict team matcher. Tennis labels use
+    'Firstname Lastname' while schedules use 'Lastname F.', so tennis reuses
+    the Stake participant resolver, which requires exactly one player match.
+    """
+    clean = _clean_pm_team(label, g.league)
+    if str(getattr(g, 'league', '') or '').upper() in _TENNIS_LEAGUES:
+        return _stake_participant_side(clean, g)
+    hs = team_matches(clean, g.home, g.home_abbr)
+    aws = team_matches(clean, g.away, g.away_abbr)
+    return 'home' if hs and not aws else ('away' if aws and not hs else None)
+
+
 def match_event(event,games,league):
     try:start=parse_time(event.get('startTime') or event['markets'][0]['gameStartTime'])
     except (ValueError,KeyError,IndexError,TypeError):return None
     teams=event.get('teams',[])
     home=[t for t in teams if t.get('ordering')=='home'];away=[t for t in teams if t.get('ordering')=='away']
     if len(home)!=1 or len(away)!=1:return None
-    def agrees(t,name,abbr):return any(team_matches(_clean_pm_team(t.get(k,''),league),name,abbr) for k in ('name','alias','abbreviation'))
-    matches=[g for g in games if g.league==league and abs((parse_time(g.start)-start).total_seconds())<=900 and agrees(home[0],g.home,g.home_abbr) and agrees(away[0],g.away,g.away_abbr)]
+    tennis=str(league or '').upper() in _TENNIS_LEAGUES
+    def agrees(t,g,side):
+        labels=[t.get(k,'') for k in ('name','alias','abbreviation')]
+        if tennis:return any(_pm_label_side(label,g)==side for label in labels)
+        name,abbr=(g.home,g.home_abbr) if side=='home' else (g.away,g.away_abbr)
+        return any(team_matches(_clean_pm_team(label,league),name,abbr) for label in labels)
+    def candidates(lg):
+        return [g for g in games if g.league==lg and abs((parse_time(g.start)-start).total_seconds())<=900 and agrees(home[0],g,'home') and agrees(away[0],g,'away')]
+    matches=candidates(league)
+    if not matches and str(league or '').upper()=='ATP':
+        # Polymarket publishes ATP Challenger-tier matches inside its ATP series;
+        # bind them to the CHALLENGER schedule only when no exact ATP game matches.
+        matches=candidates('CHALLENGER')
     return matches[0] if len(matches)==1 else None
 
 def parse_market(event,m,g,fetched_at):
@@ -222,16 +248,15 @@ def parse_market(event,m,g,fetched_at):
     for outcome in outcomes:
         if kind=='totals':side={'over':'over','under':'under'}.get(outcome.lower())
         else:
-            clean_outcome=_clean_pm_team(outcome,g.league)
-            hs=team_matches(clean_outcome,g.home,g.home_abbr);aws=team_matches(clean_outcome,g.away,g.away_abbr)
-            side='home' if hs and not aws else ('away' if aws and not hs else None)
+            side=_pm_label_side(outcome,g)
         if not side:return [],'unmatched_outcome'
         sides.append(side)
     if len(set(sides))!=2:return [],'duplicate_outcomes'
     if kind!='moneyline' and (line is None or line%1==0):return [],'integer_line_needs_settlement_rule'
     if kind=='spreads':
         anchor=re.search(r'^Spread:\s*(.*?)\s*\(([+-]?\d+(?:\.\d+)?)\)',question)
-        if not anchor or not team_matches(_clean_pm_team(anchor[1],g.league),g.home if sides[0]=='home' else g.away,g.home_abbr if sides[0]=='home' else g.away_abbr):return [],'spread_anchor_ambiguous'
+        tennis_game=str(g.league or '').upper() in _TENNIS_LEAGUES
+        if not anchor or not ((_pm_label_side(anchor[1],g)==sides[0]) if tennis_game else team_matches(_clean_pm_team(anchor[1],g.league),g.home if sides[0]=='home' else g.away,g.home_abbr if sides[0]=='home' else g.away_abbr)):return [],'spread_anchor_ambiguous'
         if float(anchor[2])!=line:return [],'line_conflict'
         # Explicit numerical description must agree with the structured line.
         described=re.search(r'win(?:s)?(?: the game)? by (\d+(?:\.\d+)?) or more',desc,re.I)
@@ -289,10 +314,10 @@ class Polymarket:
                     g=match_event(e,games,league)
                     if not g:issues.append({'league':league,'event':e.get('title'),'reason':'unmatched_schedule'});continue
                     if g.state!='scheduled':continue
-                    events.append({'league':league,'id':e['id'],'game_id':g.id,'title':e['title'],'start':g.start})
+                    events.append({'league':g.league,'id':e['id'],'game_id':g.id,'title':e['title'],'start':g.start})
                     for raw in e.get('markets',[]):
                         ms,error=parse_market(e,raw,g,m['fetched_at']);markets.extend(ms)
-                        if error:issues.append({'league':league,'event':e.get('title'),'market':raw.get('question'),'reason':error})
+                        if error:issues.append({'league':g.league,'event':e.get('title'),'market':raw.get('question'),'reason':error})
         return list({m.id:m for m in markets}.values()),events,issues
     def quotes(self,markets):
         result={};issues=[];unique={m.token:m for m in markets};tokens=list(unique)
@@ -701,8 +726,14 @@ class StakeSportsbook:
                             if isinstance(stats, str):
                                 try: stats = json.loads(stats)
                                 except Exception: stats = {}
-                            raw_names = stats.get('raw_market_names', []) if isinstance(stats, dict) else []
+                            raw_names = stats.get('raw_market_names') if isinstance(stats, dict) else None
+                            # Graduated evidence may predate raw-name capture (null) or be
+                            # malformed; it must never abort discovery for the whole league.
+                            if not isinstance(raw_names, (list, tuple)):
+                                raw_names = []
                             for rn in raw_names:
+                                if not isinstance(rn, str) or not rn:
+                                    continue
                                 if rn in full_derived or any(p in rn.lower() for p in PROP_EXCLUSIONS):
                                     continue
                                 if rn in named_scope_mapping:
