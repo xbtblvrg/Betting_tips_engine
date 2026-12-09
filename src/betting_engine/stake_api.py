@@ -70,12 +70,28 @@ def college_league(sport,t):
     # not opt it into a different sport's probability or settlement model.
     return 'NCAA_'+sport.upper().replace('-','_')+('_WOMEN' if re.search(r'\bwomen(?:s)?\b',text) else '')
 
+_TENNIS_FEED_LEAGUES = {'atp': 'ATP', 'wta': 'WTA', 'challenger': 'CHALLENGER'}
+
 def tennis_league(sport, t):
     if sport != 'tennis': return None
-    text = (str(t.get('name', '')) + ' ' + str(t.get('slug', '')) + ' ' + str(t.get('category', ''))).lower()
-    if 'wta' in text or 'women' in text: return 'WTA'
-    if 'challenger' in text or str(t.get('category', '')) == 'challenger': return 'CHALLENGER'
-    if 'itf' in text: return None  # Fully quarantined: no fixtures or bets generated
+    raw_cat = t.get('category')
+    if isinstance(raw_cat, dict):
+        raw_cat = raw_cat.get('slug') or raw_cat.get('name')
+    cat = str(raw_cat or '').strip().lower()
+    text = (str(t.get('name', '')) + ' ' + str(t.get('slug', '')) + ' ' + cat).lower()
+    itf = bool(re.search(r'\bitf\b', text))
+    # The live feed category is authoritative: each category feeds exactly one
+    # league, so incidental 'women'/'wta' text in an ATP-feed row (mixed or
+    # combined events) must not reroute it away from ATP.
+    feed = _TENNIS_FEED_LEAGUES.get(cat)
+    if feed == 'ATP':
+        return None if itf else 'ATP'  # ITF stays fully quarantined
+    if feed:
+        return feed
+    # Uncategorized rows: whole-token matching only (e.g. 'Pitfield' is not ITF).
+    if re.search(r'\bwta\b|\bwomen(?:s)?\b', text): return 'WTA'
+    if re.search(r'\bchallenger\b', text): return 'CHALLENGER'
+    if itf: return None  # Fully quarantined: no fixtures or bets generated
     return 'ATP'
 
 def soccer_league(sport, t):
