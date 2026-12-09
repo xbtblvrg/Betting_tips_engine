@@ -1337,17 +1337,45 @@ class ShadowMarketIncubator:
         # Canonical cross-taxonomy base-family aliases so container contracts
         # (e.g. asian_lines:asian_total, american_derivatives:spreads, bivariate_derivatives:both_teams_score)
         # resolve Tier 2 demoted_markets candidate models registered under canonical base families!
+        def _leaf_token(token: str) -> str:
+            # Strip scope prefixes ('period_2:totals') and container prefixes
+            # ('american_derivatives:totals') down to the payoff leaf.
+            t = (token or '').lower().strip()
+            while ':' in t:
+                t = t.split(':', 1)[1].strip()
+            return t.replace(' ', '_').replace('-', '_')
+
+        _totals_exact = ('asian_total', 'asian_totals', 'alternative_total', 'alternative_totals', 'total', 'totals',
+                         'set_totals', 'total_games', 'total_goals', 'total_points', 'total_runs', 'over_under',
+                         'goals_over_under', 'game_total', 'period_total', 'match_total')
+        _totals_excluded_fragments = ('team', 'home', 'away', 'exact', 'winner', 'odd', 'even', 'sets', 'games')
+
+        def _canon_base_for(t: str) -> Optional[str]:
+            if t in _totals_exact:
+                return 'totals'
+            if t in ('asian_handicap', 'alternative_spread', 'alternative_spreads', 'handicap', 'game_handicap', 'spreads', 'spread'):
+                return 'spreads'
+            if t in ('both_teams_score', 'both_teams_to_score', 'btts', 'both_score'):
+                return 'both_score'
+            if t in ('1x2', 'three_way'):
+                return 'three_way'
+            if t in ('winner', 'match_winner', 'draw_no_bet', 'head_to_head', 'moneyline', 'set_winner'):
+                return 'moneyline'
+            if ('total' in t or 'over_under' in t) and not any(x in t for x in _totals_excluded_fragments):
+                return 'totals'
+            return None
+
+        _leaf_candidates: List[str] = []
+        for _tok in (sub, fam):
+            _lf = _leaf_token(_tok)
+            if _lf and _lf not in _leaf_candidates:
+                _leaf_candidates.append(_lf)
+
         canon_bases: List[str] = []
-        if sub in ('asian_total', 'asian_totals', 'alternative_total', 'total', 'totals', 'set_totals', 'total_games'):
-            canon_bases.append('totals')
-        elif sub in ('asian_handicap', 'alternative_spread', 'handicap', 'game_handicap', 'spreads'):
-            canon_bases.append('spreads')
-        elif sub in ('both_teams_score', 'both_teams_to_score', 'btts', 'both_score'):
-            canon_bases.append('both_score')
-        elif sub in ('1x2', 'three_way'):
-            canon_bases.append('three_way')
-        elif sub in ('winner', 'match_winner', 'draw_no_bet', 'head_to_head', 'moneyline', 'set_winner'):
-            canon_bases.append('moneyline')
+        for _lf in _leaf_candidates:
+            _cb = _canon_base_for(_lf)
+            if _cb and _cb not in canon_bases:
+                canon_bases.append(_cb)
         for cb in canon_bases:
             candidate_keys.append(f"{lg}|{sc}|{cb}")
             if sc == 'full_game':
@@ -1404,6 +1432,16 @@ class ShadowMarketIncubator:
             candidate_keys.append(f"{lg}|{sc}|{raw}")
             if sc == 'full_game':
                 candidate_keys.append(f"{lg}|regulation|{raw}")
+
+        # 5. Authoritative cross-taxonomy aliases (contracts.canonical_segment_aliases) so Tier 2
+        # challengers admitted under canonical segment keys (e.g. NHL|period_2|totals) are always reachable.
+        try:
+            from .contracts import canonical_segment_aliases
+            for cb in canon_bases:
+                candidate_keys.extend(sorted(canonical_segment_aliases(lg, sc, cb)))
+        except Exception as _sw_exc:
+            trace_swallowed('shadow_market_incubator', '_resolve_tournament_candidates:canonical_aliases', _sw_exc)
+        candidate_keys = list(dict.fromkeys(candidate_keys))
 
         found_candidates: List[Any] = []
         seen_model_ids: Set[str] = set()

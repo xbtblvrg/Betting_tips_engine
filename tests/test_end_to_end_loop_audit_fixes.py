@@ -385,7 +385,7 @@ def test_tennis_1st_set_scope_and_comma_name_matching():
 
 
 def test_historical_trainer_games_json_fallback_leak_free(tmp_path):
-    """Anti-tautological check: when incubated_wagers is empty, _fetch_settled_wagers
+    """Anti-tautological check: when incubated_wagers has 0 NHL rows, _fetch_settled_wagers
     must synthesize leak-free historical WagerRows from games.json evaluated against
     actual official final scores, with odds >= 1.40 and chronological zero-lookahead."""
     import json
@@ -399,9 +399,19 @@ def test_historical_trainer_games_json_fallback_leak_free(tmp_path):
             """
             CREATE TABLE incubated_wagers (
                 id TEXT PRIMARY KEY, game_id TEXT, league TEXT, scope TEXT,
-                market_family TEXT, selection TEXT, line REAL, odds REAL,
-                model_prob REAL, market_prob REAL, ev REAL, virtual_stake REAL,
-                status TEXT, outcome TEXT, virtual_pnl REAL, settled_at TEXT, created_at TEXT
+                family TEXT, sub_family TEXT, selection TEXT, line REAL, odds REAL,
+                model_prob REAL, market_prob REAL, side TEXT, status TEXT,
+                result TEXT, pnl REAL, captured_at TEXT, settled_at TEXT
+            )
+            """
+        )
+        # Seed 1 settled row for a different league so db_path stays isolated from global INCUBATOR_DB
+        ic.execute(
+            """
+            INSERT INTO incubated_wagers VALUES (
+                'seed_1', 'atp_seed', 'ATP', 'full_game', 'moneyline', 'moneyline',
+                'Player A', NULL, 1.85, 0.55, 0.52, 'home', 'settled', 'won', 0.85,
+                '2026-01-01T10:00:00+00:00', '2026-01-01T12:00:00+00:00'
             )
             """
         )
@@ -417,10 +427,12 @@ def test_historical_trainer_games_json_fallback_leak_free(tmp_path):
         games.append({
             "id": f"nhl_g_{i}",
             "league": "NHL",
-            "status": "final",
-            "start_time": (t0 + timedelta(days=i)).isoformat(),
+            "state": "final",
+            "start": (t0 + timedelta(days=i)).isoformat(),
             "home_id": h,
             "away_id": a,
+            "home": h,
+            "away": a,
             "home_score": hs,
             "away_score": as_,
         })
@@ -471,9 +483,9 @@ def test_codex_synthesizer_pre_llm_oos_gate_skips_impossible_sample(tmp_path, mo
             """
             CREATE TABLE incubated_wagers (
                 id TEXT PRIMARY KEY, game_id TEXT, league TEXT, scope TEXT,
-                market_family TEXT, selection TEXT, line REAL, odds REAL,
-                model_prob REAL, market_prob REAL, ev REAL, virtual_stake REAL,
-                status TEXT, outcome TEXT, virtual_pnl REAL, settled_at TEXT, created_at TEXT
+                family TEXT, sub_family TEXT, selection TEXT, line REAL, odds REAL,
+                model_prob REAL, market_prob REAL, side TEXT, status TEXT,
+                result TEXT, pnl REAL, captured_at TEXT, settled_at TEXT
             )
             """
         )
@@ -483,8 +495,8 @@ def test_codex_synthesizer_pre_llm_oos_gate_skips_impossible_sample(tmp_path, mo
             ic.execute(
                 """
                 INSERT INTO incubated_wagers VALUES (
-                    ?, ?, 'NBA', 'period_1', 'team_totals', 'over', 28.5, 1.91,
-                    0.55, 0.50, 0.05, 1.0, 'settled', 'win', 0.91, ?, ?
+                    ?, ?, 'NBA', 'period_1', 'team_totals', 'team_totals', 'Over 28.5', 28.5, 1.91,
+                    0.55, 0.50, 'over', 'settled', 'won', 0.91, ?, ?
                 )
                 """,
                 (f"w_{i}", f"nba_g_{i}", ts, ts),
@@ -542,58 +554,67 @@ def test_nhl_starting_goalie_forecast_adjustment_and_shrinkage(tmp_path):
 
     # 2. LeagueModel.forecast() NHL goalie impact & strict mathematical bounds
     teams = ["TOR", "BOS", "EDM", "COL", "NYR", "FLA"]
-    t0 = datetime(2025, 10, 1, 19, 0, tzinfo=timezone.utc)
+    t0 = datetime(2025, 1, 1, 19, 0, tzinfo=timezone.utc)
     hist = []
-    for i in range(90):
+    for i in range(300):
         h = teams[i % len(teams)]
-        a = teams[(i + 2) % len(teams)]
+        a = teams[(i + 2 + (i % 3)) % len(teams)]
+        if a == h:
+            a = teams[(i + 1) % len(teams)]
         hist.append(
             Game(
                 id=f"nhl_hist_{i}",
                 league="NHL",
-                season=2025,
-                start_time=(t0 + timedelta(days=i)).isoformat(),
+                start=(t0 + timedelta(hours=12 * i)).isoformat(),
+                home=h,
+                away=a,
                 home_id=h,
                 away_id=a,
-                home_name=h,
-                away_name=a,
-                home_score=3 + (i % 2),
-                away_score=2 + ((i + 1) % 2),
-                status="final",
+                home_abbr=h,
+                away_abbr=a,
+                state="final",
+                season=2025,
+                home_score=4 if (i % 2 == 0) else 2,
+                away_score=2 if (i % 2 == 0) else 4,
             )
         )
-    as_of = t0 + timedelta(days=95)
+    as_of = t0 + timedelta(hours=12 * 305)
     model = LeagueModel("NHL").fit(hist, as_of)
 
+    future_ts = (datetime.now(timezone.utc) + timedelta(days=2)).isoformat()
     base_game = Game(
         id="nhl_future_1",
         league="NHL",
-        season=2025,
-        start_time=(as_of + timedelta(days=1)).isoformat(),
+        start=future_ts,
+        home="TOR",
+        away="BOS",
         home_id="TOR",
         away_id="BOS",
-        home_name="TOR",
-        away_name="BOS",
-        status="scheduled",
+        home_abbr="TOR",
+        away_abbr="BOS",
+        state="scheduled",
+        season=2025,
         context={"nhl_goalies": {"home_sv_pct": 0.904, "away_sv_pct": 0.904}},
     )
     edge_game = Game(
         id="nhl_future_2",
         league="NHL",
-        season=2025,
-        start_time=(as_of + timedelta(days=1)).isoformat(),
+        start=future_ts,
+        home="TOR",
+        away="BOS",
         home_id="TOR",
         away_id="BOS",
-        home_name="TOR",
-        away_name="BOS",
-        status="scheduled",
+        home_abbr="TOR",
+        away_abbr="BOS",
+        state="scheduled",
+        season=2025,
         context={"nhl_goalies": {"home_sv_pct": 0.930, "away_sv_pct": 0.880}},
     )
-    fc_base = model.forecast(base_game, hist)
-    fc_edge = model.forecast(edge_game, hist)
+    fc_base = model.forecast(base_game)
+    fc_edge = model.forecast(edge_game)
 
     assert fc_edge.home_probability > fc_base.home_probability
-    assert fc_edge.expected_margin > fc_base.expected_margin
-    assert (fc_edge.expected_margin - fc_base.expected_margin) <= 0.45 + 1e-9
+    assert fc_edge.margin > fc_base.margin
+    assert (fc_edge.margin - fc_base.margin) <= 0.45 + 1e-9
     assert 0.02 <= fc_edge.home_probability <= 0.98
     assert any("NHL starting goalie adjustment applied" in w for w in fc_edge.warnings)

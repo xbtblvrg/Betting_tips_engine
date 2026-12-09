@@ -846,7 +846,7 @@ class HistoricalCandidateTrainer:
         finally:
             conn.close()
 
-    _GAMES_JSON_CACHE: Tuple[float, Dict[str, List[Dict[str, Any]]]] = (0.0, {})
+    _GAMES_JSON_CACHE: Tuple[str, int, Dict[str, List[Dict[str, Any]]]] = ("", 0, {})
 
     def _synthesize_wagers_from_games_json(
         self,
@@ -865,9 +865,11 @@ class HistoricalCandidateTrainer:
         if not games_path.is_file():
             return []
         try:
-            mtime = games_path.stat().st_mtime
-            cached_mtime, by_league = HistoricalCandidateTrainer._GAMES_JSON_CACHE
-            if mtime != cached_mtime or not by_league:
+            st = games_path.stat()
+            path_key = str(games_path.resolve())
+            mtime_ns = int(getattr(st, 'st_mtime_ns', int(st.st_mtime * 1e9)))
+            cached_path, cached_mtime_ns, by_league = HistoricalCandidateTrainer._GAMES_JSON_CACHE
+            if path_key != cached_path or mtime_ns != cached_mtime_ns or not by_league:
                 raw_games = json.loads(games_path.read_text(encoding='utf-8'))
                 grouped: Dict[str, List[Dict[str, Any]]] = {}
                 for g in raw_games:
@@ -882,7 +884,7 @@ class HistoricalCandidateTrainer:
                         grouped.setdefault(lg_u, []).append(g)
                 for lg_u in grouped:
                     grouped[lg_u].sort(key=lambda x: str(x.get('start') or ''))
-                HistoricalCandidateTrainer._GAMES_JSON_CACHE = (mtime, grouped)
+                HistoricalCandidateTrainer._GAMES_JSON_CACHE = (path_key, mtime_ns, grouped)
                 by_league = grouped
         except Exception:
             return []
