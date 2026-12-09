@@ -382,3 +382,218 @@ def test_tennis_1st_set_scope_and_comma_name_matching():
     assert exact_team_name_match("Pierluigi Basile", "Basile, Pierluigi") is True
     assert exact_team_name_match("The Citadel Bulldogs", "Citadel Bulldogs") is True
     assert exact_team_name_match("Basile, Pierluigi", "Jan Kumstat") is False
+
+
+def test_historical_trainer_games_json_fallback_leak_free(tmp_path):
+    """Anti-tautological check: when incubated_wagers is empty, _fetch_settled_wagers
+    must synthesize leak-free historical WagerRows from games.json evaluated against
+    actual official final scores, with odds >= 1.40 and chronological zero-lookahead."""
+    import json
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    from betting_engine.historical_trainer import HistoricalCandidateTrainer
+
+    inc_db = tmp_path / "shadow_incubator.sqlite3"
+    with sqlite3.connect(inc_db) as ic:
+        ic.execute(
+            """
+            CREATE TABLE incubated_wagers (
+                id TEXT PRIMARY KEY, game_id TEXT, league TEXT, scope TEXT,
+                market_family TEXT, selection TEXT, line REAL, odds REAL,
+                model_prob REAL, market_prob REAL, ev REAL, virtual_stake REAL,
+                status TEXT, outcome TEXT, virtual_pnl REAL, settled_at TEXT, created_at TEXT
+            )
+            """
+        )
+
+    teams = ["TOR", "BOS", "EDM", "COL", "NYR", "FLA", "DAL", "CAR"]
+    t0 = datetime(2026, 1, 1, 19, 0, tzinfo=timezone.utc)
+    games = []
+    for i in range(60):
+        h = teams[i % len(teams)]
+        a = teams[(i + 3) % len(teams)]
+        hs = 4 if (i % 3 == 0) else 2
+        as_ = 2 if (i % 3 == 0) else 3
+        games.append({
+            "id": f"nhl_g_{i}",
+            "league": "NHL",
+            "status": "final",
+            "start_time": (t0 + timedelta(days=i)).isoformat(),
+            "home_id": h,
+            "away_id": a,
+            "home_score": hs,
+            "away_score": as_,
+        })
+    (tmp_path / "games.json").write_text(json.dumps(games), encoding="utf-8")
+
+    trainer = HistoricalCandidateTrainer(db_path=inc_db)
+    ml_rows = trainer._fetch_settled_wagers("NHL", "full_game", "moneyline")
+    ht_rows = trainer._fetch_settled_wagers("NHL", "full_game", "home_total")
+
+    assert len(ml_rows) >= 30
+    assert len(ht_rows) >= 30
+    assert len({r.game_id for r in ml_rows}) >= 20
+    # WagerRow tuple layout: (sel, line_val, odds_val, mod_p, mkt_p, side_val, res_str, pnl_val, start_ts)
+    assert all(r[2] >= 1.40 for r in ml_rows + ht_rows)
+    assert all(0.02 <= r[3] <= 0.98 for r in ml_rows + ht_rows)
+
+    # Verify outcome grading strictly matches real final scores
+    score_by_id = {g["id"]: (g["home_score"], g["away_score"]) for g in games}
+    for r in ml_rows:
+        hs, as_ = score_by_id[r.game_id]
+        expected_win = (hs > as_) if r[5] == "home" else (as_ > hs)
+        assert r[6] == ("won" if expected_win else "lost")
+
+    # Zero-lookahead invariant: flipping the final 10 games' scores must NOT change
+    # the pre-game model_prob of the earliest synthesized wager.
+    first_id, first_side, first_p = ml_rows[0].game_id, ml_rows[0][5], ml_rows[0][3]
+    games_mut = json.loads((tmp_path / "games.json").read_text(encoding="utf-8"))
+    for g in games_mut[-10:]:
+        g["home_score"], g["away_score"] = g["away_score"] + 5, g["home_score"]
+    (tmp_path / "games.json").write_text(json.dumps(games_mut), encoding="utf-8")
+    ml_rows_mut = trainer._fetch_settled_wagers("NHL", "full_game", "moneyline")
+    match = [r for r in ml_rows_mut if r.game_id == first_id and r[5] == first_side]
+    assert match and abs(match[0][3] - first_p) < 1e-12
+
+
+def test_codex_synthesizer_pre_llm_oos_gate_skips_impossible_sample(tmp_path, monkeypatch):
+    """When OOS slice cannot possibly satisfy Crucible min sample/distinct-game gates,
+    synthesize_and_screen_candidate must defer immediately via pre_llm_oos_gate without
+    calling any LLM provider."""
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    from betting_engine.codex_model_synthesizer import CodexModelSynthesizer
+
+    inc_db = tmp_path / "shadow_incubator.sqlite3"
+    t0 = datetime(2026, 2, 1, 18, 0, tzinfo=timezone.utc)
+    with sqlite3.connect(inc_db) as ic:
+        ic.execute(
+            """
+            CREATE TABLE incubated_wagers (
+                id TEXT PRIMARY KEY, game_id TEXT, league TEXT, scope TEXT,
+                market_family TEXT, selection TEXT, line REAL, odds REAL,
+                model_prob REAL, market_prob REAL, ev REAL, virtual_stake REAL,
+                status TEXT, outcome TEXT, virtual_pnl REAL, settled_at TEXT, created_at TEXT
+            )
+            """
+        )
+        # 12 settled wagers across 12 games -> 60/40 split yields only ~5 OOS wagers (< 10 required)
+        for i in range(12):
+            ts = (t0 + timedelta(hours=i)).isoformat()
+            ic.execute(
+                """
+                INSERT INTO incubated_wagers VALUES (
+                    ?, ?, 'NBA', 'period_1', 'team_totals', 'over', 28.5, 1.91,
+                    0.55, 0.50, 0.05, 1.0, 'settled', 'win', 0.91, ?, ?
+                )
+                """,
+                (f"w_{i}", f"nba_g_{i}", ts, ts),
+            )
+
+    synth = CodexModelSynthesizer(data_dir=tmp_path, db_path=inc_db)
+
+    def _forbidden_llm(*args, **kwargs):
+        raise AssertionError("LLM provider must never be invoked when OOS gate fails!")
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(synth, "_invoke_llm_for_model", _forbidden_llm, raising=False)
+
+    rec = synth.synthesize_and_screen_candidate("NBA|period_1|team_totals")
+    assert rec.generator_provider == "pre_llm_oos_gate"
+    assert rec.validation_passed is False
+    assert "Pre-LLM OOS gate deferred" in (rec.failure_reason or "")
+
+
+def test_nhl_starting_goalie_forecast_adjustment_and_shrinkage(tmp_path):
+    """Verify FreeNHLDataSource Empirical Bayes shrinkage + ESPN abbrev mapping and
+    LeagueModel.forecast() bounded NHL goalie save-percentage adjustment."""
+    import json
+    from datetime import datetime, timedelta, timezone
+    from betting_engine.domain import Game
+    from betting_engine.models import LeagueModel
+    from betting_engine.free_data_sources import FreeNHLDataSource
+
+    # 1. Empirical Bayes shrinkage and ESPN->NHL abbrev normalization (TB -> TBL)
+    ds = FreeNHLDataSource(cache_dir=tmp_path)
+    now_ts = datetime.now(timezone.utc).timestamp()
+    club_cache = ds._cache_path("club_stats_TBL")
+    club_cache.write_text(
+        json.dumps({
+            "_fetched_at_ts": now_ts,
+            "payload": {
+                "goalies": [
+                    {
+                        "firstName": {"default": "Andrei"},
+                        "lastName": {"default": "Vasilevskiy"},
+                        "gamesPlayed": 30,
+                        "gamesStarted": 30,
+                        "savePercentage": 0.924,
+                    }
+                ]
+            },
+        }),
+        encoding="utf-8",
+    )
+    info = ds.get_team_goalie_save_pct("TB")
+    assert info is not None
+    expected_shrunk = round((0.924 * 30 + 0.904 * 10.0) / 40.0, 4)
+    assert info["shrunk_sv_pct"] == expected_shrunk
+    assert info["name"] == "Andrei Vasilevskiy"
+
+    # 2. LeagueModel.forecast() NHL goalie impact & strict mathematical bounds
+    teams = ["TOR", "BOS", "EDM", "COL", "NYR", "FLA"]
+    t0 = datetime(2025, 10, 1, 19, 0, tzinfo=timezone.utc)
+    hist = []
+    for i in range(90):
+        h = teams[i % len(teams)]
+        a = teams[(i + 2) % len(teams)]
+        hist.append(
+            Game(
+                id=f"nhl_hist_{i}",
+                league="NHL",
+                season=2025,
+                start_time=(t0 + timedelta(days=i)).isoformat(),
+                home_id=h,
+                away_id=a,
+                home_name=h,
+                away_name=a,
+                home_score=3 + (i % 2),
+                away_score=2 + ((i + 1) % 2),
+                status="final",
+            )
+        )
+    as_of = t0 + timedelta(days=95)
+    model = LeagueModel("NHL").fit(hist, as_of)
+
+    base_game = Game(
+        id="nhl_future_1",
+        league="NHL",
+        season=2025,
+        start_time=(as_of + timedelta(days=1)).isoformat(),
+        home_id="TOR",
+        away_id="BOS",
+        home_name="TOR",
+        away_name="BOS",
+        status="scheduled",
+        context={"nhl_goalies": {"home_sv_pct": 0.904, "away_sv_pct": 0.904}},
+    )
+    edge_game = Game(
+        id="nhl_future_2",
+        league="NHL",
+        season=2025,
+        start_time=(as_of + timedelta(days=1)).isoformat(),
+        home_id="TOR",
+        away_id="BOS",
+        home_name="TOR",
+        away_name="BOS",
+        status="scheduled",
+        context={"nhl_goalies": {"home_sv_pct": 0.930, "away_sv_pct": 0.880}},
+    )
+    fc_base = model.forecast(base_game, hist)
+    fc_edge = model.forecast(edge_game, hist)
+
+    assert fc_edge.home_probability > fc_base.home_probability
+    assert fc_edge.expected_margin > fc_base.expected_margin
+    assert (fc_edge.expected_margin - fc_base.expected_margin) <= 0.45 + 1e-9
+    assert 0.02 <= fc_edge.home_probability <= 0.98
+    assert any("NHL starting goalie adjustment applied" in w for w in fc_edge.warnings)

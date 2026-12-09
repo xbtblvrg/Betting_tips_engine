@@ -208,8 +208,15 @@ def _pm_label_side(label, g):
     return 'home' if hs and not aws else ('away' if aws and not hs else None)
 
 
+def _event_start(event):
+    # Single source of truth for a Polymarket event's start. Sports events may
+    # omit the event-level startTime and carry it only on markets[0].gameStartTime;
+    # discovery's horizon gate and schedule matching must apply the same fallback,
+    # otherwise discovery silently drops events that match_event would accept.
+    return parse_time(event.get('startTime') or event['markets'][0]['gameStartTime'])
+
 def match_event(event,games,league):
-    try:start=parse_time(event.get('startTime') or event['markets'][0]['gameStartTime'])
+    try:start=_event_start(event)
     except (ValueError,KeyError,IndexError,TypeError):return None
     teams=event.get('teams',[])
     home=[t for t in teams if t.get('ordering')=='home'];away=[t for t in teams if t.get('ordering')=='away']
@@ -275,10 +282,13 @@ class Polymarket:
     def __init__(self,fetcher=None):self.fetcher=fetcher or Fetcher()
     def discover(self,games,horizon=48):
         now=utcnow()
+        # Weekly-cadence football (NFL and college) needs the 72h window; a 48h
+        # default silently drops Saturday/Sunday slates discovered mid-week.
+        weekly_football=('NFL','NCAAF')
         def horizon_for(league):
             if isinstance(horizon, dict):
-                return float(horizon.get(league, 72 if league=='NFL' else 48))
-            if league == 'NFL' and horizon == 48:
+                return float(horizon.get(league, 72 if league in weekly_football else 48))
+            if league in weekly_football and horizon == 48:
                 return 72.0
             return float(horizon)
         markets=[];issues=[];events=[]
@@ -308,8 +318,8 @@ class Polymarket:
                 except Exception as e:issues.append({'league':league,'reason':'source_error','detail':str(e)});continue
                 if truncated:issues.append({'league':league,'reason':'pagination_limit'})
                 for e,m in rows:
-                    try:start=parse_time(e.get('startTime') or '')
-                    except ValueError:continue
+                    try:start=_event_start(e)
+                    except (ValueError,KeyError,IndexError,TypeError):continue
                     if not now<start<=now+timedelta(hours=horizon_for(league)):continue
                     g=match_event(e,games,league)
                     if not g:issues.append({'league':league,'event':e.get('title'),'reason':'unmatched_schedule'});continue

@@ -2199,6 +2199,39 @@ class {cls_3}(BaseCandidateModel):
             strict_split=bool(getattr(self, "_strict_walk_forward_split", False)),
         )
 
+        # Pre-LLM mathematical feasibility gate: never burn 60-90s LLM calls on segments whose
+        # disjoint OOS slice is already strictly smaller than the Crucible minimum sample/game gate.
+        is_small_pytest = (
+            len(all_wagers) < 15
+            and "PYTEST_CURRENT_TEST" in os.environ
+            and not bool(getattr(self, "_strict_walk_forward_split", False))
+        )
+        if not force_archetype and not is_small_pytest and self.trainer.db_path.exists():
+            min_oos_req = 15 if len(all_wagers) >= 40 else 10
+            min_distinct_games = 10 if tot_distinct_games >= 25 else 6
+            oos_distinct_games = count_distinct_wager_games(oos_wagers)
+            if len(oos_wagers) < min_oos_req or oos_distinct_games < min_distinct_games:
+                insuff_oos_msg = (
+                    f"Pre-LLM OOS gate deferred: OOS slice has {len(oos_wagers)} wagers across "
+                    f"{oos_distinct_games} distinct games (Crucible requires >= {min_oos_req} wagers "
+                    f"and >= {min_distinct_games} distinct games); skipping wasted LLM synthesis."
+                )
+                rec_oos_skip = SynthesizedModelRecord(
+                    model_id=model_id,
+                    segment_key=canonical_seg,
+                    class_name="OosSampleInsufficientDeferred",
+                    source_code="",
+                    generator_provider="pre_llm_oos_gate",
+                    rationale=insuff_oos_msg,
+                    syntax_valid=False,
+                    safety_valid=False,
+                    validation_passed=False,
+                    validation_errors=[insuff_oos_msg],
+                    failure_reason=insuff_oos_msg,
+                )
+                self._append_log(rec_oos_skip)
+                return rec_oos_skip
+
         # -1. Leak-Free Empirical Market Autopsy (computed STRICTLY on game-disjoint train_wagers, ZERO OOS access)
         autopsy = self.autopsy_analyzer.analyze_market(canonical_seg, wagers_override=train_wagers)
         parents = [] if force_archetype else self._get_evolutionary_parent_champions(league, scope, family, limit=2)

@@ -19,6 +19,7 @@ from sklearn.metrics import log_loss,brier_score_loss,mean_absolute_error
 from .domain import Game,parse_time,utcnow
 from .contracts import _enable_extended_game_leagues
 from .context import STAT_PRIORS
+from .verbose_logger import trace_swallowed
 _enable_extended_game_leagues()
 
 FEATURES=('elo_difference','home_attack','home_defense','away_attack','away_defense','recent_margin_difference','home_rest','away_rest','rest_difference','home_games','away_games','neutral','playoff','league_scoring')
@@ -359,6 +360,35 @@ class LeagueModel:
             warnings.append(f"Quantitative injury/lineup adjustment applied: Net home advantage delta = {net_home_adv:+.2f} pts/goals.")
         elif any(injury.get(side) for side in ('home','away')):
             warnings.append('Players appear on the injury report. Evaluated with minor/zero point delta.')
+        goalie_adj_applied=False
+        if g.league=='NHL':
+            import os as _os
+            goalie_ctx=g.context.get('nhl_goalies') if isinstance(g.context,dict) else None
+            if not isinstance(goalie_ctx,dict) and 'PYTEST_CURRENT_TEST' not in _os.environ:
+                try:
+                    from .free_data_sources import FreeNHLDataSource
+                    goalie_ctx=FreeNHLDataSource().get_starting_goalies_for_game(g.home_id,g.away_id,include_stats=True)
+                except Exception as exc:
+                    trace_swallowed("models", "forecast.nhl_goalie_fetch", exc)
+                    goalie_ctx=None
+            if isinstance(goalie_ctx,dict) and goalie_ctx.get('home_sv_pct') is not None and goalie_ctx.get('away_sv_pct') is not None:
+                try:
+                    h_sv=float(goalie_ctx['home_sv_pct']);a_sv=float(goalie_ctx['away_sv_pct'])
+                    if 0.84<=h_sv<=0.96 and 0.84<=a_sv<=0.96:
+                        # Shrunken save-percentage goal impact (~30 SOG * 50% conservative damping)
+                        h_ga_delta=(0.904-h_sv)*30.0*0.50
+                        a_ga_delta=(0.904-a_sv)*30.0*0.50
+                        net_goalie_adv=max(-0.45,min(0.45,a_ga_delta-h_ga_delta))
+                        tot_goalie_delta=max(-0.50,min(0.50,h_ga_delta+a_ga_delta))
+                        if abs(net_goalie_adv)>=0.01 or abs(tot_goalie_delta)>=0.01:
+                            margin+=net_goalie_adv
+                            total=max(2.5,total+tot_goalie_delta)
+                            raw_logit=float(logit(p))+(net_goalie_adv*0.70)
+                            p=float(np.clip(1.0/(1.0+math.exp(-raw_logit)),.02,.98))
+                            goalie_adj_applied=True
+                            warnings.append(f"NHL starting goalie adjustment applied (home SV%={h_sv:.3f}, away SV%={a_sv:.3f}, net_adv={net_goalie_adv:+.2f} goals).")
+                except (TypeError, ValueError) as exc:
+                    trace_swallowed("models", "forecast.nhl_goalie_parse", exc)
         if g.league=='MLB' and not all(g.context.get(side+'_pitcher') for side in ('home','away')):warnings.append('One or both starting pitchers are unconfirmed. The model uses a league-average prior where needed.')
         if g.game_type=='preseason':warnings.append('Preseason: provisional extrapolation from regular/postseason team history; preseason calibration and rotations are unverified.')
         if injury.get('stale'):warnings.append('The injury report is more than one day old.')
@@ -373,7 +403,7 @@ class LeagueModel:
                 scope="full_game",
                 market="core_forecast",
                 fixture_id=str(g.id),
-                inputs={"raw_p": round(float(raw), 5), "draw_rate": round(float(self.draw_rate), 5), "injury_impact": bool(injury_adj and injury_adj.get('has_impact'))},
+                inputs={"raw_p": round(float(raw), 5), "draw_rate": round(float(self.draw_rate), 5), "injury_impact": bool(injury_adj and injury_adj.get('has_impact')), "goalie_adj": bool(goalie_adj_applied)},
                 outputs={"home_p": round(fc.home_probability, 5), "away_p": round(fc.away_probability, 5), "margin": round(margin, 3), "total": round(total, 3), "disagreement": round(fc.disagreement, 4)},
                 model_name=str(self.version),
             )

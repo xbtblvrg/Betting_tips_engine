@@ -166,12 +166,109 @@ class FreeNHLDataSource:
                     pass
             return {}
 
-    def get_starting_goalies_for_game(self, home_abbrev: str, away_abbrev: str) -> Dict[str, Any]:
-        """Resolves probable or confirmed starting goalies for an NHL matchup."""
+    _NHL_ABBREV_MAP = {
+        "TB": "TBL",
+        "LA": "LAK",
+        "SJ": "SJS",
+        "NJ": "NJD",
+        "UTAH": "UTA",
+    }
+
+    def get_team_goalie_save_pct(self, team_abbrev: str, starter_name: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Fetches shrunken season save percentage for an NHL team's starter/lead goalie from free NHL API."""
+        raw_u = str(team_abbrev or "").upper().strip()
+        team_u = self._NHL_ABBREV_MAP.get(raw_u, raw_u)
+        if not team_u or len(team_u) > 4:
+            return None
+        cache_file = self._cache_path(f"club_stats_{team_u}")
+        now_ts = datetime.now(timezone.utc).timestamp()
+        ttl_club = 21600  # 6h cache
+        payload: Optional[Dict[str, Any]] = None
+        if cache_file.exists():
+            try:
+                cached = GLOBAL_IN_MEMORY_CACHE.get_or_load_file(
+                    cache_file,
+                    lambda p: json.loads(p.read_text(encoding="utf-8")),
+                    ttl_seconds=float(ttl_club),
+                )
+                if now_ts - cached.get("_fetched_at_ts", 0) < ttl_club:
+                    payload = cached.get("payload", {})
+            except Exception:
+                pass
+        if payload is None:
+            url = f"https://api-web.nhle.com/v1/club-stats/{team_u}/now"
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; QuantEngine/1.0)"})
+            try:
+                with urllib.request.urlopen(req, timeout=6) as resp:
+                    payload = json.loads(resp.read().decode("utf-8"))
+                    cache_file.write_text(json.dumps({"_fetched_at_ts": now_ts, "payload": payload}), encoding="utf-8")
+            except Exception as e:
+                logger.debug("Free NHL club-stats fetch failed for %s: %s", team_u, e)
+                if cache_file.exists():
+                    try:
+                        payload = json.loads(cache_file.read_text(encoding="utf-8")).get("payload", {})
+                    except Exception:
+                        payload = {}
+                else:
+                    return None
+        goalies = payload.get("goalies") if isinstance(payload, dict) else None
+        if not isinstance(goalies, list) or not goalies:
+            return None
+        chosen = None
+        if starter_name:
+            sn_low = starter_name.lower().strip()
+            for g in goalies:
+                fn = str((g.get("firstName") or {}).get("default") or "")
+                ln = str((g.get("lastName") or {}).get("default") or "")
+                full = f"{fn} {ln}".strip().lower()
+                if full and (sn_low in full or (ln and ln.lower() in sn_low)):
+                    chosen = g
+                    break
+        if chosen is None:
+            chosen = max(goalies, key=lambda g: int(g.get("gamesStarted") or g.get("gamesPlayed") or 0))
+        gp = int(chosen.get("gamesPlayed") or 0)
+        raw_sv = chosen.get("savePercentage")
+        if raw_sv is None:
+            return None
+        try:
+            sv_val = float(raw_sv)
+        except (TypeError, ValueError):
+            return None
+        if not (0.75 <= sv_val <= 1.0):
+            return None
+        # Empirical Bayes shrinkage toward NHL league average 0.904 (prior weight = 10 games)
+        league_avg = 0.904
+        shrunk_sv = (sv_val * gp + league_avg * 10.0) / (gp + 10.0)
+        fn = str((chosen.get("firstName") or {}).get("default") or "")
+        ln = str((chosen.get("lastName") or {}).get("default") or "")
+        return {
+            "name": f"{fn} {ln}".strip() or starter_name,
+            "games_played": gp,
+            "raw_sv_pct": round(sv_val, 4),
+            "shrunk_sv_pct": round(shrunk_sv, 4),
+            "confirmed_starter": bool(starter_name),
+        }
+
+    def get_starting_goalies_for_game(self, home_abbrev: str, away_abbrev: str, *, include_stats: bool = False) -> Dict[str, Any]:
+        """Resolves probable or confirmed starting goalies (and optionally shrunken save%) for an NHL matchup."""
         data = self.fetch_schedule_now()
         games = data.get("games", [])
         h_norm = home_abbrev.upper().strip()
         a_norm = away_abbrev.upper().strip()
+
+        def _attach_stats(res: Dict[str, Any]) -> Dict[str, Any]:
+            if not include_stats:
+                return res
+            hs = self.get_team_goalie_save_pct(h_norm, res.get("home_starter"))
+            as_ = self.get_team_goalie_save_pct(a_norm, res.get("away_starter"))
+            if hs and as_:
+                res["home_sv_pct"] = hs["shrunk_sv_pct"]
+                res["away_sv_pct"] = as_["shrunk_sv_pct"]
+                res["home_goalie_gp"] = hs["games_played"]
+                res["away_goalie_gp"] = as_["games_played"]
+                res["home_starter"] = res.get("home_starter") or hs["name"]
+                res["away_starter"] = res.get("away_starter") or as_["name"]
+            return res
 
         for g in games:
             gh = g.get("homeTeam", {}).get("abbrev", "").upper()
@@ -191,7 +288,7 @@ class FreeNHLDataSource:
                     away_starter = matchup.get("awayTeam", {}).get("starter", {}).get("name")
                     is_confirmed = bool(home_starter and away_starter)
 
-                return {
+                return _attach_stats({
                     "game_id": game_id,
                     "home_team": gh,
                     "away_team": ga,
@@ -200,9 +297,9 @@ class FreeNHLDataSource:
                     "is_confirmed": is_confirmed,
                     "status": "available",
                     "source": "api-web.nhle.com (free official)"
-                }
+                })
 
-        return {
+        return _attach_stats({
             "home_team": home_abbrev,
             "away_team": away_abbrev,
             "home_starter": None,
@@ -210,7 +307,7 @@ class FreeNHLDataSource:
             "is_confirmed": False,
             "status": "not_found",
             "source": "api-web.nhle.com (free official)"
-        }
+        })
 
 
 class FreeMLBDataSource:
