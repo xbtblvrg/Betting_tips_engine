@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-09T21:36:09.732697+00:00
+Checked: 2026-12-09T21:58:59.857999+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -9,7 +9,7 @@ Observed feed titles; not proof of complete Stake website coverage. Funding supp
 | NFL | 68 | 1 | 40 | 0 | 40 | 20 | 2 | 0 | 0 |
 | NHL | 56 | 5 | 44 | 0 | 44 | 25 | 1 | 1 | 1 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| NBA | 67 | 3 | 3 | 0 | 3 | 3 | 0 | 0 | 2 |
+| NBA | 67 | 3 | 4 | 0 | 4 | 3 | 0 | 0 | 2 |
 | WNBA | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 Current stages require outcome-level evidence; original issuance, settlement and feedback are explicitly historical. 10/10 records observed execution, not proven profitability or automatic model promotion.
@@ -42,7 +42,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | 1st Quarter - Philadelphia 76ers total | standard | quarter_1 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NBA | 1st Quarter - Phoenix Suns total | standard | quarter_1 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NBA | 1st Quarter - Portland Trail Blazers total | standard | quarter_1 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 2/2 | verified 2/2 | awaiting_measurement 2/3 | 0 |
-| NBA | 1st Quarter - Total | standard | quarter_1 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 9/9 | verified 9/9 | awaiting_measurement 9/10 | 0 |
+| NBA | 1st Quarter - Total | standard | quarter_1 | offered_now | 2/10 | not_observed 0/2 | not_observed 0/2 | not_observed 0/2 | not_observed 0/2 | not_observed 0/2 | not_observed 0/0 | not_observed 0/0 | verified 9/9 | verified 9/9 | awaiting_measurement 9/10 | 0 |
 | NBA | 1st Quarter - Utah Jazz total | standard | quarter_1 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 2/2 | verified 2/2 | awaiting_measurement 2/3 | 0 |
 | NBA | 2nd Quarter - Handicap | standard | quarter_2 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 3/3 | verified 3/3 | awaiting_measurement 3/4 | 0 |
 | NBA | 2nd Quarter - Total | standard | quarter_2 | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 8/8 | verified 8/8 | awaiting_measurement 8/9 | 0 |
@@ -81,7 +81,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | Washington Wizards Total (Incl. Overtime) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NBA | Winner (Incl. Overtime) | standard | full_game | offered_now | 9/10 | verified 14/14 | verified 14/14 | verified 14/14 | verified 14/14 | verified 14/14 | verified 14/14 | verified 14/14 | verified 16/16 | verified 16/16 | partial 16/17 | 0 |
 | NBA | match rebounds | swishMarkets.matchProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/48 | activity_unverified 0/48 | activity_unverified 0/48 | activity_unverified 0/48 | activity_unverified 0/48 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | first scorer | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/102 | activity_unverified 0/102 | activity_unverified 0/102 | activity_unverified 0/102 | activity_unverified 0/102 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | first scorer | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/104 | activity_unverified 0/104 | activity_unverified 0/104 | activity_unverified 0/104 | activity_unverified 0/104 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | team turnovers | swishMarkets.teamProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/24 | activity_unverified 0/24 | activity_unverified 0/24 | activity_unverified 0/24 | activity_unverified 0/24 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - 1x2 | standard | half_1 | offered_now | 0/10 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Asian Handicap | standard | half_1 | offered_now | 5/10 | partial 1/2 | verified 2/2 | partial 1/2 | partial 1/2 | partial 1/2 | verified 1/1 | verified 1/1 | verified 23/23 | verified 22/22 | partial 22/23 | 0 |
@@ -183,7 +183,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | 3rd Period - Total | standard | period_3 | offered_now | 5/10 | partial 3/6 | verified 6/6 | partial 3/6 | partial 3/6 | partial 3/6 | verified 3/3 | verified 3/3 | verified 26/26 | verified 26/26 | partial 26/27 | 0 |
 | NHL | Both Teams to Score | standard | regulation | offered_now | 1/10 | not_observed 0/6 | verified 6/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Correct Score | standard | regulation | offered_now | 0/10 | not_observed 0/111 | not_observed 0/111 | not_observed 0/111 | not_observed 0/111 | not_observed 0/111 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NHL | Dallas Stars Total | standard | regulation | offered_now | 3/10 | partial 8/10 | verified 10/10 | partial 8/10 | partial 8/10 | partial 8/10 | verified 8/8 | verified 8/8 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
+| NHL | Dallas Stars Total | standard | regulation | offered_now | 3/10 | partial 7/10 | verified 10/10 | partial 7/10 | partial 7/10 | partial 7/10 | verified 7/7 | verified 7/7 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NHL | Detroit Red Wings Total | standard | regulation | offered_now | 3/10 | partial 7/10 | verified 10/10 | partial 7/10 | partial 7/10 | partial 7/10 | verified 7/7 | verified 7/7 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Double Chance | standard | regulation | offered_now | 7/10 | partial 6/9 | verified 9/9 | verified 9/9 | verified 9/9 | partial 6/9 | verified 6/6 | verified 6/6 | verified 14/14 | verified 14/14 | partial 14/15 | 0 |
 | NHL | Handicap (Incl. Overtime and Penalties) | standard | full_game | offered_now | 5/10 | partial 12/30 | verified 30/30 | partial 12/30 | partial 12/30 | partial 12/30 | verified 12/12 | verified 12/12 | verified 28/28 | verified 28/28 | partial 28/29 | 0 |
