@@ -63,7 +63,7 @@ class codex_synth_ucl_half_1_1124_075022(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_ucl_half_1_1124_075022",
+        model_id: str = "codex_synth_ucl_half_2_1209_095205",
         version: str = "1.0.0",
         league: str = "UCL",
         scope: str = "half_1",
