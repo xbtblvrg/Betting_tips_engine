@@ -590,8 +590,39 @@ class AutonomousRSIEngine:
             existing["promoted_files"] = modified_files
             atomic_json(path, existing)
 
+    def _has_emergency_congestion(self, now_dt: datetime) -> bool:
+        """Fast (<10ms) read-only check for live congestion/flood that should wake RSI intraday."""
+        eng_db = self.data_dir / "engine.sqlite3"
+        if eng_db.is_file():
+            try:
+                with closing(sqlite3.connect(f"file:{eng_db.resolve()}?mode=ro", uri=True, timeout=2.0)) as conn:
+                    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                    if "learning_jobs" in tables:
+                        row = conn.execute(
+                            """
+                            SELECT COUNT(*) AS cnt FROM learning_jobs
+                            WHERE status IN ('queued', 'retry')
+                            GROUP BY kind ORDER BY cnt DESC LIMIT 1
+                            """
+                        ).fetchone()
+                        if row and int(row[0] or 0) >= 100:
+                            return True
+            except Exception as _sw_exc:
+                trace_swallowed("autonomous_rsi_engine", "_has_emergency_congestion:db", _sw_exc)
+        sc_path = self.data_dir / "shadow_capture.json"
+        if sc_path.is_file():
+            sc_doc = read_json_safe(sc_path, {})
+            if isinstance(sc_doc, dict) and sc_doc.get("state") == "attention_required" and int(sc_doc.get("rejected") or 0) >= 100:
+                ts_raw = sc_doc.get("checked_at")
+                try:
+                    if not ts_raw or (now_dt - parse_time(str(ts_raw))).total_seconds() <= 86400:
+                        return True
+                except (TypeError, ValueError):
+                    return True
+        return False
+
     def is_due_today(self, now: Optional[datetime] = None, *, force: bool = False) -> bool:
-        """Checks whether today's Europe/Budapest daily RSI sweep or bounded WIP continuation is due."""
+        """Checks whether today's Europe/Budapest daily RSI sweep, WIP continuation, or emergency congestion wake is due."""
         if force:
             return True
         now_dt = now or utcnow()
@@ -602,11 +633,12 @@ class AutonomousRSIEngine:
         status = self._read_status()
         if status.get("last_completed_budapest_date") == today_bp_str:
             cont = status.get("pending_continuation")
+            cont_count = int(cont.get("continuation_count_today") or 0) if isinstance(cont, dict) and cont.get("budapest_date") == today_bp_str else 0
             if (
                 isinstance(cont, dict)
                 and cont.get("budapest_date") == today_bp_str
                 and cont.get("unresolved_codes")
-                and int(cont.get("continuation_count_today") or 0) < MAX_INTRADAY_CONTINUATIONS
+                and cont_count < MAX_INTRADAY_CONTINUATIONS
                 and cont.get("next_continuation_at")
             ):
                 try:
@@ -614,6 +646,17 @@ class AutonomousRSIEngine:
                         return True
                 except (TypeError, ValueError):
                     return False
+            # Emergency intraday wake on severe live congestion/queue flood (min 2h cooldown, bounded intraday budget)
+            if cont_count < MAX_INTRADAY_CONTINUATIONS:
+                last_run_raw = status.get("last_run_at")
+                cooldown_ok = True
+                if last_run_raw:
+                    try:
+                        cooldown_ok = (now_dt - parse_time(str(last_run_raw))).total_seconds() >= 7200.0
+                    except (TypeError, ValueError):
+                        cooldown_ok = False
+                if cooldown_ok and self._has_emergency_congestion(now_dt):
+                    return True
             return False
         return (now_bp.hour, now_bp.minute) >= (self.target_hour_bp, self.target_minute_bp)
 
@@ -1700,6 +1743,7 @@ class AutonomousRSIEngine:
                 pub_stale = True
 
         queue_counts: Dict[str, int] = {}
+        queued_by_kind: Dict[str, int] = {}
         eng_db = self.data_dir / "engine.sqlite3"
         if eng_db.is_file():
             try:
@@ -1710,8 +1754,65 @@ class AutonomousRSIEngine:
                             "SELECT status, COUNT(*) FROM learning_jobs GROUP BY status"
                         ).fetchall():
                             queue_counts[str(st_val)] = int(cnt_val)
+                        for k_val, k_cnt in conn.execute(
+                            """
+                            SELECT kind, COUNT(*) FROM learning_jobs
+                            WHERE status IN ('queued', 'retry')
+                            GROUP BY kind ORDER BY COUNT(*) DESC LIMIT 10
+                            """
+                        ).fetchall():
+                            queued_by_kind[str(k_val)] = int(k_cnt)
             except Exception as exc:
                 log.debug("Queue depth check warning: %s", exc)
+
+        for flood_kind, flood_cnt in queued_by_kind.items():
+            if flood_cnt >= 100:
+                findings.append({
+                    "pillar": "congestions",
+                    "code": f"learning_jobs_queue_flood:{flood_kind}",
+                    "job_kind": flood_kind,
+                    "queued_count": flood_cnt,
+                    "queued_by_kind": queued_by_kind,
+                    "target_paths": [
+                        "src/betting_engine/funnel_proportionality_supervisor.py",
+                        "src/betting_engine/bottleneck_watchdog.py",
+                        "src/betting_engine/learning.py",
+                    ],
+                    "search_tokens": [flood_kind, "_enqueue_priority_league_synthesis", "_enqueue_league_synthesis"],
+                })
+                if execute_remediations and flood_kind in ("priority_model_synthesis", "market_gap_model_synthesis") and eng_db.is_file():
+                    try:
+                        with closing(sqlite3.connect(str(eng_db), timeout=15.0)) as wconn:
+                            wconn.execute("PRAGMA busy_timeout = 15000")
+                            q_rows = wconn.execute(
+                                "SELECT id, league, payload FROM learning_jobs WHERE kind = ? AND status = 'queued' ORDER BY updated_at DESC",
+                                (flood_kind,),
+                            ).fetchall()
+                            keep_ids: set[str] = set()
+                            per_lg: Dict[str, int] = {}
+                            for q_id, q_lg, _ in q_rows:
+                                lg_u = str(q_lg or "").upper()
+                                if lg_u in ("MLB", "WNBA", "WTA"):
+                                    continue
+                                if len(keep_ids) < 15 and per_lg.get(lg_u, 0) < 3:
+                                    keep_ids.add(str(q_id))
+                                    per_lg[lg_u] = per_lg.get(lg_u, 0) + 1
+                            trim_ids = [str(q_id) for q_id, _, _ in q_rows if str(q_id) not in keep_ids]
+                            if trim_ids:
+                                r_json = json.dumps({"state": "superseded", "reason": f"RSI auto-remediation trimmed flooded {flood_kind} queue to 15."})
+                                wconn.executemany(
+                                    "UPDATE learning_jobs SET status='superseded', result=?, updated_at=? WHERE id=? AND status='queued'",
+                                    [(r_json, now_dt.isoformat(), tid) for tid in trim_ids],
+                                )
+                                wconn.commit()
+                                remediations.append({
+                                    "action": "trim_flooded_learning_queue",
+                                    "job_kind": flood_kind,
+                                    "trimmed_count": len(trim_ids),
+                                    "kept_count": len(keep_ids),
+                                })
+                    except Exception as _sw_exc:
+                        trace_swallowed("autonomous_rsi_engine", "_scan_pillar3_congestions:trim_flood", _sw_exc)
 
         wal_files: Dict[str, Dict[str, Any]] = {}
         for db_name in ("engine.sqlite3", "shadow_incubator.sqlite3", "shadow_evidence.sqlite3"):
@@ -1779,6 +1880,7 @@ class AutonomousRSIEngine:
             "publication_age_seconds": pub_age_seconds,
             "publication_stale": pub_stale,
             "learning_jobs_queue": queue_counts,
+            "queued_by_kind": queued_by_kind,
             "sqlite_wal_files": wal_files,
             "congestion_count": congestion_count,
         }

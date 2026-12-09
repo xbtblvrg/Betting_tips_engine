@@ -350,3 +350,90 @@ def test_rsi_detects_tier1_core_market_synthesis_starvation(tmp_path):
     assert len(holistic["tier1_starved_core_markets"]) == 1
     prompt = build_open_ended_discovery_prompt(holistic, [])
     assert "tier1_starved_core_markets" in prompt
+
+
+
+def test_rsi_detects_learning_jobs_queue_flood(tmp_path):
+    import sqlite3
+    from datetime import datetime, timezone
+    from betting_engine.autonomous_rsi_engine import AutonomousRSIEngine
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat()
+
+    with sqlite3.connect(data_dir / "engine.sqlite3") as ec:
+        ec.execute(
+            """
+            CREATE TABLE learning_jobs (
+                id TEXT PRIMARY KEY, kind TEXT, league TEXT, status TEXT,
+                created_at TEXT, updated_at TEXT, next_attempt TEXT, attempts INTEGER, payload TEXT
+            )
+            """
+        )
+        ec.executemany(
+            "INSERT INTO learning_jobs VALUES (?, 'priority_model_synthesis', 'NBA', 'queued', ?, ?, ?, 0, '{}')",
+            [(f"j_{i}", now_iso, now_iso, now_iso) for i in range(120)],
+        )
+
+    rsi = AutonomousRSIEngine(root=tmp_path)
+    report, _, findings = rsi._scan_pillar3_congestions({}, [], now_dt, execute_remediations=False)
+    assert report["queued_by_kind"]["priority_model_synthesis"] == 120
+    assert any(f.get("code") == "learning_jobs_queue_flood:priority_model_synthesis" for f in findings)
+
+
+
+def test_rsi_emergency_intraday_wake_and_auto_queue_trim_remediation(tmp_path):
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    from betting_engine.autonomous_rsi_engine import AutonomousRSIEngine, BUDAPEST_TZ
+
+    data_dir = tmp_path / "data"
+    rsi_dir = data_dir / "rsi"
+    rsi_dir.mkdir(parents=True, exist_ok=True)
+    now_dt = datetime.now(timezone.utc)
+    today_bp = now_dt.astimezone(BUDAPEST_TZ).strftime("%Y-%m-%d")
+
+    # Simulate daily RSI already completed 3 hours ago today
+    (rsi_dir / "daily_rsi_status.json").write_text(
+        json.dumps(
+            {
+                "state": "completed",
+                "last_completed_budapest_date": today_bp,
+                "last_run_at": (now_dt - timedelta(hours=3)).isoformat(),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with sqlite3.connect(data_dir / "engine.sqlite3") as ec:
+        ec.execute(
+            """
+            CREATE TABLE learning_jobs (
+                id TEXT PRIMARY KEY, kind TEXT, league TEXT, status TEXT,
+                created_at TEXT, updated_at TEXT, next_attempt TEXT, attempts INTEGER,
+                payload TEXT, result TEXT
+            )
+            """
+        )
+        now_iso = now_dt.isoformat()
+        ec.executemany(
+            "INSERT INTO learning_jobs VALUES (?, 'priority_model_synthesis', ?, 'queued', ?, ?, ?, 0, '{}', NULL)",
+            [(f"q_{i}", ("NBA", "NHL", "NFL", "UCL", "NCAAM", "WTA")[i % 6], now_iso, now_iso, now_iso) for i in range(130)],
+        )
+
+    rsi = AutonomousRSIEngine(root=tmp_path)
+    # Must wake intraday despite today's 04:15 run already being completed!
+    assert rsi.is_due_today(now=now_dt) is True
+
+    # Execute Pillar 3 remediation -> must automatically trim surplus queue down to <=15 and still emit finding
+    report, rems, findings = rsi._scan_pillar3_congestions({}, [], now_dt, execute_remediations=True)
+    assert any(r.get("action") == "trim_flooded_learning_queue" for r in rems)
+    assert any(f.get("code") == "learning_jobs_queue_flood:priority_model_synthesis" for f in findings)
+
+    with sqlite3.connect(data_dir / "engine.sqlite3") as ec:
+        remaining_q = ec.execute(
+            "SELECT COUNT(*) FROM learning_jobs WHERE kind='priority_model_synthesis' AND status='queued'"
+        ).fetchone()[0]
+    assert remaining_q <= 15

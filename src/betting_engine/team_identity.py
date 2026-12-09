@@ -381,6 +381,8 @@ MLS_CANONICAL = {
     'mcneesecowgirls': 'mcneesecowboys',
     'mcneesestatecowboys': 'mcneesecowboys',
     'mcneesecowboys': 'mcneesecowboys',
+    'thecitadelbulldogs': 'citadelbulldogs',
+    'citadelbulldogs': 'citadelbulldogs',
 }
 
 import json
@@ -430,8 +432,28 @@ def canonical(name):
     return MLS_CANONICAL.get(value, value)
 
 
+def _comma_flipped_compact(name):
+    text = str(name or '')
+    if text.count(',') == 1:
+        last, first = (p.strip() for p in text.split(',', 1))
+        if last and first:
+            return compact(f'{first} {last}')
+    return None
+
+
 def exact_team_name_match(left,right):
-    return bool(compact(left)) and canonical(left)==canonical(right)
+    if not compact(left):
+        return False
+    c_left, c_right = canonical(left), canonical(right)
+    if c_left == c_right:
+        return True
+    fl_left = _comma_flipped_compact(left)
+    if fl_left and fl_left == c_right:
+        return True
+    fl_right = _comma_flipped_compact(right)
+    if fl_right and fl_right == c_left:
+        return True
+    return False
 
 
 def team_name_variants(name):

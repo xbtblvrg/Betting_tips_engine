@@ -324,3 +324,61 @@ def test_watchdog_league_synthesis_targets_actual_tier1_market_with_cooldown(tmp
     payload = json.loads(rows[0][1])
     assert payload["market"] == "moneyline"
     assert payload["model_scope"] == "full_game"
+
+
+
+def test_funnel_supervisor_caps_active_priority_synthesis_queue(tmp_path):
+    import sqlite3
+    from betting_engine.funnel_proportionality_supervisor import FunnelProportionalitySupervisor
+
+    eng_db = tmp_path / "engine.sqlite3"
+    inc_db = tmp_path / "shadow_incubator.sqlite3"
+
+    with sqlite3.connect(eng_db) as ec:
+        ec.execute(
+            """
+            CREATE TABLE learning_jobs (
+                id TEXT PRIMARY KEY, kind TEXT, league TEXT, status TEXT,
+                created_at TEXT, updated_at TEXT, next_attempt TEXT, attempts INTEGER, payload TEXT
+            )
+            """
+        )
+
+    with sqlite3.connect(inc_db) as ic:
+        ic.execute(
+            """
+            CREATE TABLE demoted_markets (
+                id TEXT PRIMARY KEY, segment_key TEXT, league TEXT, scope TEXT,
+                family TEXT, sub_family TEXT, incubation_phase TEXT, last_screened_at TEXT
+            )
+            """
+        )
+        for i in range(40):
+            lg = ("NBA", "NHL", "NFL", "UCL", "NCAAM")[i % 5]
+            ic.execute(
+                "INSERT INTO demoted_markets VALUES (?, ?, ?, 'full_game', 'moneyline', 'moneyline', 'research_training', NULL)",
+                (f"d_{i}", f"{lg}|full_game|moneyline_{i}", lg),
+            )
+
+    sup = FunnelProportionalitySupervisor(data_dir=tmp_path)
+    sup._enqueue_priority_league_synthesis()
+    sup._enqueue_priority_league_synthesis()
+    sup._enqueue_priority_league_synthesis()
+
+    with sqlite3.connect(eng_db) as ec:
+        cnt = ec.execute(
+            "SELECT COUNT(*) FROM learning_jobs WHERE kind='priority_model_synthesis' AND status='queued'"
+        ).fetchone()[0]
+    assert cnt == 15
+
+
+def test_tennis_1st_set_scope_and_comma_name_matching():
+    from betting_engine.market_catalog import classify
+    from betting_engine.team_identity import exact_team_name_match
+
+    assert classify({"league": "ATP", "market": "1st Set - Winner"})["scope"] == "period_1"
+    assert classify({"league": "WTA", "market": "2nd Set - Total Games"})["scope"] == "period_2"
+    assert exact_team_name_match("Basile, Pierluigi", "Pierluigi Basile") is True
+    assert exact_team_name_match("Pierluigi Basile", "Basile, Pierluigi") is True
+    assert exact_team_name_match("The Citadel Bulldogs", "Citadel Bulldogs") is True
+    assert exact_team_name_match("Basile, Pierluigi", "Jan Kumstat") is False

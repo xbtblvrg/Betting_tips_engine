@@ -22,7 +22,8 @@ SCOPE_PATTERNS=(
     (r'1st half','half_1'),(r'2nd half','half_2'),
     (r'1st quarter','quarter_1'),(r'2nd quarter','quarter_2'),
     (r'3rd quarter','quarter_3'),(r'4th quarter','quarter_4'),
-    (r'1st period','period_1'),(r'2nd period','period_2'),(r'3rd period','period_3'))
+    (r'1st period','period_1'),(r'2nd period','period_2'),(r'3rd period','period_3'),
+    (r'1st set','period_1'),(r'2nd set','period_2'))
 
 def classify(m):
     """Describe research/data requirements, never authorize pricing by regex."""

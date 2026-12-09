@@ -559,13 +559,16 @@ class FunnelProportionalitySupervisor:
         requeue_cutoff_iso = (now_dt - timedelta(hours=6)).isoformat()
 
         # Pre-fetch recently completed or currently active priority_model_synthesis job IDs so
-        # cooldown segments never consume the top-15 budget and starve other leagues.
+        # cooldown segments never consume the top-15 budget, AND cap total active/queued queue
+        # depth to MAX_ACTIVE_PRIORITY_SYNTH so the supervisor cannot flood learning_jobs.
+        MAX_ACTIVE_PRIORITY_SYNTH = 15
         recent_or_active_ids: set[str] = set()
+        active_queue_count = 0
         try:
             with closing(sqlite3.connect(f"file:{self.engine_db.resolve()}?mode=ro", uri=True, timeout=5.0)) as eng_ro:
-                for (jid,) in eng_ro.execute(
+                for jid, jstatus in eng_ro.execute(
                     """
-                    SELECT id FROM learning_jobs
+                    SELECT id, status FROM learning_jobs
                     WHERE kind = 'priority_model_synthesis'
                       AND (
                           status IN ('queued', 'running', 'retry')
@@ -576,8 +579,14 @@ class FunnelProportionalitySupervisor:
                 ).fetchall():
                     if jid:
                         recent_or_active_ids.add(str(jid))
+                    if jstatus in ('queued', 'running', 'retry'):
+                        active_queue_count += 1
         except Exception:
             pass
+
+        available_slots = MAX_ACTIVE_PRIORITY_SYNTH - active_queue_count
+        if available_slots <= 0:
+            return
 
         try:
             from .contracts import get_live_active_leagues
@@ -602,8 +611,10 @@ class FunnelProportionalitySupervisor:
                     if jid in recent_or_active_ids:
                         continue
                     eligible.append(r)
-                live_rows = [r for r in eligible if not live_active or str(r[1] or '').upper().strip() in live_active]
-                pool = live_rows if live_rows else eligible
+                if live_active:
+                    pool = [r for r in eligible if str(r[1] or '').upper().strip() in live_active]
+                else:
+                    pool = eligible
 
                 def _market_tier_rank(scope: Any, fam: Any, sub_fam: Any) -> int:
                     sc_l = str(scope or 'full_game').lower().strip()
@@ -623,18 +634,18 @@ class FunnelProportionalitySupervisor:
                     str(r[0]),
                 ))
 
-                # Fair per-league round-robin cap (max 3 per league first, then backfill up to 15)
+                # Fair per-league round-robin cap (max 3 per league first, then backfill up to available_slots)
                 per_league: Dict[str, int] = {}
                 overflow = []
                 for r in pool:
                     lg_u = str(r[1] or '').upper().strip()
-                    if len(to_enqueue) < 15 and per_league.get(lg_u, 0) < 3:
+                    if len(to_enqueue) < available_slots and per_league.get(lg_u, 0) < 3:
                         to_enqueue.append(r[:5])
                         per_league[lg_u] = per_league.get(lg_u, 0) + 1
                     else:
                         overflow.append(r[:5])
-                if len(to_enqueue) < 15:
-                    to_enqueue.extend(overflow[: 15 - len(to_enqueue)])
+                if len(to_enqueue) < available_slots:
+                    to_enqueue.extend(overflow[: available_slots - len(to_enqueue)])
         except Exception:
             return
 

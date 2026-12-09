@@ -144,7 +144,7 @@ def _specifier_fields(value, scope, kind):
         if len(pair) != 2 or not all(pair) or pair[0] in fields:
             raise ValueError("invalid_specifiers")
         fields[pair[0]] = pair[1]
-    selectors = {"periodnr": "period_", "quarternr": "quarter_", "inningnr": "inning_"}
+    selectors = {"periodnr": "period_", "quarternr": "quarter_", "inningnr": "inning_", "setnr": "period_"}
     line_key = "hcp" if kind == "spreads" else "total" if kind in ("totals", "home_total", "away_total", "winner_total", "exact_total") else None
     if set(fields) - (set(selectors) | ({line_key} if line_key else set())):
         raise ValueError("unexpected_specifiers")
