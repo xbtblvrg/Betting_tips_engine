@@ -28,13 +28,37 @@ def get_existing_issues() -> dict[str, dict]:
         return {}
 
 
-def create_issue(title: str, body: str, labels: list[str]) -> None:
+def ensure_label(label: str) -> None:
+    """Best-effort creation of a repo label; never overwrites an existing label."""
+    try:
+        run_cmd(["gh", "label", "create", label, "--repo", REPO])
+    except RuntimeError as e:
+        # Typically 'already exists'; any real problem surfaces on issue creation.
+        print(f"Note: label '{label}' not created: {e}")
+
+
+def create_issue(title: str, body: str, labels: list[str]) -> bool:
     print(f"Creating Issue: {title} (labels: {labels})")
-    cmd = ["gh", "issue", "create", "--repo", REPO, "--title", title, "--body", body]
+    for lbl in labels:
+        ensure_label(lbl)
+    base_cmd = ["gh", "issue", "create", "--repo", REPO, "--title", title, "--body", body]
+    cmd = list(base_cmd)
     for lbl in labels:
         cmd.extend(["--label", lbl])
-    out = run_cmd(cmd)
+    try:
+        out = run_cmd(cmd)
+    except RuntimeError as e:
+        if not labels:
+            print(f"Error: could not create issue '{title}': {e}")
+            return False
+        print(f"Warning: issue creation with labels failed ({e}); retrying without labels.")
+        try:
+            out = run_cmd(base_cmd)
+        except RuntimeError as e2:
+            print(f"Error: could not create issue '{title}': {e2}")
+            return False
     print(f"Created: {out}")
+    return True
 
 
 def comment_and_close_issue(issue_number: int, comment: str) -> None:
