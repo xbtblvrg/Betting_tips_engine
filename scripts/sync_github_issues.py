@@ -20,7 +20,7 @@ def run_cmd(args: list[str]) -> str:
 
 def get_existing_issues() -> dict[str, dict]:
     try:
-        raw = run_cmd(["gh", "issue", "list", "--repo", REPO, "--state", "all", "--json", "number,title,state,labels", "--limit", "100"])
+        raw = run_cmd(["gh", "issue", "list", "--repo", REPO, "--state", "all", "--json", "number,title,state,labels", "--limit", "1000"])
         issues = json.loads(raw) if raw else []
         return {i["title"]: i for i in issues}
     except Exception as e:
@@ -115,6 +115,21 @@ def sync_research_gaps(existing: dict[str, dict]) -> None:
                 pass
 
 
+def _capital_defense_league(title: str) -> str | None:
+    """Extracts the league from a '[CAPITAL DEFENSE] Multi-AI Turnaround: <LG> Quarantine (...)' title.
+
+    The segment count in the title is volatile, so the league is the stable identity used for dedupe.
+    """
+    marker = "Multi-AI Turnaround:"
+    if not title.startswith("[CAPITAL DEFENSE]") or marker not in title:
+        return None
+    rest = title.split(marker, 1)[1]
+    if "Quarantine" not in rest:
+        return None
+    league = rest.split("Quarantine", 1)[0].strip()
+    return league or None
+
+
 def sync_demoted_turnarounds(existing: dict[str, dict]) -> None:
     """Syncs deteriorating markets in $0.00 Capital Defense quarantine to GitHub Issues by sport/league."""
     inc_db = ROOT / "data" / "shadow_incubator.sqlite3"
@@ -130,9 +145,17 @@ def sync_demoted_turnarounds(existing: dict[str, dict]) -> None:
     for lg, sc, seg_k, roi, pnl, games, reason in rows:
         by_league.setdefault(lg, []).append((sc, seg_k, roi, pnl, games, reason))
 
+    open_quarantine_leagues: set[str] = set()
+    for existing_title, existing_meta in existing.items():
+        if existing_meta.get("state") != "OPEN":
+            continue
+        existing_lg = _capital_defense_league(existing_title)
+        if existing_lg is not None:
+            open_quarantine_leagues.add(existing_lg)
+
     for lg, segs in by_league.items():
         title = f"[CAPITAL DEFENSE] Multi-AI Turnaround: {lg} Quarantine ({len(segs)} segments)"
-        if title in existing:
+        if title in existing or str(lg) in open_quarantine_leagues:
             continue
         body = (
             f"## Capital Defense & Incubator Turnaround: {lg}\n\n"
