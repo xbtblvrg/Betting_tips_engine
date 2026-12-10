@@ -1,15 +1,15 @@
 # Live Stake market coverage
 
-Checked: 2026-12-10T18:04:36.945427+00:00
+Checked: 2026-12-10T18:22:54.964785+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
 | League | Observed titles | Activity unverified | Offered now | Complete 10/10 | Incomplete offered | Evaluated | Funding supported | Ready now | Issued today |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | NFL | 72 | 1 | 60 | 0 | 60 | 39 | 3 | 0 | 6 |
-| NHL | 67 | 5 | 60 | 0 | 60 | 41 | 2 | 2 | 6 |
+| NHL | 67 | 5 | 60 | 0 | 60 | 41 | 2 | 0 | 6 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
-| NBA | 173 | 3 | 163 | 0 | 163 | 83 | 3 | 2 | 5 |
+| NBA | 173 | 3 | 163 | 0 | 163 | 83 | 3 | 0 | 5 |
 | WNBA | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 
 Current stages require outcome-level evidence; original issuance, settlement and feedback are explicitly historical. 10/10 records observed execution, not proven profitability or automatic model promotion.
@@ -191,7 +191,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | team turnovers | swishMarkets.teamProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/94 | activity_unverified 0/94 | activity_unverified 0/94 | activity_unverified 0/94 | activity_unverified 0/94 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - 1x2 | standard | half_1 | offered_now | 0/10 | not_observed 0/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/30 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Asian Handicap | standard | half_1 | offered_now | 5/10 | partial 8/24 | verified 24/24 | partial 8/24 | partial 8/24 | partial 8/24 | verified 8/8 | verified 8/8 | verified 29/29 | verified 22/22 | partial 22/23 | 6 |
-| NFL | 1st Half - Asian Total | standard | half_1 | offered_now | 3/10 | partial 7/24 | verified 24/24 | partial 7/24 | partial 7/24 | partial 7/24 | verified 7/7 | verified 7/7 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NFL | 1st Half - Asian Total | standard | half_1 | offered_now | 3/10 | partial 6/24 | verified 24/24 | partial 6/24 | partial 6/24 | partial 6/24 | verified 6/6 | verified 6/6 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Draw No Bet | standard | half_1 | offered_now | 0/10 | not_observed 0/20 | not_observed 0/20 | not_observed 0/20 | not_observed 0/20 | not_observed 0/20 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Odd/Even | standard | half_1 | offered_now | 1/10 | not_observed 0/20 | verified 20/20 | not_observed 0/20 | not_observed 0/20 | not_observed 0/20 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Quarter - 1x2 | standard | quarter_1 | offered_now | 1/10 | not_observed 0/27 | verified 27/27 | not_observed 0/27 | not_observed 0/27 | not_observed 0/27 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
@@ -260,7 +260,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NFL | Will There be Overtime | standard | regulation | offered_now | 6/10 | partial 11/14 | verified 14/14 | verified 14/14 | verified 14/14 | verified 14/14 | verified 11/11 | verified 11/11 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | Winner (Incl. Overtime) | standard | full_game | offered_now | 7/10 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | verified 20/20 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | Winning Margin | standard | regulation | offered_now | 0/10 | not_observed 0/49 | not_observed 0/49 | not_observed 0/49 | not_observed 0/49 | not_observed 0/49 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NFL | 1st half anytime touchdown | swishMarkets.playerProps | half_1 | observed_activity_unverified | 0/10 | activity_unverified 0/492 | activity_unverified 0/492 | activity_unverified 0/492 | activity_unverified 0/492 | activity_unverified 0/492 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NFL | 1st half anytime touchdown | swishMarkets.playerProps | half_1 | observed_activity_unverified | 0/10 | activity_unverified 0/820 | activity_unverified 0/820 | activity_unverified 0/820 | activity_unverified 0/820 | activity_unverified 0/820 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 1st Goal | standard | regulation | offered_now | 0/10 | not_observed 0/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 1st Period - 1st Goal | standard | period_1 | offered_now | 0/10 | not_observed 0/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 1st Period - 1x2 | standard | period_1 | offered_now | 3/10 | not_observed 0/33 | verified 33/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/33 | not_observed 0/0 | not_observed 0/0 | verified 12/12 | verified 12/12 | awaiting_measurement 12/13 | 0 |
@@ -299,7 +299,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | Chicago Blackhawks Total | standard | regulation | offered_now | 3/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Columbus Blue Jackets Total | standard | regulation | offered_now | 3/10 | partial 5/6 | verified 6/6 | partial 5/6 | partial 5/6 | partial 5/6 | verified 5/5 | verified 5/5 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NHL | Correct Score | standard | regulation | offered_now | 0/10 | not_observed 0/407 | not_observed 0/407 | not_observed 0/407 | not_observed 0/407 | not_observed 0/407 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NHL | Double Chance | standard | regulation | offered_now | 7/10 | partial 27/33 | verified 33/33 | verified 33/33 | verified 33/33 | partial 27/33 | verified 27/27 | verified 27/27 | verified 15/15 | verified 14/14 | partial 14/15 | 1 |
+| NHL | Double Chance | standard | regulation | offered_now | 7/10 | partial 28/33 | verified 33/33 | verified 33/33 | verified 33/33 | partial 28/33 | verified 28/28 | verified 28/28 | verified 15/15 | verified 14/14 | partial 14/15 | 1 |
 | NHL | Edmonton Oilers Total | standard | regulation | offered_now | 3/10 | partial 4/6 | verified 6/6 | partial 4/6 | partial 4/6 | partial 4/6 | verified 4/4 | verified 4/4 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | Florida Panthers Total | standard | regulation | offered_now | 7/10 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | verified 6/6 | not_observed 0/0 | not_observed 0/0 | partial 0/1 | 0 |
 | NHL | Handicap (Incl. Overtime and Penalties) | standard | full_game | offered_now | 5/10 | partial 38/98 | verified 98/98 | partial 38/98 | partial 38/98 | partial 38/98 | verified 38/38 | verified 38/38 | verified 28/28 | verified 28/28 | partial 28/29 | 0 |
