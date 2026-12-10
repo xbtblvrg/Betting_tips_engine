@@ -589,14 +589,51 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
             grad_map = load_graduated_markets(data_dir) or {}
         except Exception:
             grad_map = {}
+
+        def _syn_triples(key: Any, info: Any) -> set:
+            # Economic contract identity (LEAGUE, scope, equivalent family) used for re-graduation precedence.
+            out: set = set()
+            info_d = info if isinstance(info, dict) else {}
+            parts = str(key or '').split('|')
+            has_key_parts = len(parts) == 3
+            lg_v = str(info_d.get('league') or (parts[0] if has_key_parts else '') or '').upper().strip()
+            sc_v = str(info_d.get('scope') or (parts[1] if has_key_parts else '') or 'full_game').strip()
+            if not lg_v or not sc_v:
+                return out
+            fam_tokens = (
+                info_d.get('sub_family') or info_d.get('family'),
+                parts[2] if has_key_parts else None,
+            )
+            for tok in fam_tokens:
+                eq_v = _demotion_equiv_family(tok)
+                if eq_v:
+                    out.add((lg_v, sc_v, eq_v))
+            return out
+
+        # Re-graduation precedence is resolved on the economic contract, not only the literal key: a dormancy
+        # row booked under a sibling spelling (full_game:spreads, handicap, asian_lines:asian_handicap) is
+        # superseded by a strictly later graduation of the equivalent family in the same league/scope.
+        syn_grad_triple_ts: Dict[Tuple[str, str, str], float] = {}
+        for g_k, g_v in grad_map.items():
+            if not isinstance(g_v, dict):
+                continue
+            g_ep_t = _syn_epoch(g_v.get('graduated_at'))
+            if g_ep_t <= 0.0:
+                continue
+            for tr_g in _syn_triples(g_k, g_v):
+                syn_grad_triple_ts[tr_g] = max(syn_grad_triple_ts.get(tr_g, 0.0), g_ep_t)
         for s_k, s_info in synthetic.items():
             if not s_k:
                 continue
+            d_ep_s = _syn_epoch((s_info or {}).get('demoted_at'))
+            g_ep = 0.0
             g_info = grad_map.get(s_k)
             if isinstance(g_info, dict):
                 g_ep = _syn_epoch(g_info.get('graduated_at'))
-                if g_ep > 0.0 and g_ep > _syn_epoch((s_info or {}).get('demoted_at')):
-                    continue
+            for tr_s in _syn_triples(s_k, s_info):
+                g_ep = max(g_ep, syn_grad_triple_ts.get(tr_s, 0.0))
+            if g_ep > 0.0 and g_ep > d_ep_s:
+                continue
             result.add(s_k)
     return result
 

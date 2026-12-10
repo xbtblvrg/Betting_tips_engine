@@ -41,6 +41,27 @@ PRIORITY = {'source_refresh':0, 'model_restore':0, 'segment_restore':0, 'period_
     'research_watch':4}
 
 
+# Admission control: maximum number of simultaneously active (queued/retry/running)
+# learning_jobs per kind. Planners that mint a fresh key per pass (e.g. segment_repair)
+# would otherwise flood the single-worker queue faster than it can drain.
+QUEUE_DEPTH_CAPS = {'segment_repair': 40}
+ACTIVE_QUEUE_STATUSES = ('queued', 'retry', 'running')
+
+
+def _queue_depth_cap_reached(conn, kind, job_id, status):
+    """True when inserting a NEW active job of `kind` would exceed its queue-depth cap."""
+    cap = QUEUE_DEPTH_CAPS.get(kind)
+    if cap is None or status not in ACTIVE_QUEUE_STATUSES:
+        return False
+    if conn.execute('SELECT 1 FROM learning_jobs WHERE id=?', (job_id,)).fetchone():
+        return False
+    active = conn.execute(
+        "SELECT COUNT(*) FROM learning_jobs WHERE kind=? AND status IN ('queued','retry','running')",
+        (kind,),
+    ).fetchone()[0]
+    return int(active or 0) >= cap
+
+
 FAST_TRACK_KINDS = frozenset((
     'runtime_exception_auto_repair',
     'autonomous_code_healing',
@@ -222,12 +243,16 @@ class LearningWorker:
         stamp=utcnow().isoformat();id=hashlib.sha256(f'{kind}:{key}'.encode()).hexdigest()[:24]
         league_val = league or ''
         if conn is not None:
+            if _queue_depth_cap_reached(conn, kind, id, status):
+                return id
             conn.execute('INSERT OR IGNORE INTO learning_jobs(id,kind,league,status,created_at,updated_at,next_attempt,payload) VALUES (?,?,?,?,?,?,?,?)',
                          (id,kind,league_val,status,stamp,stamp,stamp,json.dumps(payload or {})))
             return id
         for attempt in range(10):
             try:
                 with self.store.db() as c:
+                    if _queue_depth_cap_reached(c, kind, id, status):
+                        return id
                     c.execute('INSERT OR IGNORE INTO learning_jobs(id,kind,league,status,created_at,updated_at,next_attempt,payload) VALUES (?,?,?,?,?,?,?,?)',
                               (id,kind,league_val,status,stamp,stamp,stamp,json.dumps(payload or {})))
                 return id
