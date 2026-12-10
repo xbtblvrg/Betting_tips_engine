@@ -291,9 +291,12 @@ def _contract(tip):
         side=tip['side']
         if kind=='winner_total':
             parts=side.split('_')
-            if len(parts)!=2 or parts[0] not in ('home','away') or parts[1] not in ('over','under'):
+            # Three-way '1x2 & Total' titles carry a Draw leg; markets._stake_joint_side
+            # emits 'draw_over'/'draw_under' for it. Two-way titles never have a draw.
+            legs=('home','away','draw') if title.startswith('1x2') else ('home','away')
+            if len(parts)!=2 or parts[0] not in legs or parts[1] not in ('over','under'):
                 raise ValueError('side_or_line_mismatch')
-            prefix=tip[parts[0]]+' & '+parts[1].title()
+            prefix=('Draw' if parts[0]=='draw' else tip[parts[0]])+' & '+parts[1].title()
         else:
             if side not in ('over','under','exact'):raise ValueError('side_or_line_mismatch')
             prefix=side.title()

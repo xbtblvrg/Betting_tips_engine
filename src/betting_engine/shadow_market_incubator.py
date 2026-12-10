@@ -614,6 +614,14 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
         # row booked under a sibling spelling (full_game:spreads, handicap, asian_lines:asian_handicap) is
         # superseded by a strictly later graduation of the equivalent family in the same league/scope.
         syn_grad_triple_ts: Dict[Tuple[str, str, str], float] = {}
+        # Per-alias graduation timestamps (same canonical alias expansion as _get_demoted_segments_impl) so a
+        # dormancy row booked under any canonical alias spelling of a later re-graduated contract is superseded.
+        syn_grad_alias_ts: Dict[str, float] = {}
+        try:
+            from .contracts import canonical_segment_aliases as _syn_cs_aliases
+        except Exception as _sw_exc:
+            trace_swallowed('shadow_market_incubator', 'get_demoted_segments:alias_import', _sw_exc)
+            _syn_cs_aliases = None
         for g_k, g_v in grad_map.items():
             if not isinstance(g_v, dict):
                 continue
@@ -622,6 +630,19 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
                 continue
             for tr_g in _syn_triples(g_k, g_v):
                 syn_grad_triple_ts[tr_g] = max(syn_grad_triple_ts.get(tr_g, 0.0), g_ep_t)
+            syn_grad_alias_ts[str(g_k)] = max(syn_grad_alias_ts.get(str(g_k), 0.0), g_ep_t)
+            if _syn_cs_aliases is not None:
+                try:
+                    g_lg_a = str(g_v.get('league') or '')
+                    g_sc_a = str(g_v.get('scope') or 'full_game')
+                    g_sf_a = str(g_v.get('sub_family') or g_v.get('family') or '').split(':')[-1]
+                    if g_lg_a and g_sc_a and g_sf_a:
+                        for al_k in _syn_cs_aliases(g_lg_a, g_sc_a, g_sf_a):
+                            if g_sf_a in ('home_total', 'away_total') and str(al_k).endswith(('|team_total', ':team_total')):
+                                continue
+                            syn_grad_alias_ts[al_k] = max(syn_grad_alias_ts.get(al_k, 0.0), g_ep_t)
+                except Exception as _sw_exc:
+                    trace_swallowed('shadow_market_incubator', 'get_demoted_segments:alias_expand', _sw_exc)
         for s_k, s_info in synthetic.items():
             if not s_k:
                 continue
@@ -630,6 +651,7 @@ def get_demoted_segments(data_dir: Path = DATA) -> set:
             g_info = grad_map.get(s_k)
             if isinstance(g_info, dict):
                 g_ep = _syn_epoch(g_info.get('graduated_at'))
+            g_ep = max(g_ep, syn_grad_alias_ts.get(s_k, 0.0))
             for tr_s in _syn_triples(s_k, s_info):
                 g_ep = max(g_ep, syn_grad_triple_ts.get(tr_s, 0.0))
             if g_ep > 0.0 and g_ep > d_ep_s:
