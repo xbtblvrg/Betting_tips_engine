@@ -285,10 +285,13 @@ class Polymarket:
         # Weekly-cadence football (NFL and college) needs the 72h window; a 48h
         # default silently drops Saturday/Sunday slates discovered mid-week.
         weekly_football=('NFL','NCAAF')
+        # Tennis slates are sparse (off-season exhibitions, single-venue finals);
+        # a 48h default silently drops every game when the next round is 2-3 days out.
+        sparse_slate=frozenset(weekly_football)|_TENNIS_LEAGUES
         def horizon_for(league):
             if isinstance(horizon, dict):
-                return float(horizon.get(league, 72 if league in weekly_football else 48))
-            if league in weekly_football and horizon == 48:
+                return float(horizon.get(league, 72 if league in sparse_slate else 48))
+            if league in sparse_slate and horizon == 48:
                 return 72.0
             return float(horizon)
         markets=[];issues=[];events=[]
