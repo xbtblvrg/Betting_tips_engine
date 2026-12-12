@@ -603,7 +603,7 @@ def decompose_market(market_record: Dict[str, Any], league: str, fixture_id: str
                     metadata={'winning_margin_band': o_name}
                 ))
 
-        elif 'overtime' in s or 'will there be overtime' in s:
+        elif ('overtime' in clean_name.lower() or 'will there be overtime' in s) and '&' not in s:
             sub_fam = 'overtime'
             for out in outcomes:
                 o_name = str(out.get('name') or '')
@@ -671,7 +671,7 @@ def decompose_market(market_record: Dict[str, Any], league: str, fixture_id: str
                     metadata={}
                 ))
 
-        elif 'halftime/fulltime' in s:
+        elif 'halftime/fulltime' in s and league in ('MLS', 'EPL', 'UCL', 'UEL', 'LALIGA', 'BUNDESLIGA', 'SERIEA'):
             sub_fam = 'halftime_fulltime'
             for out in outcomes:
                 o_name = str(out.get('name') or '')
@@ -693,7 +693,7 @@ def decompose_market(market_record: Dict[str, Any], league: str, fixture_id: str
                     metadata={'ht_ft_selection': o_name}
                 ))
 
-        elif '1x2' in s or '3-way' in s or 'three way' in s or 'winner' in s or 'moneyline' in s:
+        elif ('&' not in s) and ('1x2' in s or '3-way' in s or 'three way' in s or 'winner' in s or 'moneyline' in s):
             sub_fam = 'three_way' if ('1x2' in s or '3-way' in s or len(outcomes) == 3) else 'moneyline'
             for idx, out in enumerate(outcomes):
                 o_name = str(out.get('name') or '')

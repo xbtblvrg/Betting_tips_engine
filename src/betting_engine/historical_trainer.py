@@ -702,6 +702,22 @@ class HistoricalCandidateTrainer:
             sc_sel = "scope" if 'scope' in tbl_cols else f"'{scope}' as scope"
             dedup_key_expr = "CASE WHEN gid IS NOT NULL THEN gid ELSE COALESCE(selection, '') || '|' || COALESCE(date(cap_ts), '') END"
 
+            # Exclude legacy misclassified/misgraded exotic shadow rows from Tier 1 model training
+            clean_sql_parts = [
+                "COALESCE(side, '') != 'exact'",
+                "NOT (COALESCE(sub_family, '') = 'team_total' AND (COALESCE(selection, '') LIKE '%&%' OR COALESCE(side, '') NOT IN ('over', 'under')))",
+                "NOT (COALESCE(sub_family, '') IN ('spreads', 'alternative_spread') AND (COALESCE(selection, '') GLOB '*([0-9]*:[0-9]*)*' OR LOWER(TRIM(COALESCE(selection, ''))) LIKE 'draw%' OR COALESCE(side, '') NOT IN ('home', 'away')))",
+                "NOT (COALESCE(sub_family, '') = 'set_handicap' AND TRIM(COALESCE(selection, '')) GLOB '[0-9]*:[0-9]*')",
+                "NOT (COALESCE(sub_family, '') = 'halftime_fulltime' AND league NOT IN ('EPL', 'UCL', 'UEL', 'MLS', 'LALIGA', 'BUNDESLIGA', 'SERIEA'))",
+            ]
+            if 'raw_market_name' in tbl_cols:
+                clean_sql_parts.extend([
+                    "LOWER(COALESCE(raw_market_name, '')) NOT LIKE '%over-exact-under%'",
+                    "NOT (COALESCE(sub_family, '') = 'team_total' AND LOWER(COALESCE(raw_market_name, '')) LIKE '%winner%')",
+                    "NOT (COALESCE(sub_family, '') = 'set_handicap' AND (LOWER(COALESCE(raw_market_name, '')) LIKE '%correct score%' OR LOWER(COALESCE(raw_market_name, '')) LIKE '%to win a set%'))",
+                ])
+            clean_sql = " AND ".join(clean_sql_parts)
+
             query = f"""
                 SELECT selection, line, odds, model_prob, market_prob, side, result, pnl, cap_ts, scope, gid, settle_ts
                 FROM (
@@ -713,7 +729,7 @@ class HistoricalCandidateTrainer:
                     FROM (
                         SELECT {gid_sel}, selection, line, odds, model_prob, market_prob, side, result, pnl, {cap_sel}, {sc_sel}, {settle_sel}
                         FROM incubated_wagers
-                        WHERE {' AND '.join(conditions)} AND ({' OR '.join(family_filters)})
+                        WHERE {' AND '.join(conditions)} AND ({' OR '.join(family_filters)}) AND ({clean_sql})
                         ORDER BY rowid DESC LIMIT 12000
                     )
                 )
@@ -750,7 +766,7 @@ class HistoricalCandidateTrainer:
                             SELECT {gid_sel}, selection, line, odds, model_prob, market_prob, side, result, pnl, {cap_sel}, {sc_sel}, {settle_sel}
                             FROM incubated_wagers
                             WHERE league = ? AND status = 'settled' AND result IN ('won', 'lost')
-                              AND (family = 'totals' OR sub_family = 'totals')
+                              AND (family = 'totals' OR sub_family = 'totals') AND ({clean_sql})
                             ORDER BY rowid DESC LIMIT 4000
                         )
                     ) WHERE rn = 1 ORDER BY settle_ts ASC, cap_ts ASC
@@ -774,7 +790,7 @@ class HistoricalCandidateTrainer:
                             FROM incubated_wagers
                             WHERE league = ? AND status = 'settled' AND result IN ('won', 'lost')
                               AND (family = 'spreads' OR sub_family = 'spreads')
-                              AND ABS(COALESCE(line, 0.0)) <= 2.5
+                              AND ABS(COALESCE(line, 0.0)) <= 2.5 AND ({clean_sql})
                             ORDER BY rowid DESC LIMIT 4000
                         )
                     ) WHERE rn = 1 ORDER BY settle_ts ASC, cap_ts ASC

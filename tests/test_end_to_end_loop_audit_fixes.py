@@ -618,3 +618,239 @@ def test_nhl_starting_goalie_forecast_adjustment_and_shrinkage(tmp_path):
     assert (fc_edge.margin - fc_base.margin) <= 0.45 + 1e-9
     assert 0.02 <= fc_edge.home_probability <= 0.98
     assert any("NHL starting goalie adjustment applied" in w for w in fc_edge.warnings)
+
+
+def test_market_decomposer_blocks_exotic_contamination():
+    """Verify market_decomposer never routes 3-way Over-Exact-Under, Winner & Total combos,
+    3-way European soccer handicaps (a:b), or Tennis Correct Score / To Win a Set into
+    2-way totals, team_total, spreads, or set_handicap."""
+    from betting_engine.market_decomposer import decompose_market
+
+    # 1. Total (Over-Exact-Under) must NOT emit into 2-way totals
+    m_exact = {
+        "name": "Total (Over-Exact-Under)",
+        "outcomes": [
+            {"name": "Over 221", "odds": 1.95},
+            {"name": "Exact 221", "odds": 35.0},
+            {"name": "Under 221", "odds": 1.95},
+        ],
+    }
+    assert decompose_market(m_exact, league="NBA", fixture_id="f1") == []
+
+    # 2. Winner & Total must NOT emit into team_total
+    m_wt = {
+        "name": "Winner & Total (Incl. Overtime)",
+        "outcomes": [
+            {"name": "Lamar Cardinals & Under 167.5", "odds": 17.0},
+            {"name": "Oregon State Beavers & Over 167.5", "odds": 2.4},
+        ],
+    }
+    assert decompose_market(m_wt, league="NCAAM", fixture_id="f2") == []
+
+    # 3. 3-way European soccer handicap (a:b) must NOT emit into 2-way spreads
+    m_ehcp = {
+        "name": "2nd Half - Handicap",
+        "outcomes": [
+            {"name": "Cagliari (0:2)", "odds": 1.05},
+            {"name": "Draw (2:0)", "odds": 11.0},
+            {"name": "Venezia (2:0)", "odds": 28.0},
+        ],
+    }
+    assert decompose_market(m_ehcp, league="SERIEA", fixture_id="f3") == []
+
+    # 4. Tennis Correct Score & To Win a Set must NOT emit into set_handicap
+    m_cs = {
+        "name": "1st Set - Correct Score",
+        "outcomes": [{"name": "4:6", "odds": 11.0}, {"name": "6:4", "odds": 5.5}],
+    }
+    assert decompose_market(m_cs, league="ATP", fixture_id="f4") == []
+
+    m_winset = {
+        "name": "Zhukov, Maxim to Win a Set",
+        "outcomes": [{"name": "Yes", "odds": 1.08}, {"name": "No", "odds": 11.0}],
+    }
+    assert decompose_market(m_winset, league="CHALLENGER", fixture_id="f5") == []
+
+    # 5. Control: genuine 2-way markets STILL decompose cleanly
+    m_tot = {
+        "name": "Total (Incl. Overtime)",
+        "specifiers": "total=221.5",
+        "outcomes": [{"name": "Over 221.5", "odds": 1.91}, {"name": "Under 221.5", "odds": 1.91}],
+    }
+    c_tot = decompose_market(m_tot, league="NBA", fixture_id="f6")
+    assert len(c_tot) == 2 and all(c.sub_family == "totals" for c in c_tot)
+
+    m_sh = {
+        "name": "1st Set - Games Handicap",
+        "specifiers": "hcp=-1.5",
+        "outcomes": [{"name": "Alcaraz (-1.5)", "odds": 1.85}, {"name": "Sinner (+1.5)", "odds": 1.95}],
+    }
+    c_sh = decompose_market(m_sh, league="ATP", fixture_id="f7")
+    assert len(c_sh) == 2 and all(c.sub_family == "set_handicap" for c in c_sh)
+
+
+def test_shadow_settlement_ground_truth_exact_and_exotics(tmp_path):
+    """Anti-tautological settlement test against real historical score scenarios:
+    - NBA 116-101 (sum=217): Exact 221 MUST be 'lost' (-1.0), Exact 217 MUST be 'won' (+34.0)
+    - NCAAM 117-90: Winner & Total misrouted into team_total MUST fail closed (remain open, not 'won')
+    - SERIEA 0-0: European 3-way Handicap 'Venezia (2:0)' MUST fail closed (not 'won')
+    - ATP: '1st Set - Correct Score' '4:6' in set_handicap MUST fail closed (not 'won')"""
+    import sqlite3
+    from datetime import datetime, timezone
+    from betting_engine.domain import Game
+    from betting_engine.shadow_market_incubator import ShadowMarketIncubator
+
+    inc_db = tmp_path / "shadow_incubator.sqlite3"
+    inc = ShadowMarketIncubator(data_dir=tmp_path, db_path=inc_db)
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    with sqlite3.connect(inc_db) as c:
+        rows = [
+            # Exact 221 on 116-101 (217) -> MUST BE LOST
+            ("w_ex_lose", "NBA:1", "NBA:1", "NBA", "full_game", "american_derivatives", "totals",
+             "Total (Over-Exact-Under)", "Exact 221", "exact", 221.0, 35.0, 0.35, 0.0, 0.0286, 0.5, 25, now_iso, "open", "tournament_challenger"),
+            # Exact 217 on 116-101 (217) -> MUST BE WON
+            ("w_ex_win", "NBA:1", "NBA:1", "NBA", "full_game", "american_derivatives", "totals",
+             "Total (Over-Exact-Under)", "Exact 217", "exact", 217.0, 35.0, 0.04, 0.0, 0.0286, 0.4, 25, now_iso, "open", "tournament_challenger"),
+            # Winner & Total in team_total on 117-90 -> MUST FAIL CLOSED (NOT WON)
+            ("w_combo", "NCAAM:1", "NCAAM:1", "NCAAM", "full_game", "american_derivatives", "team_total",
+             "Winner & Total (Incl. Overtime)", "Lamar Cardinals & Under 167.5", "under", 167.5, 17.0, 0.55, 0.0, 0.058, 0.5, 25, now_iso, "open", "gap_market"),
+            # European 3-way handicap Venezia (2:0) on 0-0 -> MUST FAIL CLOSED (NOT WON)
+            ("w_ehcp", "SERIEA:1", "SERIEA:1", "SERIEA", "full_game", "american_derivatives", "spreads",
+             "Handicap", "Venezia (2:0)", "away", 2.0, 28.0, 0.40, 0.0, 0.035, 0.5, 25, now_iso, "open", "gap_market"),
+            # Tennis Correct Score 4:6 in set_handicap -> MUST FAIL CLOSED (NOT WON)
+            ("w_tcs", "ATP:1", "ATP:1", "ATP", "full_game", "tennis_sets", "set_handicap",
+             "1st Set - Correct Score", "4:6", "away", 4.0, 11.0, 0.30, 0.0, 0.09, 0.5, 25, now_iso, "open", "gap_market"),
+        ]
+        c.executemany(
+            """
+            INSERT INTO incubated_wagers (
+                id, fixture_id, game_id, league, scope, family, sub_family, raw_market_name,
+                selection, side, line, odds, model_prob, push_prob, market_prob, ev,
+                dynamic_sample_power_req, captured_at, status, cohort
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        c.commit()
+
+    games = [
+        Game(id="NBA:1", league="NBA", start=now_iso, home="HomeA", away="AwayA", home_id="HA", away_id="AA",
+             home_abbr="HA", away_abbr="AA", state="final", season=2026, home_score=116, away_score=101),
+        Game(id="NCAAM:1", league="NCAAM", start=now_iso, home="Oregon State Beavers", away="Lamar Cardinals", home_id="OS", away_id="LC",
+             home_abbr="OS", away_abbr="LC", state="final", season=2026, home_score=117, away_score=90),
+        Game(id="SERIEA:1", league="SERIEA", start=now_iso, home="Cagliari", away="Venezia", home_id="CAG", away_id="VEN",
+             home_abbr="CAG", away_abbr="VEN", state="final", season=2026, home_score=0, away_score=0),
+        Game(id="ATP:1", league="ATP", start=now_iso, home="Player A", away="Player B", home_id="PA", away_id="PB",
+             home_abbr="PA", away_abbr="PB", state="final", season=2026, home_score=10, away_score=10),
+    ]
+    inc.settle_incubated_wagers(games, as_of=now_iso)
+
+    with sqlite3.connect(inc_db) as c:
+        res = dict(c.execute("SELECT id, status || ':' || COALESCE(result, '') || ':' || COALESCE(CAST(pnl AS TEXT), '') FROM incubated_wagers").fetchall())
+    assert res["w_ex_lose"].startswith("settled:lost:-1.0")
+    assert res["w_ex_win"].startswith("settled:won:34.0")
+    assert res["w_combo"].startswith("open:")
+    assert res["w_ehcp"].startswith("open:")
+    assert res["w_tcs"].startswith("open:")
+
+
+def test_clean_wager_filter_and_recalibrated_at_protection(tmp_path):
+    """Verify HistoricalCandidateTrainer excludes contaminated rows and diagnose_and_repair
+    does not overwrite recalibrated_at for active incubating_with_new_model segments or within 72h cooldown."""
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    from betting_engine.historical_trainer import HistoricalCandidateTrainer
+    from betting_engine.shadow_market_incubator import ShadowMarketIncubator
+
+    inc_db = tmp_path / "shadow_incubator.sqlite3"
+    inc = ShadowMarketIncubator(data_dir=tmp_path, db_path=inc_db)
+    t0 = datetime(2026, 12, 1, 18, 0, tzinfo=timezone.utc)
+    now_iso = (t0 + timedelta(days=5)).isoformat()
+
+    with sqlite3.connect(inc_db) as c:
+        # 25 legacy baseline losing wagers + 8 post-admission winning wagers on NHL|full_game|totals
+        # (actively incubating_with_new_model -> NOT evicted by evaluate_tier2_lifecycle, MUST BE SKIPPED by diagnose_and_repair)
+        # + 25 clean losing wagers on NBA|full_game|totals (NOT incubating_with_new_model -> repaired once, then 72h cooldown)
+        # + 5 contaminated Exact rows on NBA|full_game|totals -> MUST BE EXCLUDED by HistoricalCandidateTrainer
+        admit_iso = (t0 + timedelta(days=2)).isoformat()
+        for i in range(25):
+            ts = (t0 + timedelta(hours=i)).isoformat()
+            c.execute(
+                """
+                INSERT INTO incubated_wagers (
+                    id, fixture_id, game_id, league, scope, family, sub_family, raw_market_name,
+                    selection, side, line, odds, model_prob, push_prob, market_prob, ev,
+                    dynamic_sample_power_req, captured_at, status, settled_at, result, pnl, brier_model, brier_market, cohort, model_id
+                ) VALUES (?, ?, ?, 'NHL', 'full_game', 'totals', 'totals', 'Total', 'Over 5.5', 'over', 5.5, 1.91,
+                          0.60, 0.0, 0.50, 0.05, 25, ?, 'settled', ?, 'lost', -1.0, 0.36, 0.25, 'gap_market', 'baseline')
+                """,
+                (f"nhl_{i}", f"nhl_g_{i}", f"nhl_g_{i}", ts, ts),
+            )
+            c.execute(
+                """
+                INSERT INTO incubated_wagers (
+                    id, fixture_id, game_id, league, scope, family, sub_family, raw_market_name,
+                    selection, side, line, odds, model_prob, push_prob, market_prob, ev,
+                    dynamic_sample_power_req, captured_at, status, settled_at, result, pnl, brier_model, brier_market, cohort
+                ) VALUES (?, ?, ?, 'NBA', 'full_game', 'totals', 'totals', 'Total', 'Over 220.5', 'over', 220.5, 1.91,
+                          0.60, 0.0, 0.50, 0.05, 25, ?, 'settled', ?, 'lost', -1.0, 0.36, 0.25, 'gap_market')
+                """,
+                (f"nba_{i}", f"nba_g_{i}", f"nba_g_{i}", ts, ts),
+            )
+        for k in range(8):
+            ts = (t0 + timedelta(days=3, hours=k)).isoformat()
+            c.execute(
+                """
+                INSERT INTO incubated_wagers (
+                    id, fixture_id, game_id, league, scope, family, sub_family, raw_market_name,
+                    selection, side, line, odds, model_prob, push_prob, market_prob, ev,
+                    dynamic_sample_power_req, captured_at, status, settled_at, result, pnl, brier_model, brier_market, cohort, model_id
+                ) VALUES (?, ?, ?, 'NHL', 'full_game', 'totals', 'totals', 'Total', 'Over 5.5', 'over', 5.5, 1.91,
+                          0.58, 0.0, 0.50, 0.05, 25, ?, 'settled', ?, 'won', 0.91, 0.17, 0.25, 'tournament_challenger', 'nhl_new_cand_1')
+                """,
+                (f"nhl_new_{k}", f"nhl_ng_{k}", f"nhl_ng_{k}", ts, ts),
+            )
+        for j in range(5):
+            ts = (t0 + timedelta(hours=30 + j)).isoformat()
+            c.execute(
+                """
+                INSERT INTO incubated_wagers (
+                    id, fixture_id, game_id, league, scope, family, sub_family, raw_market_name,
+                    selection, side, line, odds, model_prob, push_prob, market_prob, ev,
+                    dynamic_sample_power_req, captured_at, status, settled_at, result, pnl, brier_model, brier_market, cohort
+                ) VALUES (?, ?, ?, 'NBA', 'full_game', 'totals', 'totals', 'Total (Over-Exact-Under)', 'Exact 221', 'exact', 221.0, 35.0,
+                          0.40, 0.0, 0.03, 0.50, 25, ?, 'settled', ?, 'won', 34.0, 0.36, 0.94, 'gap_market')
+                """,
+                (f"nba_ex_{j}", f"nba_ex_g_{j}", f"nba_ex_g_{j}", ts, ts),
+            )
+        c.execute(
+            """
+            INSERT INTO demoted_markets (
+                id, segment_key, league, scope, family, sub_family, demoted_at,
+                rolling_roi, rolling_pnl, games, reason, stats, incubated_model_id,
+                model_archetype, historical_roi, historical_brier_delta, historical_sample_size,
+                incubation_phase, admitted_to_incubator_at
+            ) VALUES ('d_nhl', 'NHL|full_game|totals', 'NHL', 'full_game', 'totals', 'totals', ?, -0.1, -2.0, 10, 'test', '{}', 'nhl_new_cand_1', 'copula_test', 0.08, 0.01, 50, 'incubating_with_new_model', ?)
+            """,
+            (t0.isoformat(), admit_iso),
+        )
+        c.commit()
+
+    # 1. HistoricalCandidateTrainer must exclude the 5 Exact rows (only 25 clean rows returned)
+    trainer = HistoricalCandidateTrainer(db_path=inc_db)
+    nba_rows = trainer._fetch_settled_wagers("NBA", "full_game", "totals")
+    assert len(nba_rows) == 25
+    assert all(r[5] != "exact" for r in nba_rows)
+
+    # 2. diagnose_and_repair must SKIP NHL (incubating_with_new_model), repair NBA once, then respect 72h cooldown
+    rep1 = inc.diagnose_and_repair_stuck_incubator_markets(min_samples=20, as_of=now_iso)
+    seg_keys_1 = {r["segment_key"] for r in rep1}
+    assert "NHL|full_game|totals" not in seg_keys_1
+    assert "NBA|full_game|totals" in seg_keys_1
+
+    # Calling again 1 hour later must NOT overwrite recalibrated_at (72h cooldown)
+    rep2 = inc.diagnose_and_repair_stuck_incubator_markets(
+        min_samples=20, as_of=(t0 + timedelta(days=5, hours=1)).isoformat()
+    )
+    assert rep2 == []
