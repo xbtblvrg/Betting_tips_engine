@@ -178,31 +178,40 @@ def decompose_market(market_record: Dict[str, Any], league: str, fixture_id: str
             ))
 
     elif is_asian and is_total:
-        for out in outcomes:
-            o_name = str(out.get('name') or '')
-            odds = float(out.get('odds') or 2.0)
-            line = extract_line(raw_name, specifiers, o_name)
-            side = 'over' if 'over' in o_name.lower() else ('under' if 'under' in o_name.lower() else 'exact')
-            contracts.append(DecomposedContract(
-                raw_market_name=raw_name,
-                league=league,
-                fixture_id=fixture_id,
-                scope=scope,
-                family='asian_lines',
-                sub_family='asian_total',
-                mathematical_model='split_distribution_total',
-                line=line,
-                side=side,
-                selection=o_name,
-                odds=odds,
-                specifiers=specifiers,
-                dynamic_sample_power_req=max(20, int(20 * math.sqrt(max(0.1, odds - 1.0)))),
-                metadata={'is_quarter_line': line is not None and abs(round(line * 4) % 2) == 1}
-            ))
+        if 'exact' not in s:
+            for out in outcomes:
+                o_name = str(out.get('name') or '')
+                o_low = o_name.lower()
+                if 'over' in o_low:
+                    side = 'over'
+                elif 'under' in o_low:
+                    side = 'under'
+                else:
+                    continue
+                odds = float(out.get('odds') or 2.0)
+                line = extract_line(raw_name, specifiers, o_name)
+                contracts.append(DecomposedContract(
+                    raw_market_name=raw_name,
+                    league=league,
+                    fixture_id=fixture_id,
+                    scope=scope,
+                    family='asian_lines',
+                    sub_family='asian_total',
+                    mathematical_model='split_distribution_total',
+                    line=line,
+                    side=side,
+                    selection=o_name,
+                    odds=odds,
+                    specifiers=specifiers,
+                    dynamic_sample_power_req=max(20, int(20 * math.sqrt(max(0.1, odds - 1.0)))),
+                    metadata={'is_quarter_line': line is not None and abs(round(line * 4) % 2) == 1}
+                ))
 
     # Family 2: Tennis Set Markets
     elif league in ('ATP', 'WTA', 'CHALLENGER') and ('set' in s or 'games' in s or 'double result' in s or 'nil' in s):
-        if 'double result' in s:
+        if 'correct score' in s or 'to win a set' in s or 'exact' in s:
+            sub_fam = None
+        elif 'double result' in s:
             sub_fam = 'double_result'
         elif 'nil' in s:
             sub_fam = 'set_to_nil'
@@ -210,43 +219,46 @@ def decompose_market(market_record: Dict[str, Any], league: str, fixture_id: str
             sub_fam = 'set_winner'
         elif 'total' in s:
             sub_fam = 'set_totals'
-        else:
+        elif 'handicap' in s or 'spread' in s:
             sub_fam = 'set_handicap'
-        for idx, out in enumerate(outcomes):
-            o_name = str(out.get('name') or '')
-            odds = float(out.get('odds') or 2.0)
-            line = extract_line(raw_name, specifiers, o_name)
-            s_low = o_name.lower()
-            if sub_fam == 'double_result':
-                side = o_name.strip()
-            elif sub_fam == 'set_to_nil':
-                side = 'yes' if 'yes' in s_low else 'no'
-            elif 'over' in s_low:
-                side = 'over'
-            elif 'under' in s_low:
-                side = 'under'
-            elif '1' in o_name or 'home' in s_low or (len(outcomes) == 2 and idx == 0):
-                side = 'home'
-            elif '2' in o_name or 'away' in s_low or (len(outcomes) == 2 and idx == 1):
-                side = 'away'
-            else:
-                side = 'home' if idx == 0 else 'away'
-            contracts.append(DecomposedContract(
-                raw_market_name=raw_name,
-                league=league,
-                fixture_id=fixture_id,
-                scope=scope,
-                family='tennis_sets',
-                sub_family=sub_fam,
-                mathematical_model='markov_chain_service_hold',
-                line=line,
-                side=side,
-                selection=o_name,
-                odds=odds,
-                specifiers=specifiers,
-                dynamic_sample_power_req=max(25, int(25 * math.sqrt(max(0.1, odds - 1.0)))),
-                metadata={'tennis_scope': scope}
-            ))
+        else:
+            sub_fam = None
+        if sub_fam is not None:
+            for idx, out in enumerate(outcomes):
+                o_name = str(out.get('name') or '')
+                odds = float(out.get('odds') or 2.0)
+                line = extract_line(raw_name, specifiers, o_name)
+                s_low = o_name.lower()
+                if sub_fam == 'double_result':
+                    side = o_name.strip()
+                elif sub_fam == 'set_to_nil':
+                    side = 'yes' if 'yes' in s_low else 'no'
+                elif 'over' in s_low:
+                    side = 'over'
+                elif 'under' in s_low:
+                    side = 'under'
+                elif '1' in o_name or 'home' in s_low or (len(outcomes) == 2 and idx == 0):
+                    side = 'home'
+                elif '2' in o_name or 'away' in s_low or (len(outcomes) == 2 and idx == 1):
+                    side = 'away'
+                else:
+                    side = 'home' if idx == 0 else 'away'
+                contracts.append(DecomposedContract(
+                    raw_market_name=raw_name,
+                    league=league,
+                    fixture_id=fixture_id,
+                    scope=scope,
+                    family='tennis_sets',
+                    sub_family=sub_fam,
+                    mathematical_model='markov_chain_service_hold',
+                    line=line,
+                    side=side,
+                    selection=o_name,
+                    odds=odds,
+                    specifiers=specifiers,
+                    dynamic_sample_power_req=max(25, int(25 * math.sqrt(max(0.1, odds - 1.0)))),
+                    metadata={'tennis_scope': scope}
+                ))
 
     # Family 3: Bivariate Score Derivatives (Soccer / Hockey)
     elif ('both teams to score' in s or 'btts' in s or 'clean sheet' in s or 'correct score' in s or 'exact goals' in s or 'double chance' in s or 'draw no bet' in s or 'dnb' in s or 'goal range' in s or 'both halves' in s or 'score in both halves' in s or 'win both halves' in s or '& both teams to score' in s or 'total & both' in s or '1x2 & total' in s or (league in ('MLS', 'EPL', 'UCL', 'UEL', 'LALIGA', 'BUNDESLIGA', 'SERIEA') and 'halftime/fulltime' in s)):
@@ -457,7 +469,15 @@ def decompose_market(market_record: Dict[str, Any], league: str, fixture_id: str
                     '1st inning -', 'innings 1 to 5 -', 'first 5 innings -'):
             if clean_name.lower().startswith(pfx):
                 clean_name = clean_name[len(pfx):].strip()
-        is_team_total = is_total and (
+        is_combo_or_3way_total = (
+            '&' in s
+            or 'winner' in s
+            or '1x2' in s
+            or 'exact' in s
+            or 'odd/even' in s
+            or 'odd / even' in s
+        )
+        is_team_total = is_total and (not is_combo_or_3way_total) and (
             'team' in s
             or (clean_name.lower() not in ('total', 'asian total', 'total games', 'total points', 'total goals') and 'total' in clean_name.lower())
         )
@@ -465,9 +485,17 @@ def decompose_market(market_record: Dict[str, Any], league: str, fixture_id: str
         if is_team_total:
             for out in outcomes:
                 o_name = str(out.get('name') or '')
+                o_low = o_name.lower()
+                if '&' in o_name:
+                    continue
+                if 'over' in o_low:
+                    side = 'over'
+                elif 'under' in o_low:
+                    side = 'under'
+                else:
+                    continue
                 odds = float(out.get('odds') or 2.0)
                 line = extract_line(raw_name, specifiers, o_name)
-                side = 'over' if 'over' in o_name.lower() else ('under' if 'under' in o_name.lower() else 'exact')
                 contracts.append(DecomposedContract(
                     raw_market_name=raw_name,
                     league=league,
@@ -486,40 +514,56 @@ def decompose_market(market_record: Dict[str, Any], league: str, fixture_id: str
                 ))
 
         elif is_spread:
-            for idx, out in enumerate(outcomes):
-                o_name = str(out.get('name') or '')
-                odds = float(out.get('odds') or 2.0)
-                line = extract_line(raw_name, specifiers, o_name)
-                s_low = o_name.lower()
-                if '1' in o_name or 'home' in s_low or (len(outcomes) == 2 and idx == 0):
-                    side = 'home'
-                elif '2' in o_name or 'away' in s_low or (len(outcomes) == 2 and idx == 1):
-                    side = 'away'
-                else:
-                    side = 'home' if idx == 0 else 'away'
-                contracts.append(DecomposedContract(
-                    raw_market_name=raw_name,
-                    league=league,
-                    fixture_id=fixture_id,
-                    scope=scope,
-                    family='american_derivatives',
-                    sub_family='spreads',
-                    mathematical_model='empirical_score_margin',
-                    line=line,
-                    side=side,
-                    selection=o_name,
-                    odds=odds,
-                    specifiers=specifiers,
-                    dynamic_sample_power_req=max(20, int(20 * math.sqrt(max(0.1, odds - 1.0)))),
-                    metadata={'is_quarter_line': False}
-                ))
+            # Exclude 3-way European soccer handicaps (e.g. 'Team (2:0)', 'Draw (0:2)') from 2-way spreads
+            is_euro_3way_hcp = (
+                len(outcomes) >= 3
+                or any(
+                    re.search(r'\(\s*\d+\s*:\s*\d+\s*\)', str(o.get('name') or ''))
+                    or str(o.get('name') or '').strip().lower().startswith('draw')
+                    for o in outcomes
+                )
+            )
+            if not is_euro_3way_hcp:
+                for idx, out in enumerate(outcomes):
+                    o_name = str(out.get('name') or '')
+                    odds = float(out.get('odds') or 2.0)
+                    line = extract_line(raw_name, specifiers, o_name)
+                    s_low = o_name.lower()
+                    if '1' in o_name or 'home' in s_low or (len(outcomes) == 2 and idx == 0):
+                        side = 'home'
+                    elif '2' in o_name or 'away' in s_low or (len(outcomes) == 2 and idx == 1):
+                        side = 'away'
+                    else:
+                        side = 'home' if idx == 0 else 'away'
+                    contracts.append(DecomposedContract(
+                        raw_market_name=raw_name,
+                        league=league,
+                        fixture_id=fixture_id,
+                        scope=scope,
+                        family='american_derivatives',
+                        sub_family='spreads',
+                        mathematical_model='empirical_score_margin',
+                        line=line,
+                        side=side,
+                        selection=o_name,
+                        odds=odds,
+                        specifiers=specifiers,
+                        dynamic_sample_power_req=max(20, int(20 * math.sqrt(max(0.1, odds - 1.0)))),
+                        metadata={'is_quarter_line': False}
+                    ))
 
-        elif is_total:
+        elif is_total and not is_combo_or_3way_total:
             for out in outcomes:
                 o_name = str(out.get('name') or '')
+                o_low = o_name.lower()
+                if 'over' in o_low:
+                    side = 'over'
+                elif 'under' in o_low:
+                    side = 'under'
+                else:
+                    continue
                 odds = float(out.get('odds') or 2.0)
                 line = extract_line(raw_name, specifiers, o_name)
-                side = 'over' if 'over' in o_name.lower() else ('under' if 'under' in o_name.lower() else 'exact')
                 contracts.append(DecomposedContract(
                     raw_market_name=raw_name,
                     league=league,

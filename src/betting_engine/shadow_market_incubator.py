@@ -943,6 +943,51 @@ def _half_totals(m: np.ndarray, eff_line: float, side: str = 'over') -> Tuple[fl
     return p_w, p_p
 
 
+# SQL predicate excluding legacy misclassified/misgraded exotic shadow rows from Tier 1 training,
+# Tier 2 graduation, and diagnostics while keeping the SQLite audit ledger intact (zero deletion).
+CLEAN_INCUBATED_WAGER_SQL = """
+    COALESCE(side, '') != 'exact'
+    AND LOWER(COALESCE(raw_market_name, '')) NOT LIKE '%over-exact-under%'
+    AND NOT (
+        COALESCE(sub_family, '') = 'team_total'
+        AND (
+            COALESCE(selection, '') LIKE '%&%'
+            OR LOWER(COALESCE(raw_market_name, '')) LIKE '%winner%'
+            OR COALESCE(side, '') NOT IN ('over', 'under')
+        )
+    )
+    AND NOT (
+        COALESCE(sub_family, '') IN ('spreads', 'alternative_spread')
+        AND (
+            COALESCE(selection, '') GLOB '*([0-9]*:[0-9]*)*'
+            OR LOWER(TRIM(COALESCE(selection, ''))) LIKE 'draw%'
+            OR COALESCE(side, '') NOT IN ('home', 'away')
+        )
+    )
+    AND NOT (
+        COALESCE(sub_family, '') = 'set_handicap'
+        AND (
+            LOWER(COALESCE(raw_market_name, '')) LIKE '%correct score%'
+            OR LOWER(COALESCE(raw_market_name, '')) LIKE '%to win a set%'
+            OR TRIM(COALESCE(selection, '')) GLOB '[0-9]*:[0-9]*'
+        )
+    )
+    AND NOT (
+        COALESCE(sub_family, '') = 'halftime_fulltime'
+        AND league NOT IN ('EPL', 'UCL', 'UEL', 'MLS', 'LALIGA', 'BUNDESLIGA', 'SERIEA')
+    )
+"""
+
+
+def _is_euro_3way_handicap_selection(selection: Any) -> bool:
+    s = str(selection or '').strip()
+    if not s:
+        return False
+    if s.lower().startswith('draw'):
+        return True
+    return bool(re.search(r'\(\s*\d+\s*:\s*\d+\s*\)', s))
+
+
 def _settle_halftime_fulltime(
     selection: Any,
     side: Any,
@@ -2269,15 +2314,30 @@ class ShadowMarketIncubator:
                     _, outcome_res, profit = settle_quarter_asian(m_type, side, eff_line, h_s, a_s, odds, stake)
                     pnl = profit
                 elif sub_family in ('spreads', 'alternative_spread') or family == 'spreads':
-                    diff = (h_s - a_s + eff_line) if side == 'home' else (a_s - h_s + eff_line)
-                    outcome_res = 'won' if diff > 0 else ('push' if diff == 0 else 'lost')
+                    if side not in ('home', 'away') or _is_euro_3way_handicap_selection(selection):
+                        outcome_res = None
+                    else:
+                        diff = (h_s - a_s + eff_line) if side == 'home' else (a_s - h_s + eff_line)
+                        outcome_res = 'won' if diff > 0 else ('push' if diff == 0 else 'lost')
                 elif sub_family in ('totals', 'alternative_total') or family == 'totals':
                     tot = h_s + a_s
-                    outcome_res = 'won' if ((tot > eff_line) if side == 'over' else (tot < eff_line)) else ('push' if tot == eff_line else 'lost')
+                    if side == 'over':
+                        outcome_res = 'won' if tot > eff_line else ('push' if tot == eff_line else 'lost')
+                    elif side == 'under':
+                        outcome_res = 'won' if tot < eff_line else ('push' if tot == eff_line else 'lost')
+                    elif side == 'exact':
+                        outcome_res = 'won' if abs(tot - eff_line) < 1e-6 else 'lost'
+                    else:
+                        outcome_res = None
                 elif sub_family == 'team_total' or family in ('home_total', 'away_total'):
-                    is_home = side == 'home' or family == 'home_total' or 'home' in str(selection).lower() or (game.home and game.home.lower() in str(selection).lower())
-                    tot = h_s if is_home else a_s
-                    outcome_res = 'won' if ((tot > eff_line) if side == 'over' else (tot < eff_line)) else ('push' if tot == eff_line else 'lost')
+                    rm_low = str(raw_market_name or '').lower()
+                    sel_str = str(selection or '')
+                    if side not in ('over', 'under') or '&' in sel_str or '&' in rm_low or 'winner' in rm_low:
+                        outcome_res = None
+                    else:
+                        is_home = family == 'home_total' or 'home' in sel_str.lower() or (game.home and game.home.lower() in sel_str.lower())
+                        tot = h_s if is_home else a_s
+                        outcome_res = 'won' if ((tot > eff_line) if side == 'over' else (tot < eff_line)) else ('push' if tot == eff_line else 'lost')
                 elif sub_family in ('three_way', '1x2') or family in ('three_way', '1x2'):
                     win_side = 'home' if h_s > a_s else ('away' if a_s > h_s else 'draw')
                     outcome_res = 'won' if win_side == side else 'lost'
@@ -2366,8 +2426,13 @@ class ShadowMarketIncubator:
                     hit = (tot_val > eff_l) if side == 'over' else (tot_val < eff_l)
                     outcome_res = 'won' if hit else ('push' if tot_val == eff_l else 'lost')
                 elif sub_family == 'set_handicap' and line is not None:
-                    diff = (games_h - games_a + line) if side == 'home' else (games_a - games_h + line)
-                    outcome_res = 'won' if diff > 0 else ('push' if diff == 0 else 'lost')
+                    rm_low_t = str(raw_market_name or '').lower()
+                    sel_t = str(selection or '').strip()
+                    if 'correct score' in rm_low_t or 'to win a set' in rm_low_t or re.fullmatch(r'\d+\s*[:\-]\s*\d+', sel_t):
+                        outcome_res = None
+                    else:
+                        diff = (games_h - games_a + line) if side == 'home' else (games_a - games_h + line)
+                        outcome_res = 'won' if diff > 0 else ('push' if diff == 0 else 'lost')
                 elif sub_family == 'set_handicap' and line is None and 'to win a set' in str(raw_market_name or '').lower():
                     sh_v = game.context.get('sets_home')
                     sa_v = game.context.get('sets_away')
@@ -2720,15 +2785,30 @@ class ShadowMarketIncubator:
                     elif family in ('american_derivatives', 'spreads', 'totals', 'moneyline', 'three_way', 'home_total', 'away_total', 'winner_total', 'odd_even'):
                         eff_line = float(line) if line is not None else 0.0
                         if sub_family in ('spreads', 'alternative_spread') or family == 'spreads':
-                            diff = (h_s - a_s + eff_line) if side == 'home' else (a_s - h_s + eff_line)
-                            outcome_res = 'won' if diff > 0 else ('push' if diff == 0 else 'lost')
+                            if side not in ('home', 'away') or _is_euro_3way_handicap_selection(selection):
+                                outcome_res = None
+                            else:
+                                diff = (h_s - a_s + eff_line) if side == 'home' else (a_s - h_s + eff_line)
+                                outcome_res = 'won' if diff > 0 else ('push' if diff == 0 else 'lost')
                         elif sub_family in ('totals', 'alternative_total') or family == 'totals':
                             tot = h_s + a_s
-                            outcome_res = 'won' if ((tot > eff_line) if side == 'over' else (tot < eff_line)) else ('push' if tot == eff_line else 'lost')
+                            if side == 'over':
+                                outcome_res = 'won' if tot > eff_line else ('push' if tot == eff_line else 'lost')
+                            elif side == 'under':
+                                outcome_res = 'won' if tot < eff_line else ('push' if tot == eff_line else 'lost')
+                            elif side == 'exact':
+                                outcome_res = 'won' if abs(tot - eff_line) < 1e-6 else 'lost'
+                            else:
+                                outcome_res = None
                         elif sub_family == 'team_total' or family in ('home_total', 'away_total'):
-                            is_home = side == 'home' or family == 'home_total' or 'home' in str(selection).lower()
-                            tot = h_s if is_home else a_s
-                            outcome_res = 'won' if ((tot > eff_line) if side == 'over' else (tot < eff_line)) else ('push' if tot == eff_line else 'lost')
+                            rm_low = str(raw_market_name or '').lower()
+                            sel_str = str(selection or '')
+                            if side not in ('over', 'under') or '&' in sel_str or '&' in rm_low or 'winner' in rm_low:
+                                outcome_res = None
+                            else:
+                                is_home = family == 'home_total' or 'home' in sel_str.lower() or (g_info.get('home') and str(g_info.get('home')).lower() in sel_str.lower())
+                                tot = h_s if is_home else a_s
+                                outcome_res = 'won' if ((tot > eff_line) if side == 'over' else (tot < eff_line)) else ('push' if tot == eff_line else 'lost')
                         elif sub_family in ('three_way', '1x2') or family in ('three_way', '1x2'):
                             win_side = 'home' if h_s > a_s else ('away' if a_s > h_s else 'draw')
                             outcome_res = 'won' if win_side == side else 'lost'
@@ -2802,10 +2882,15 @@ class ShadowMarketIncubator:
                             hit = (tot_val > eff_l) if side == 'over' else (tot_val < eff_l)
                             outcome_res = 'won' if hit else ('push' if tot_val == eff_l else 'lost')
                         elif (sub_family == 'set_handicap' or family == 'set_handicap') and line is not None:
-                            eff_l = float(line)
-                            base_h, base_a = (sets_h, sets_a) if abs(eff_l) <= 2.5 and (sets_h > 0 or sets_a > 0) else (games_h, games_a)
-                            diff = (base_h - base_a + eff_l) if side == 'home' else (base_a - base_h + eff_l)
-                            outcome_res = 'won' if diff > 0 else ('push' if diff == 0 else 'lost')
+                            rm_low_t = str(raw_market_name or '').lower()
+                            sel_t = str(selection or '').strip()
+                            if 'correct score' in rm_low_t or 'to win a set' in rm_low_t or re.fullmatch(r'\d+\s*[:\-]\s*\d+', sel_t):
+                                outcome_res = None
+                            else:
+                                eff_l = float(line)
+                                base_h, base_a = (sets_h, sets_a) if abs(eff_l) <= 2.5 and (sets_h > 0 or sets_a > 0) else (games_h, games_a)
+                                diff = (base_h - base_a + eff_l) if side == 'home' else (base_a - base_h + eff_l)
+                                outcome_res = 'won' if diff > 0 else ('push' if diff == 0 else 'lost')
 
                         if outcome_res is not None:
                             pnl = (stake * (odds - 1.0)) if outcome_res == 'won' else (0.0 if outcome_res == 'push' else -stake)
@@ -3437,12 +3522,13 @@ class ShadowMarketIncubator:
 
             # Pre-filter candidates directly in SQLite: only families with N >= 10 in supported liquid leagues can pass Crucible criteria.
             # Exclude pooled multi-model tournament_challenger buckets (evaluated per-model below).
-            cur.execute("""
+            cur.execute(f"""
                 SELECT league, scope, family, sub_family, cohort,
                        count(*), sum(pnl), avg(odds), avg(brier_model), avg(brier_market),
                        COUNT(DISTINCT CASE WHEN model_id IS NOT NULL AND model_id != '' AND model_id != 'baseline' THEN model_id END) AS n_models
                 FROM incubated_wagers
                 WHERE status = 'settled'
+                  AND {CLEAN_INCUBATED_WAGER_SQL}
                   AND league IN ('NBA', 'NFL', 'NHL', 'MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'ATP', 'WTA', 'CHALLENGER', 'MLB', 'NCAAF', 'NCAAM', 'NCAAW', 'WNBA')
                 GROUP BY league, scope, family, sub_family, cohort
                 HAVING count(*) >= 10
@@ -3450,16 +3536,17 @@ class ShadowMarketIncubator:
             """)
             candidate_summaries = [r[:10] for r in cur.fetchall()]
             try:
-                cur.execute("""
+                cur.execute(f"""
                     SELECT league, scope, family, sub_family, 'model:' || model_id,
                            count(*), sum(pnl), avg(odds), avg(brier_model), avg(brier_market)
                     FROM incubated_wagers
                     WHERE status = 'settled'
+                      AND {CLEAN_INCUBATED_WAGER_SQL}
                       AND league IN ('NBA', 'NFL', 'NHL', 'MLS', 'EPL', 'UCL', 'LALIGA', 'BUNDESLIGA', 'SERIEA', 'ATP', 'WTA', 'CHALLENGER', 'MLB', 'NCAAF', 'NCAAM', 'NCAAW', 'WNBA')
                       AND model_id IS NOT NULL AND model_id != '' AND model_id != 'baseline'
                       AND (lower(model_id) LIKE lower(league) || '_%' OR lower(model_id) LIKE '%_' || lower(league) || '_%')
                     GROUP BY league, scope, family, sub_family, model_id
-                    HAVING count(*) >= 25 AND sum(pnl) > 0
+                    HAVING count(*) >= 10 AND sum(pnl) > 0
                 """)
                 model_cand_rows = list(cur.fetchall())
                 model_cand_rows.sort(
@@ -3576,22 +3663,25 @@ class ShadowMarketIncubator:
                             or demoted_map.get(canonical_key) or demoted_map.get(sub_key) or demoted_map.get(clean_sub_key)):
                         continue
 
-                if str(cohort_val).startswith('model:'):
+                is_named_model_cand = str(cohort_val).startswith('model:')
+                if is_named_model_cand:
                     target_mid = str(cohort_val).split(':', 1)[1]
                     cohort_val = 'tournament_challenger'
-                    cur_rec.execute("""
+                    cur_rec.execute(f"""
                         SELECT league, scope, family, sub_family, odds, pnl, brier_model, brier_market, dynamic_sample_power_req, raw_market_name, cohort, settled_at, model_id,
                                COALESCE(NULLIF(game_id, ''), NULLIF(fixture_id, ''), id), COALESCE(selection, ''), line, id, captured_at
                         FROM incubated_wagers
-                        WHERE status = 'settled' AND league = ? AND scope = ? AND family = ? AND sub_family = ? AND model_id = ?
+                        WHERE status = 'settled' AND {CLEAN_INCUBATED_WAGER_SQL}
+                          AND league = ? AND scope = ? AND family = ? AND sub_family = ? AND model_id = ?
                         ORDER BY settled_at ASC, id ASC
                     """, (league, scope, family, sub_family, target_mid))
                 else:
-                    cur_rec.execute("""
+                    cur_rec.execute(f"""
                         SELECT league, scope, family, sub_family, odds, pnl, brier_model, brier_market, dynamic_sample_power_req, raw_market_name, cohort, settled_at, model_id,
                                COALESCE(NULLIF(game_id, ''), NULLIF(fixture_id, ''), id), COALESCE(selection, ''), line, id, captured_at
                         FROM incubated_wagers
-                        WHERE status = 'settled' AND league = ? AND scope = ? AND family = ? AND sub_family = ? AND cohort = ?
+                        WHERE status = 'settled' AND {CLEAN_INCUBATED_WAGER_SQL}
+                          AND league = ? AND scope = ? AND family = ? AND sub_family = ? AND cohort = ?
                         ORDER BY settled_at ASC, id ASC
                     """, (league, scope, family, sub_family, cohort_val))
                 records = cur_rec.fetchall()
@@ -3661,8 +3751,9 @@ class ShadowMarketIncubator:
                 sub_key = f"{league}|{scope}|{family}:{sub_family}" if sub_family else segment_key
                 recalibrated_at = recalibrated_map.get(segment_key) or recalibrated_map.get(canonical_key) or recalibrated_map.get(sub_key)
                 if recalibrated_at:
-                    if demoted_at and len(records) >= 25:
-                        # Post-demotion Crucible validation is authoritative; do not let diagnostic repair wipe out valid track records
+                    if is_named_model_cand or (demoted_at and (len(records) >= 25 or locals().get('is_ft', False))):
+                        # Named Tier 2 challenger models and post-demotion Crucible/fast-track validation are authoritative;
+                        # never let legacy baseline diagnostic repairs wipe out a new challenger model's valid track record.
                         pass
                     else:
                         records = [r for r in records if len(r) > 11 and r[11] and str(r[11]) > recalibrated_at]
@@ -4511,11 +4602,12 @@ class ShadowMarketIncubator:
         try:
             cur = conn.cursor()
 
-            cur.execute("""
+            cur.execute(f"""
                 SELECT league, scope, family, sub_family,
                        count(*), sum(pnl), avg(odds), avg(brier_model), avg(brier_market)
                 FROM incubated_wagers
                 WHERE status = 'settled'
+                  AND {CLEAN_INCUBATED_WAGER_SQL}
                 GROUP BY league, scope, family, sub_family
                 HAVING count(*) >= 10
             """)
@@ -4619,11 +4711,12 @@ class ShadowMarketIncubator:
                             or demoted_map.get(canonical_key) or demoted_map.get(sub_key) or demoted_map.get(clean_sub_key)):
                         continue
 
-                cur_rec.execute("""
+                cur_rec.execute(f"""
                     SELECT league, scope, family, sub_family, odds, pnl, brier_model, brier_market, dynamic_sample_power_req, raw_market_name, settled_at, model_id,
                            COALESCE(NULLIF(game_id, ''), NULLIF(fixture_id, ''), id), COALESCE(selection, ''), line, id, captured_at
                     FROM incubated_wagers
-                    WHERE status = 'settled' AND league = ? AND scope = ? AND family = ? AND sub_family = ?
+                    WHERE status = 'settled' AND {CLEAN_INCUBATED_WAGER_SQL}
+                      AND league = ? AND scope = ? AND family = ? AND sub_family = ?
                     ORDER BY settled_at ASC, id ASC
                 """, (league, scope, family, sub_family))
                 records = cur_rec.fetchall()
@@ -4904,23 +4997,36 @@ class ShadowMarketIncubator:
         try:
             cur = conn.cursor()
 
-            cur.execute("""
+            cur.execute(f"""
                 SELECT league, scope, family, sub_family, count(*), sum(pnl), avg(odds), avg(brier_model), avg(brier_market)
                 FROM incubated_wagers
                 WHERE status = 'settled'
+                  AND {CLEAN_INCUBATED_WAGER_SQL}
                 GROUP BY league, scope, family, sub_family
                 HAVING count(*) >= ?
             """, (min_samples,))
             stuck_candidates = cur.fetchall()
 
             demoted_map = {}
+            incubating_new_model_keys = set()
+            existing_recalibrated_map = {}
             try:
-                cur.execute("SELECT segment_key, demoted_at FROM demoted_markets")
-                for sk, da in cur.fetchall():
+                cur.execute("SELECT segment_key, demoted_at, incubation_phase FROM demoted_markets")
+                for sk, da, ph in cur.fetchall():
                     demoted_map[sk] = da
+                    if str(ph or '') == 'incubating_with_new_model':
+                        incubating_new_model_keys.add(sk)
             except Exception as _sw_exc:
                 trace_swallowed('shadow_market_incubator', 'diagnose_and_repair_stuck_incubator_markets:L4756', _sw_exc)
+            try:
+                cur.execute("SELECT segment_key, recalibrated_at FROM incubator_diagnostic_repairs")
+                for sk, ra in cur.fetchall():
+                    if ra:
+                        existing_recalibrated_map[sk] = str(ra)
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', 'diagnose_and_repair_stuck_incubator_markets:L4925', _sw_exc)
 
+            now_dt = parse_time(now_iso)
             repaired_records = []
             repairs_to_insert = []
             rd_repairs_to_enqueue = []
@@ -4928,6 +5034,7 @@ class ShadowMarketIncubator:
             for (league, scope, family, sub_family, n_samples, total_pnl, avg_odds_agg, brier_mod_agg, brier_mkt_agg) in stuck_candidates:
                 canonical_key = f"{league}|{scope}|{family}"
                 sub_key = f"{league}|{scope}|{family}:{sub_family}" if (sub_family and sub_family != family) else canonical_key
+                clean_sub_key = f"{league}|{scope}|{sub_family}" if (sub_family and sub_family != family) else canonical_key
 
                 # Skip if already graduated
                 is_already_graduated = False
@@ -4941,14 +5048,30 @@ class ShadowMarketIncubator:
                 if is_already_graduated:
                     continue
 
+                # Never overwrite recalibrated_at on segments currently forward-testing a newly admitted Tier 2 challenger model!
+                if any(k in incubating_new_model_keys for k in (sub_key, canonical_key, clean_sub_key)):
+                    continue
+
+                # Enforce 72-hour cooldown on diagnostic recalibration resets so markets actually have time
+                # to accumulate clean post-recalibration wagers instead of being reset to NOW every cycle.
+                prev_recal = existing_recalibrated_map.get(sub_key) or existing_recalibrated_map.get(canonical_key)
+                if prev_recal:
+                    try:
+                        prev_dt = parse_time(prev_recal)
+                        if (now_dt - prev_dt).total_seconds() < 72.0 * 3600.0:
+                            continue
+                    except Exception as _sw_exc:
+                        trace_swallowed('shadow_market_incubator', 'diagnose_and_repair_stuck_incubator_markets:prev_recal_parse', _sw_exc)
+
                 # If market is incubating in Tier 2 with a new model, check post-demotion performance
                 # rather than poisoning its forward test with lifetime historical wagers
                 dem_cutoff = demoted_map.get(sub_key) or demoted_map.get(canonical_key)
                 if dem_cutoff:
-                    cur.execute("""
+                    cur.execute(f"""
                         SELECT count(*), sum(pnl), avg(brier_market - brier_model)
                         FROM incubated_wagers
-                        WHERE status = 'settled' AND league = ? AND scope = ? AND family = ? AND sub_family = ?
+                        WHERE status = 'settled' AND {CLEAN_INCUBATED_WAGER_SQL}
+                          AND league = ? AND scope = ? AND family = ? AND sub_family = ?
                           AND (settled_at > ? OR ? IS NULL)
                     """, (league, scope, family, sub_family, dem_cutoff, dem_cutoff))
                     p_row = cur.fetchone()
