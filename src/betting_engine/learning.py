@@ -96,6 +96,50 @@ def _trim_queue_depth_overflow(conn, now_iso=None):
     return trimmed
 
 
+_QUEUE_CAP_TRIGGER_PREFIX = 'trg_ljcap_'
+
+
+def _install_queue_depth_triggers(conn):
+    """Enforce QUEUE_DEPTH_CAPS inside SQLite so EVERY writer of learning_jobs is bound.
+
+    enqueue() admission control and the plan() trim only cover writers that go through
+    LearningWorker. Other modules write learning_jobs with raw INSERT / ON CONFLICT DO UPDATE
+    SQL, so a capped kind (e.g. segment_repair) could regrow far past its cap between trims.
+    These triggers silently drop (RAISE(IGNORE)) a NEW active row, or a revival of an inactive
+    row back to an active status, once the kind is at its cap. Existing active rows, worker
+    claims (queued->running), retries and terminal/supersede transitions are never blocked.
+    """
+    active = "('queued','retry','running')"
+    existing = conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='learning_jobs'"
+    ).fetchall()
+    for (name,) in existing:
+        if str(name).startswith(_QUEUE_CAP_TRIGGER_PREFIX):
+            conn.execute(f'DROP TRIGGER IF EXISTS "{name}"')
+    for kind, cap in QUEUE_DEPTH_CAPS.items():
+        kind = str(kind)
+        if not kind or not all(ch.isascii() and (ch.isalnum() or ch == '_') for ch in kind):
+            continue
+        cap_n = max(0, int(cap))
+        count_sql = f"(SELECT COUNT(*) FROM learning_jobs WHERE kind = '{kind}' AND status IN {active})"
+        conn.execute(
+            f"CREATE TRIGGER IF NOT EXISTS {_QUEUE_CAP_TRIGGER_PREFIX}ins_{kind} "
+            f"BEFORE INSERT ON learning_jobs "
+            f"WHEN NEW.kind = '{kind}' AND NEW.status IN {active} "
+            f"AND NOT EXISTS (SELECT 1 FROM learning_jobs WHERE id = NEW.id) "
+            f"AND {count_sql} >= {cap_n} "
+            f"BEGIN SELECT RAISE(IGNORE); END"
+        )
+        conn.execute(
+            f"CREATE TRIGGER IF NOT EXISTS {_QUEUE_CAP_TRIGGER_PREFIX}upd_{kind} "
+            f"BEFORE UPDATE OF status ON learning_jobs "
+            f"WHEN NEW.kind = '{kind}' AND NEW.status IN {active} "
+            f"AND OLD.status NOT IN {active} "
+            f"AND {count_sql} >= {cap_n} "
+            f"BEGIN SELECT RAISE(IGNORE); END"
+        )
+
+
 FAST_TRACK_KINDS = frozenset((
     'runtime_exception_auto_repair',
     'autonomous_code_healing',
@@ -272,6 +316,13 @@ class LearningWorker:
                 c.execute("ALTER TABLE learning_jobs ADD COLUMN result TEXT")
             if "last_error" not in cols:
                 c.execute("ALTER TABLE learning_jobs ADD COLUMN last_error TEXT")
+            # Bind every writer (including raw-SQL bypass paths in other modules) to the
+            # per-kind queue-depth caps, and drain any pre-existing backlog immediately.
+            try:
+                _install_queue_depth_triggers(c)
+                _trim_queue_depth_overflow(c)
+            except Exception as _cap_exc:
+                trace_swallowed('learning', '__init__:queue_depth_caps', _cap_exc)
 
     def enqueue(self,kind,key,payload=None,league=None,status='queued',conn=None):
         stamp=utcnow().isoformat();id=hashlib.sha256(f'{kind}:{key}'.encode()).hexdigest()[:24]

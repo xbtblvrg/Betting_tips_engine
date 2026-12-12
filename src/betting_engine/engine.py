@@ -529,7 +529,7 @@ class Engine:
                 market_anchors=contract_anchors(markets,quotes)
             feed_health=market_feed_health(quotes,issues+qissues)
             self.status['stage']='Ranking picks and sizing stakes'
-            gs={g.id:g for g in upcoming};candidates=[];guard_checks=[];market_evaluations=[]
+            gs={g.id:g for g in upcoming};candidates=[];guard_checks=[];market_evaluations=[];shadow_pool=[]
             for m in markets:
                 evaluation={'market_id':m.id,'league':m.league,'game_id':m.game_id,
                             'section':'standard','market_name':m.metadata.get('stake_market_name',m.description),
@@ -581,6 +581,7 @@ class Engine:
                     evaluation.update(state='guard_passed' if check['passed'] else 'guard_rejected',reasons=check['errors'])
                     market_evaluations.append(evaluation)
                     if check['passed']:candidates.append(c)
+                    else:shadow_pool.append(dict(c,shadow_guard_errors=list(check['errors'])))
             from .overtime_contracts import deduplicate_alias_candidates
             candidates=deduplicate_alias_candidates(candidates)
             if not outcome_enabled:self.settle_bets()
@@ -737,8 +738,15 @@ class Engine:
                 try:
                     funded_ids = {t['id'] for t in recommendations if t.get('stake', 0) > 0}
                     game_map = {g.id: g for g in upcoming}
+                    # Tier 2 challengers are admitted for demoted segments whose live contracts the
+                    # EvidenceGuard rejects; shadow capture (zero live risk) must still observe them.
+                    _passed_ids = {t.get('id') for t in candidates}
+                    shadow_cohort = list(candidates) + [
+                        t for t in shadow_pool
+                        if t.get('id') not in _passed_ids and t.get('id') not in funded_ids
+                    ]
                     incubator.incubate_high_probability_candidates(
-                        candidates=candidates,
+                        candidates=shadow_cohort,
                         game_map=game_map,
                         as_of=payload['generated_at'],
                         funded_ids=funded_ids

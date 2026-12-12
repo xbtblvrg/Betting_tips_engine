@@ -442,6 +442,11 @@ def apply_adjustment(base_sizing, tip, settings, remaining):
         and created_ts_str
         and created_ts_str < '2026-12-02T13:26:00+00:00'
     )
+    is_sealed_before_roster_regrad_fix = bool(
+        'decision_guard' in tip
+        and created_ts_str
+        and created_ts_str < '2026-12-12T12:00:00+00:00'
+    )
     fb_dict = tip.get('funding_basis') if isinstance(tip.get('funding_basis'), dict) else {}
     cand_funding_tier = str(fb_dict.get('tier') or '')
     is_model_pick_tier = (
@@ -584,6 +589,13 @@ def apply_adjustment(base_sizing, tip, settings, remaining):
                 ]
                 if grad_profs:
                     universe_prof = max(grad_profs, key=lambda p: p.stake_cap)
+                    # Graduation precedence mirrors autonomous_roi_governor (roster tier>=3 & stake_cap>0 joins
+                    # grad_markets): a non-demoted candidate holding a funded Tier 3+ roster profile is graduated even
+                    # when decisions._get_graduated_segments() has not yet absorbed the re-graduation, so stale or
+                    # sibling-alias governor quarantine entries cannot zero it.
+                    if not is_sealed_before_roster_regrad_fix and not is_cand_graduated:
+                        is_cand_graduated = True
+                        is_unproven_graduated = bool(games_val < 5 or roi_val <= 0.0 or pnl_val <= 0.0)
                 else:
                     # Deterministic fallback (set iteration order is hash-randomized). Graduation precedence mirrors
                     # autonomous_roi_governor (demoted_markets_set -= grad_markets): a graduated, non-demoted candidate
