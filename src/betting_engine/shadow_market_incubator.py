@@ -1435,6 +1435,17 @@ class ShadowMarketIncubator:
             _cb = _canon_base_for(_lf)
             if _cb and _cb not in canon_bases:
                 canon_bases.append(_cb)
+
+        # Soccer full-time 1X2 home/away selections are the only winner exposure Stake quotes for
+        # soccer leagues, so Tier 2 challengers admitted under '{league}|{scope}|moneyline' must be
+        # reachable from three_way contracts (draw selections excluded; shadow settlement still uses
+        # the exact 1X2 payoff, so graduation evidence remains honest).
+        _soccer_leagues = ('EPL', 'MLS', 'UCL', 'UEL', 'LALIGA', 'SERIEA', 'BUNDESLIGA', 'SOCCER')
+        _is_win_side = side_str in ('home', 'away', '1', '2') or sel_str in ('home', 'away', '1', '2')
+        _is_draw_side = side_str in ('draw', 'x', 'tie') or sel_str in ('draw', 'x', 'tie')
+        if (lg in _soccer_leagues and 'three_way' in canon_bases and 'moneyline' not in canon_bases
+                and _is_win_side and not _is_draw_side):
+            canon_bases.append('moneyline')
         for cb in canon_bases:
             candidate_keys.append(f"{lg}|{sc}|{cb}")
             if sc == 'full_game':

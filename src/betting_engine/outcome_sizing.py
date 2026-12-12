@@ -585,10 +585,14 @@ def apply_adjustment(base_sizing, tip, settings, remaining):
                 if grad_profs:
                     universe_prof = max(grad_profs, key=lambda p: p.stake_cap)
                 else:
-                    for ck in check_keys:
-                        if ck in roster:
-                            universe_prof = roster[ck]
-                            break
+                    # Deterministic fallback (set iteration order is hash-randomized). Graduation precedence mirrors
+                    # autonomous_roi_governor (demoted_markets_set -= grad_markets): a graduated, non-demoted candidate
+                    # must not inherit a stale Tier 1/2 profile booked under a sibling alias spelling.
+                    fallback_keys = sorted(str(ck) for ck in check_keys if ck in roster)
+                    if is_cand_graduated and not is_sealed_before_regrad_precedence_fix:
+                        fallback_keys = [ck for ck in fallback_keys if roster[ck].tier not in (1, 2)]
+                    if fallback_keys:
+                        universe_prof = roster[fallback_keys[0]]
         except Exception:
             universe_prof = None
 

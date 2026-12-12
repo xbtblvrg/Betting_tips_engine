@@ -62,6 +62,40 @@ def _queue_depth_cap_reached(conn, kind, job_id, status):
     return int(active or 0) >= cap
 
 
+def _trim_queue_depth_overflow(conn, now_iso=None):
+    """Supersede queued/retry jobs beyond each kind's queue-depth cap.
+
+    Admission control in enqueue() only blocks NEW ids; a pre-existing backlog (or rows
+    written by paths that bypass enqueue) would otherwise persist above the cap forever.
+    Running jobs are never touched and count against the cap; the oldest queued/retry
+    rows (FIFO by created_at, id) are kept. Returns the number of rows superseded.
+    """
+    stamp = now_iso or utcnow().isoformat()
+    trimmed = 0
+    for kind, cap in QUEUE_DEPTH_CAPS.items():
+        running = conn.execute(
+            "SELECT COUNT(*) FROM learning_jobs WHERE kind=? AND status='running'",
+            (kind,),
+        ).fetchone()[0]
+        keep = max(0, int(cap) - int(running or 0))
+        rows = conn.execute(
+            "SELECT id FROM learning_jobs WHERE kind=? AND status IN ('queued','retry') "
+            "ORDER BY created_at ASC, id ASC",
+            (kind,),
+        ).fetchall()
+        excess = [r[0] for r in rows[keep:]]
+        for start in range(0, len(excess), 500):
+            chunk = excess[start:start + 500]
+            placeholders = ','.join('?' for _ in chunk)
+            conn.execute(
+                f"UPDATE learning_jobs SET status='superseded', updated_at=?, last_error=? "
+                f"WHERE status IN ('queued','retry') AND id IN ({placeholders})",
+                (stamp, 'queue_depth_cap_trim', *chunk),
+            )
+        trimmed += len(excess)
+    return trimmed
+
+
 FAST_TRACK_KINDS = frozenset((
     'runtime_exception_auto_repair',
     'autonomous_code_healing',
@@ -296,6 +330,11 @@ class LearningWorker:
         self.plan_segments()
         self.plan_underperforming_segments(now)
         self.coalesce_stale_jobs(now)
+        try:
+            with self.store.db() as c:
+                _trim_queue_depth_overflow(c, now.isoformat())
+        except sqlite3.OperationalError as _trim_exc:
+            trace_swallowed('learning', 'plan:queue_depth_trim', _trim_exc)
         self.plan_autonomous_submarket_expansion(now)
         self.plan_market_expansion()
 
