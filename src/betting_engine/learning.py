@@ -299,6 +299,14 @@ class LearningWorker:
 
     def plan(self):
         now=utcnow()
+        # Restore per-kind queue-depth caps on every planning pass. Admission control in
+        # enqueue() only blocks NEW ids; a pre-existing backlog or rows written by paths that
+        # bypass enqueue() (e.g. a segment_repair flood) must be trimmed back to the cap here.
+        try:
+            with self.store.db() as c:
+                _trim_queue_depth_overflow(c, now.isoformat())
+        except Exception as _trim_exc:
+            trace_swallowed('learning', 'plan:queue_depth_trim', _trim_exc)
         self.plan_supreme_system_audit(now)
         if (self.data/'shadow_evidence.sqlite3').exists():
             self.plan_shadow(now)

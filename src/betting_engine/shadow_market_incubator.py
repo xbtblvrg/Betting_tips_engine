@@ -741,6 +741,17 @@ def _get_demoted_segments_impl(demoted: Dict[str, Dict[str, Any]], data_dir: Pat
             grad_ts_map.get(d_key, 0.0),
             grad_triple_ts.get((str(lg or '').upper(), str(sc or 'full_game'), c_sf_eq), 0.0) if (lg and sc and c_sf_eq) else 0.0,
         )
+        # Re-graduation precedence must also resolve on the economic contract identity encoded in the segment key
+        # (mirrors get_demoted_segments._syn_triples): a genuine demotion row booked under a sibling spelling with
+        # blank family metadata is superseded by a strictly later graduation of the equivalent family. Container
+        # families remain unmapped in _DEMOTION_EQUIV_FAMILIES so container-wide demotions are never lifted.
+        d_key_parts = str(d_key or '').split('|')
+        if len(d_key_parts) == 3:
+            k_lg = str(lg or d_key_parts[0] or '').upper().strip()
+            k_sc = str(sc or d_key_parts[1] or 'full_game').strip()
+            k_eq = _demotion_equiv_family(d_key_parts[2])
+            if k_lg and k_sc and k_eq:
+                g_ep = max(g_ep, grad_triple_ts.get((k_lg, k_sc, k_eq), 0.0))
         if g_ep > 0.0 and g_ep > d_ep:
             # Re-graduated AFTER this stale demoted_markets row
             continue
@@ -1441,8 +1452,20 @@ class ShadowMarketIncubator:
         # reachable from three_way contracts (draw selections excluded; shadow settlement still uses
         # the exact 1X2 payoff, so graduation evidence remains honest).
         _soccer_leagues = ('EPL', 'MLS', 'UCL', 'UEL', 'LALIGA', 'SERIEA', 'BUNDESLIGA', 'SOCCER')
-        _is_win_side = side_str in ('home', 'away', '1', '2') or sel_str in ('home', 'away', '1', '2')
-        _is_draw_side = side_str in ('draw', 'x', 'tie') or sel_str in ('draw', 'x', 'tie')
+        # 1X2 is an exhaustive partition {home, draw, away}: any identified non-draw outcome is a
+        # win side. Stake soccer 1X2 outcomes are named by team (e.g. 'Inter Miami CF'), so exact
+        # 'home'/'away' token matching starved Tier 2 moneyline challengers of shadow captures.
+        _draw_exact = ('draw', 'x', 'tie')
+        _draw_words = {'draw', 'tie'}
+
+        def _word_tokens(s: str) -> Set[str]:
+            return {t for t in re.split(r'[^a-z0-9]+', s) if t}
+
+        _is_draw_side = bool(
+            side_str in _draw_exact or sel_str in _draw_exact
+            or (_word_tokens(side_str) & _draw_words) or (_word_tokens(sel_str) & _draw_words)
+        )
+        _is_win_side = bool((side_str or sel_str) and not _is_draw_side)
         if (lg in _soccer_leagues and 'three_way' in canon_bases and 'moneyline' not in canon_bases
                 and _is_win_side and not _is_draw_side):
             canon_bases.append('moneyline')
