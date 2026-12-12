@@ -314,8 +314,10 @@ def _contract(tip):
                            ("Double Chance", "double_chance"), (home + " Total", "home_total"),
                            (away + " Total", "away_total")):
             # Stake emits the suffix in several casings (see scope_markets).
-            for spelled in (f"Incl. {suffix}", f"incl. {suffix}", f"incl. {suffix.lower()}"):
-                scopes[f"{name} ({spelled})"] = ("full_game", kind)
+            # NHL also emits 'Overtime & Penalties'; markets.py admits both connectors.
+            for connector in sorted({suffix, suffix.replace(" and ", " & ")}):
+                for spelled in (f"Incl. {connector}", f"incl. {connector}", f"incl. {connector.lower()}"):
+                    scopes[f"{name} ({spelled})"] = ("full_game", kind)
     if suffix:
         for side in ("home","away"):
             for team in team_name_variants(tip[side]):
