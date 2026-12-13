@@ -9,7 +9,7 @@ class AsymmetricLaplaceSpreadModel_ATP_period_1(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_atp_full_game_1207_212738",
+        model_id: str = "codex_synth_atp_full_game_1207_212639",
         version: str = "1.0.0",
         league: str = "ATP",
         scope: str = "period_1",
