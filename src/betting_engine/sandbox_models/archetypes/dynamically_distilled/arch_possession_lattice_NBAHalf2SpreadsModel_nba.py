@@ -86,7 +86,7 @@ class NBAHalf2SpreadsModel(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_nba_quarter_4_1213_180838",
+        model_id: str = "codex_synth_nba_quarter_3_1213_184836",
         version: str = "1.0.0",
         league: str = "NBA",
         scope: str = "half_2",
