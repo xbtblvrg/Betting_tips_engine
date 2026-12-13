@@ -9,7 +9,7 @@ class DixonColesSoccerModel_UCL_full_game(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_epl_full_game_1117_011407",
+        model_id: str = "codex_synth_epl_full_game_1213_214042",
         version: str = "1.0.0",
         league: str = "UCL",
         scope: str = "full_game",
