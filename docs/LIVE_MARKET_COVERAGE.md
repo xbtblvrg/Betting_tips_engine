@@ -1,6 +1,6 @@
 # Live Stake market coverage
 
-Checked: 2026-12-13T07:28:48.095318+00:00
+Checked: 2026-12-13T07:51:03.551859+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
@@ -194,7 +194,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | team rebounds | swishMarkets.teamProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - 1x2 | standard | half_1 | offered_now | 0/10 | not_observed 0/42 | not_observed 0/42 | not_observed 0/42 | not_observed 0/42 | not_observed 0/42 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Asian Handicap | standard | half_1 | offered_now | 5/10 | partial 32/80 | verified 80/80 | partial 32/80 | partial 32/80 | partial 32/80 | verified 32/32 | verified 32/32 | verified 43/43 | verified 25/25 | partial 25/26 | 2 |
-| NFL | 1st Half - Asian Total | standard | half_1 | offered_now | 3/10 | partial 16/80 | verified 80/80 | partial 16/80 | partial 16/80 | partial 16/80 | verified 16/16 | verified 16/16 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NFL | 1st Half - Asian Total | standard | half_1 | offered_now | 3/10 | partial 17/80 | verified 80/80 | partial 17/80 | partial 17/80 | partial 17/80 | verified 17/17 | verified 17/17 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Draw No Bet | standard | half_1 | offered_now | 0/10 | not_observed 0/28 | not_observed 0/28 | not_observed 0/28 | not_observed 0/28 | not_observed 0/28 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - Odd/Even | standard | half_1 | offered_now | 1/10 | not_observed 0/28 | verified 28/28 | not_observed 0/28 | not_observed 0/28 | not_observed 0/28 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Quarter - 1x2 | standard | quarter_1 | offered_now | 1/10 | not_observed 0/36 | verified 36/36 | not_observed 0/36 | not_observed 0/36 | not_observed 0/36 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
