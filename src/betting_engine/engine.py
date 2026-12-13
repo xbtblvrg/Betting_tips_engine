@@ -20,6 +20,99 @@ _enable_extended_game_leagues()
 CARD_IDS.update({'LALIGA': 'K13', 'BUNDESLIGA': 'K13', 'SERIEA': 'K13'})
 
 log=logging.getLogger(__name__)
+
+_INC_IDENTITY_KEYS = {
+    'home': ('home', 'home_team'),
+    'away': ('away', 'away_team'),
+    'start': ('start', 'game_start', 'commence_time'),
+}
+
+
+def _incubator_wager_identity(conn, key_expr, gid):
+    """Fail-closed (home, away, start) reconstruction from persisted incubated wager metadata."""
+    found = {'home': '', 'away': '', 'start': ''}
+    for (meta_raw,) in conn.execute(f'SELECT metadata FROM incubated_wagers WHERE {key_expr} = ? LIMIT 200', (gid,)).fetchall():
+        try:
+            meta = json.loads(meta_raw) if isinstance(meta_raw, (str, bytes)) else {}
+        except ValueError:
+            continue
+        if not isinstance(meta, dict):
+            continue
+        for src in [meta] + [meta[k] for k in ('game', 'fixture', 'event', 'match') if isinstance(meta.get(k), dict)]:
+            for field, keys in _INC_IDENTITY_KEYS.items():
+                if not found[field]:
+                    found[field] = next((src[k].strip() for k in keys if isinstance(src.get(k), str) and src[k].strip()), '')
+        if all(found.values()):
+            break
+    return found['home'], found['away'], found['start']
+
+
+def _incubator_espn_pending_tips(inc_db, games_by_id, already_open_gids, existing_finals, league_paths, now, max_fallback=200):
+    """Synthetic pending tips for open shadow incubated wagers on supported ESPN leagues.
+
+    Started events drop off the rolling pre-match schedule, so events absent from games_by_id
+    fall back (fail closed) to the identity persisted on the incubated wager rows. No start is guessed.
+    """
+    import sqlite3
+    from contextlib import closing
+    from pathlib import Path
+    tips = []
+    inc_db = Path(inc_db)
+    if not inc_db.is_file():
+        return tips
+    canonical = {str(k).strip().upper(): k for k in league_paths}
+    fallback_used = 0
+    with closing(sqlite3.connect(f'file:{inc_db.resolve()}?mode=ro', uri=True, timeout=5.0)) as conn:
+        cols = {r[1] for r in conn.execute('PRAGMA table_info(incubated_wagers)').fetchall()}
+        if not {'status', 'league'} <= cols or not ({'game_id', 'fixture_id'} & cols):
+            return tips
+        parts = [f"NULLIF(TRIM({c}), '')" for c in ('game_id', 'fixture_id') if c in cols]
+        key_expr = parts[0] if len(parts) == 1 else 'COALESCE(' + ', '.join(parts) + ')'
+        scoped_expr = "MAX(CASE WHEN COALESCE(scope, 'full_game') != 'full_game' THEN 1 ELSE 0 END)" if 'scope' in cols else '0'
+        rows = conn.execute(
+            f"SELECT {key_expr}, UPPER(TRIM(league)), {scoped_expr} FROM incubated_wagers "
+            f"WHERE status = 'open' AND {key_expr} IS NOT NULL GROUP BY 1, 2"
+        ).fetchall()
+        for gid_raw, lg_raw, scoped in rows:
+            gid = str(gid_raw or '')
+            league = canonical.get(str(lg_raw or ''))
+            if not gid or league is None or gid in already_open_gids:
+                continue
+            game = games_by_id.get(gid)
+            is_fallback = game is None
+            if game is not None:
+                missing_seg = bool(scoped) and not bool((getattr(game, 'context', None) or {}).get('segment_scores'))
+                if gid in existing_finals and not missing_seg:
+                    continue
+                home, away, start = game.home, game.away, game.start
+            else:
+                if 'metadata' not in cols or fallback_used >= max_fallback:
+                    continue
+                home, away, start = _incubator_wager_identity(conn, key_expr, gid)
+                if not (home and away and start) or home.lower() == away.lower():
+                    continue
+            try:
+                if parse_time(start) >= now:
+                    continue
+            except (TypeError, ValueError, AttributeError):
+                continue
+            tips.append({
+                'status': 'open',
+                'payload': {
+                    'game_id': gid,
+                    'league': league,
+                    'home': home,
+                    'away': away,
+                    'start': start,
+                    'requires_scoped_scores': True,
+                }
+            })
+            already_open_gids.add(gid)
+            if is_fallback:
+                fallback_used += 1
+    return tips
+
+
 class Engine:
     def __init__(self,store=None):
         self.store=store or Store();self.lock=threading.Lock();self.status={'running':False,'stage':'Ready','error':None};self.stop=threading.Event();self.priority_refresh=threading.Event();self.models={};self.games=[];self.last_data=0;self.last_train=0;self.last_maintenance=0;self.settlement_supervisor_status={}
@@ -202,33 +295,10 @@ class Engine:
                 inc_db = DATA / 'shadow_incubator.sqlite3'
                 if inc_db.exists():
                     games_by_id = {game.id: game for game in self.games}
-                    with sqlite3.connect(f"file:{inc_db}?mode=ro", uri=True) as inc_conn:
-                        for r_fix, r_lg, r_scoped in inc_conn.execute(
-                            "SELECT DISTINCT COALESCE(NULLIF(game_id, ''), fixture_id), league, MAX(CASE WHEN scope != 'full_game' THEN 1 ELSE 0 END) "
-                            "FROM incubated_wagers WHERE status = 'open' GROUP BY 1, 2"
-                        ).fetchall():
-                            if not r_fix or r_lg not in LEAGUE_PATHS or r_fix not in games_by_id or r_fix in already_open_gids:
-                                continue
-                            g_match = games_by_id[r_fix]
-                            missing_seg = bool(r_scoped) and not bool((getattr(g_match, 'context', None) or {}).get('segment_scores'))
-                            if r_fix in existing_finals and not missing_seg:
-                                continue
-                            try:
-                                if parse_time(g_match.start) < now:
-                                    decisions.append({
-                                        'status': 'open',
-                                        'payload': {
-                                            'game_id': r_fix,
-                                            'league': r_lg,
-                                            'home': g_match.home,
-                                            'away': g_match.away,
-                                            'start': g_match.start,
-                                            'requires_scoped_scores': True,
-                                        }
-                                    })
-                                    already_open_gids.add(r_fix)
-                            except Exception:
-                                pass
+                    # Started events drop off the rolling schedule; the helper falls back (fail closed)
+                    # to identities persisted on incubated wager rows so they are not stranded unsettled.
+                    decisions.extend(_incubator_espn_pending_tips(
+                        inc_db, games_by_id, already_open_gids, existing_finals, LEAGUE_PATHS, now))
             except Exception as e_inc:
                 log.debug("Shadow incubator game recovery scan non-fatal: %s", e_inc)
             # Also recover any scheduled game in LEAGUE_PATHS that started > 3 hours ago (if not already tracked)

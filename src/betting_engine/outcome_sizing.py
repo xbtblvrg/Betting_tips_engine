@@ -447,6 +447,11 @@ def apply_adjustment(base_sizing, tip, settings, remaining):
         and created_ts_str
         and created_ts_str < '2026-12-12T12:00:00+00:00'
     )
+    is_sealed_before_demoted_alias_regrad_fix = bool(
+        'decision_guard' in tip
+        and created_ts_str
+        and created_ts_str < '2026-12-13T12:00:00+00:00'
+    )
     fb_dict = tip.get('funding_basis') if isinstance(tip.get('funding_basis'), dict) else {}
     cand_funding_tier = str(fb_dict.get('tier') or '')
     is_model_pick_tier = (
@@ -572,6 +577,31 @@ def apply_adjustment(base_sizing, tip, settings, remaining):
                 ('roster', _umu_resolved, _umu_sig, _umu_cls, getattr(_umu_cls, 'build_universe_roster', None)),
                 lambda: _umu_cls(data_dir=_umu_dir).build_universe_roster(force_refresh=False),
             )
+            if (
+                is_demoted_market
+                and not is_sealed_before_demoted_alias_regrad_fix
+                and not is_test_cand
+                and not explicit_alpha_flag
+                and tip.get('is_demoted') is not True
+                and 'demoted' not in cand_id.lower()
+            ):
+                # Graduation precedence mirrors autonomous_roi_governor exactly: grad_markets (graduated aliases plus
+                # funded Tier 3+ roster keys) minus explicitly demoted keys; a segment is demoted only when none of its
+                # aliases remains graduated. A stale demotion booked under a sibling alias spelling therefore cannot
+                # zero a contract that still holds a funded, non-demoted Tier 3+ graduation on another alias.
+                _dem_set = set(dem_segs or ())
+                regrad_alias_keys = {
+                    ck for ck in check_keys
+                    if ck in roster and roster[ck].tier >= 3 and float(
+                        getattr(roster[ck], 'stake_cap', 0.50) if getattr(roster[ck], 'stake_cap', None) is not None else 0.50
+                    ) > 0.0
+                }
+                regrad_alias_keys |= set(check_keys & grad_segs)
+                regrad_alias_keys -= _dem_set
+                if regrad_alias_keys:
+                    is_demoted_market = False
+                    is_cand_graduated = True
+                    is_unproven_graduated = bool(games_val < 5 or roi_val <= 0.0 or pnl_val <= 0.0)
             if is_demoted_market:
                 universe_prof = next(
                     (

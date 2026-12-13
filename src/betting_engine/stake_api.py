@@ -85,7 +85,13 @@ def tennis_league(sport, t):
     # combined events) must not reroute it away from ATP.
     feed = _TENNIS_FEED_LEAGUES.get(cat)
     if feed == 'ATP':
-        return None if itf else 'ATP'  # ITF stays fully quarantined
+        if itf:
+            return None  # ITF stays fully quarantined
+        # Stake publishes Challenger-tier tournaments inside the ATP feed (as
+        # Polymarket does inside its ATP series). Only the row's own name/slug
+        # may mark that tier; feed category text never reroutes a row.
+        own = (str(t.get('name', '')) + ' ' + str(t.get('slug', ''))).lower()
+        return 'CHALLENGER' if re.search(r'\bchallenger\b', own) else 'ATP'
     if feed:
         return feed
     # Uncategorized rows: whole-token matching only (e.g. 'Pitfield' is not ITF).
