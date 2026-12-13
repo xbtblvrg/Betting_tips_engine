@@ -5265,7 +5265,7 @@ class ShadowMarketIncubator:
                 SELECT payload, status, pnl, issued_at
                 FROM system_decisions
                 WHERE status IN ('won', 'lost', 'push')
-                ORDER BY issued_at DESC
+                ORDER BY issued_at ASC
             """)
             live_rows = cur_eng.fetchall()
             conn_eng.close()
@@ -5379,9 +5379,16 @@ class ShadowMarketIncubator:
 
                 canon_k = f"{league}|{scope}|{meta.get('family', '')}"
                 sub_k = f"{league}|{scope}|{meta.get('family', '')}:{meta.get('sub_family', '')}" if meta.get('sub_family') else canon_k
-                # A market already quarantined in demoted_markets is NOT in production; do not repeatedly re-demote it!
-                if any(k in existing_demoted for k in (seg_key, canon_k, sub_k)):
-                    continue
+                is_umbrella_family = str(meta.get('family') or '') in (
+                    'american_derivatives', 'bivariate_derivatives', 'asian_lines', 'tennis_sets', 'sequence_hazard'
+                )
+                # Never skip an actively graduated market due to an umbrella family collision (e.g.
+                # 'NHL|period_3|american_derivatives' demoted for three_way must NEVER shield
+                # 'NHL|period_3|american_derivatives:spreads' from live drawdown demotion!).
+                if seg_key not in current_graduated:
+                    check_dem_keys = (seg_key, sub_k) if (is_umbrella_family and meta.get('sub_family')) else (seg_key, canon_k, sub_k)
+                    if any(k in existing_demoted for k in check_dem_keys):
+                        continue
 
                 # Strict market matching: only evaluate live decisions that belong to THIS market!
                 matching_decisions = [

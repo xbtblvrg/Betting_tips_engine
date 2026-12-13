@@ -29,7 +29,7 @@
   "max_stake_per_event": 25.0,
   "max_picks_per_family": 3,
   "max_daily_family_share": 0.40,
-  "recommendation_policy": "continuous_model_v1",
+  "recommendation_policy": "strict",
   "model_pick_sizing_policy": "all_tiers_weighted_v3",
   "market_anchor_mode": "shadow",
   "market_model_weight": 0.15,

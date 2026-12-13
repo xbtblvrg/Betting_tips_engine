@@ -854,3 +854,167 @@ def test_clean_wager_filter_and_recalibrated_at_protection(tmp_path):
         min_samples=20, as_of=(t0 + timedelta(days=5, hours=1)).isoformat()
     )
     assert rep2 == []
+
+
+def test_evaluate_demotions_not_shielded_by_umbrella_canon_k_collision(tmp_path):
+    """Anti-tautological regression test for the NHL|period_3|american_derivatives:spreads bug:
+    When an umbrella key ('NHL|period_3|american_derivatives' for three_way) is already in
+    demoted_markets, an actively graduated sibling ('NHL|period_3|american_derivatives:spreads')
+    suffering live drawdown MUST still be evaluated and demoted out of graduated_markets."""
+    import json
+    import sqlite3
+    from datetime import datetime, timedelta, timezone
+    from betting_engine.shadow_market_incubator import (
+        ShadowMarketIncubator,
+        load_graduated_markets,
+        save_graduated_markets,
+    )
+
+    inc_db = tmp_path / "shadow_incubator.sqlite3"
+    eng_db = tmp_path / "engine.sqlite3"
+    inc = ShadowMarketIncubator(data_dir=tmp_path, db_path=inc_db)
+    t0 = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
+
+    save_graduated_markets(
+        {
+            "NHL|period_3|american_derivatives:spreads": {
+                "id": "grad_nhl_p3_sp",
+                "segment_key": "NHL|period_3|american_derivatives:spreads",
+                "league": "NHL",
+                "scope": "period_3",
+                "family": "american_derivatives",
+                "sub_family": "spreads",
+                "graduated_at": t0.isoformat(),
+                "stats": {"sample_size": 30, "total_pnl": 10.0, "roi": 0.33},
+            }
+        },
+        tmp_path,
+    )
+
+    # Seed colliding umbrella key in demoted_markets (three_way)
+    with sqlite3.connect(inc_db) as sc:
+        sc.execute(
+            """
+            INSERT INTO demoted_markets (
+                id, segment_key, league, scope, family, sub_family, demoted_at,
+                rolling_roi, rolling_pnl, games, reason, stats, incubation_phase
+            ) VALUES ('d_umb', 'NHL|period_3|american_derivatives', 'NHL', 'period_3', 'american_derivatives', 'three_way', ?, -0.2, -3.0, 10, 'three_way loss', '{}', 'research_training')
+            """,
+            (t0.isoformat(),),
+        )
+        sc.commit()
+
+    # Seed 12 live losing decisions on NHL period_3:spreads (-$4.00 on $6.00 staked = -66.7% ROI)
+    with sqlite3.connect(eng_db) as ec:
+        ec.execute(
+            """
+            CREATE TABLE system_decisions (
+                family TEXT, tip_id TEXT, issued_at TEXT, payload TEXT,
+                status TEXT, pnl REAL, outcome_evidence TEXT
+            )
+            """
+        )
+        ec.execute(
+            """
+            CREATE TABLE learning_jobs (
+                id TEXT PRIMARY KEY, kind TEXT, league TEXT, status TEXT,
+                created_at TEXT, updated_at TEXT, next_attempt TEXT, attempts INTEGER, payload TEXT
+            )
+            """
+        )
+        # Seed 22 EARLY winning decisions (so all-time PnL is positive), followed by 15 RECENT losing decisions.
+        # Previously ORDER BY issued_at DESC caused matching_decisions[-20:] to inspect the 20 OLDEST winners!
+        for j in range(22):
+            iss = (t0 + timedelta(hours=12 * (j + 1))).isoformat()
+            payload = json.dumps(
+                {
+                    "league": "NHL",
+                    "model_scope": "period_3",
+                    "market": "period_3:spreads",
+                    "stake": 0.50,
+                }
+            )
+            ec.execute(
+                "INSERT INTO system_decisions VALUES ('spreads', ?, ?, ?, 'won', 0.45, '{}')",
+                (f"early_{j}", iss, payload),
+            )
+        for i in range(15):
+            iss = (t0 + timedelta(days=15 + i)).isoformat()
+            won = i in (0, 7)
+            pnl = 0.40 if won else -0.50
+            payload = json.dumps(
+                {
+                    "league": "NHL",
+                    "model_scope": "period_3",
+                    "market": "period_3:spreads",
+                    "stake": 0.50,
+                }
+            )
+            ec.execute(
+                "INSERT INTO system_decisions VALUES ('spreads', ?, ?, ?, ?, ?, '{}')",
+                (f"t_{i}", iss, payload, "won" if won else "lost", pnl),
+            )
+        ec.commit()
+
+    res = inc.evaluate_demotions_and_substitutions(engine_db_path=eng_db, as_of=(t0 + timedelta(days=35)).isoformat())
+    dem_keys = [d["segment_key"] for d in (res.get("demotions") or [])]
+    assert "NHL|period_3|american_derivatives:spreads" in dem_keys
+    assert "NHL|period_3|american_derivatives:spreads" not in load_graduated_markets(tmp_path)
+
+
+def test_strict_runtime_policy_blocks_negative_stress_roi_bets():
+    """Verify config/runtime_settings.json uses strict policy so negative stress_roi bets
+    (like +0.01% EV EPL half_1:dc or -21% stress_roi NHL period_3:spreads) are unfunded ($0),
+    while genuine stress_roi >= 3% opportunities remain funded."""
+    import json
+    from pathlib import Path
+    from betting_engine.funding_policy import funding_basis
+
+    cfg = json.loads(Path("config/runtime_settings.json").read_text(encoding="utf-8"))
+    assert cfg["recommendation_policy"] == "strict"
+    assert cfg["minimum_roi"] >= 0.03
+
+    # 1. Yesterday's real losing EPL half_1:double_chance (+0.01% EV, -9.11% stress_roi) -> MUST BE UNFUNDED
+    epl_noise = {
+        "league": "EPL",
+        "market": "half_1:double_chance",
+        "model_scope": "half_1",
+        "probability": 0.658,
+        "stress_probability": 0.598,
+        "push_probability": 0.0,
+        "reference_odds": 1.52,
+    }
+    b_epl = funding_basis(epl_noise, cfg)
+    assert b_epl["eligible"] is False
+    assert b_epl["tier"] == "unfunded"
+    assert b_epl["maximum_stake"] == 0.0
+
+    # 2. Yesterday's real losing NHL period_3:spreads (+4.81% EV, -21.01% stress_roi) -> MUST BE UNFUNDED
+    nhl_noise = {
+        "league": "NHL",
+        "market": "period_3:spreads",
+        "model_scope": "period_3",
+        "probability": 0.628,
+        "stress_probability": 0.473,
+        "push_probability": 0.0,
+        "reference_odds": 1.67,
+    }
+    b_nhl = funding_basis(nhl_noise, cfg)
+    assert b_nhl["eligible"] is False
+    assert b_nhl["tier"] == "unfunded"
+    assert b_nhl["maximum_stake"] == 0.0
+
+    # 3. Genuine calibrated edge (stress_roi >= +3.0%) -> MUST BE FUNDED (stress_value)
+    nfl_edge = {
+        "league": "NFL",
+        "market": "half_1:spreads",
+        "model_scope": "half_1",
+        "probability": 0.66,
+        "stress_probability": 0.60,
+        "push_probability": 0.0,
+        "reference_odds": 1.91,
+    }
+    b_nfl = funding_basis(nfl_edge, cfg)
+    assert b_nfl["eligible"] is True
+    assert b_nfl["tier"] == "stress_value"
+    assert b_nfl["maximum_stake"] == 8.0
