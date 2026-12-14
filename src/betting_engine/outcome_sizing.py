@@ -589,7 +589,28 @@ def apply_adjustment(base_sizing, tip, settings, remaining):
                 # funded Tier 3+ roster keys) minus explicitly demoted keys; a segment is demoted only when none of its
                 # aliases remains graduated. A stale demotion booked under a sibling alias spelling therefore cannot
                 # zero a contract that still holds a funded, non-demoted Tier 3+ graduation on another alias.
-                _dem_set = set(dem_segs or ())
+                # Subtraction set mirrors autonomous_roi_governor exactly (grad_markets -= explicit_demoted_set): only explicit
+                # incubator demotions, which already resolve re-graduation precedence on alias and economic contract identity,
+                # may revoke a funded graduation. The broader dem_segs view can carry stale sibling-alias entries that would
+                # otherwise strip every graduated alias and zero a re-graduated Tier 3 contract.
+                is_sealed_before_explicit_dem_regrad_fix = bool(
+                    'decision_guard' in tip
+                    and created_ts_str
+                    and created_ts_str < '2026-12-14T08:00:00+00:00'
+                )
+                if is_sealed_before_explicit_dem_regrad_fix:
+                    _dem_set = set(dem_segs or ())
+                else:
+                    try:
+                        from . import shadow_market_incubator as _smi_dem_mod
+                        _smi_get_dem = _smi_dem_mod.get_demoted_segments
+                        _smi_dem_dir = Path(_smi_resolved)
+                        _dem_set = set(_cached_sizing_env_get(
+                            ('smi_explicit_dem', _smi_resolved, _smi_sig, _smi_get_dem),
+                            lambda: frozenset(_smi_get_dem(_smi_dem_dir) or ()),
+                        ) or ())
+                    except Exception:
+                        _dem_set = set(dem_segs or ())
                 regrad_alias_keys = {
                     ck for ck in check_keys
                     if ck in roster and roster[ck].tier >= 3 and float(
