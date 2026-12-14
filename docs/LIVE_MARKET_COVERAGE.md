@@ -1,12 +1,12 @@
 # Live Stake market coverage
 
-Checked: 2026-12-14T22:42:23.208163+00:00
+Checked: 2026-12-14T23:01:50.014136+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
 | League | Observed titles | Activity unverified | Offered now | Complete 10/10 | Incomplete offered | Evaluated | Funding supported | Ready now | Issued today |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| NFL | 66 | 1 | 43 | 0 | 43 | 15 | 1 | 1 | 1 |
+| NFL | 66 | 1 | 43 | 0 | 43 | 16 | 1 | 1 | 0 |
 | NHL | 56 | 5 | 46 | 0 | 46 | 26 | 0 | 0 | 0 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | NBA | 164 | 3 | 148 | 0 | 148 | 75 | 0 | 0 | 0 |
@@ -177,7 +177,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | Winner & Total (Incl. Overtime) | standard | full_game | offered_now | 0/10 | not_observed 0/44 | not_observed 0/44 | not_observed 0/44 | not_observed 0/44 | not_observed 0/44 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | Winner (Incl. Overtime) | standard | full_game | offered_now | 9/10 | verified 22/22 | verified 22/22 | verified 22/22 | verified 22/22 | verified 22/22 | verified 22/22 | verified 22/22 | verified 16/16 | verified 16/16 | partial 16/17 | 0 |
 | NBA | Winning Margin (Incl. Overtime) | standard | full_game | offered_now | 0/10 | not_observed 0/66 | not_observed 0/66 | not_observed 0/66 | not_observed 0/66 | not_observed 0/66 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | match rebounds | swishMarkets.matchProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/192 | activity_unverified 0/192 | activity_unverified 0/192 | activity_unverified 0/192 | activity_unverified 0/192 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | match rebounds | swishMarkets.matchProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/196 | activity_unverified 0/196 | activity_unverified 0/196 | activity_unverified 0/196 | activity_unverified 0/196 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | first scorer | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/424 | activity_unverified 0/424 | activity_unverified 0/424 | activity_unverified 0/424 | activity_unverified 0/424 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | team turnovers | swishMarkets.teamProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/92 | activity_unverified 0/92 | activity_unverified 0/92 | activity_unverified 0/92 | activity_unverified 0/92 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 1st Half - 1x2 | standard | half_1 | offered_now | 0/10 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
@@ -204,12 +204,12 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NFL | 2nd Quarter - Total | standard | quarter_2 | offered_now | 5/10 | partial 3/6 | verified 6/6 | partial 3/6 | partial 3/6 | partial 3/6 | verified 3/3 | verified 3/3 | verified 9/9 | verified 9/9 | partial 9/10 | 0 |
 | NFL | 3rd Quarter - 1x2 | standard | quarter_3 | offered_now | 1/10 | not_observed 0/3 | verified 3/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 3rd Quarter - Draw No Bet | standard | quarter_3 | offered_now | 3/10 | partial 1/2 | verified 2/2 | partial 1/2 | partial 1/2 | partial 1/2 | verified 1/1 | verified 1/1 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NFL | 3rd Quarter - Handicap | standard | quarter_3 | offered_now | 5/10 | partial 1/6 | verified 6/6 | partial 1/6 | partial 1/6 | partial 1/6 | verified 1/1 | verified 1/1 | verified 20/20 | verified 19/19 | partial 19/20 | 1 |
+| NFL | 3rd Quarter - Handicap | standard | quarter_3 | offered_now | 5/10 | partial 1/6 | verified 6/6 | partial 1/6 | partial 1/6 | partial 1/6 | verified 1/1 | verified 1/1 | verified 20/20 | verified 19/19 | partial 19/20 | 0 |
 | NFL | 3rd Quarter - Total | standard | quarter_3 | offered_now | 3/10 | partial 1/6 | verified 6/6 | partial 1/6 | partial 1/6 | partial 1/6 | verified 1/1 | verified 1/1 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 4th Quarter - 1x2 | standard | quarter_4 | offered_now | 1/10 | not_observed 0/3 | verified 3/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/3 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 4th Quarter - Draw No Bet | standard | quarter_4 | offered_now | 1/10 | not_observed 0/2 | verified 2/2 | not_observed 0/2 | not_observed 0/2 | not_observed 0/2 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | 4th Quarter - Draw No Bet (incl. Overtime) | standard | quarter_4_ot | offered_now | 3/10 | partial 1/2 | verified 2/2 | partial 1/2 | partial 1/2 | partial 1/2 | verified 1/1 | verified 1/1 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NFL | 4th Quarter - Handicap | standard | quarter_4 | offered_now | 3/10 | not_observed 0/6 | verified 6/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/0 | not_observed 0/0 | verified 32/32 | verified 32/32 | awaiting_measurement 32/33 | 0 |
+| NFL | 4th Quarter - Handicap | standard | quarter_4 | offered_now | 5/10 | partial 1/6 | verified 6/6 | partial 1/6 | partial 1/6 | partial 1/6 | verified 1/1 | verified 1/1 | verified 32/32 | verified 32/32 | partial 32/33 | 0 |
 | NFL | 4th Quarter - Total | standard | quarter_4 | offered_now | 1/10 | not_observed 0/6 | verified 6/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/6 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NFL | Baltimore Ravens Total (Incl. Overtime) | standard | full_game | historical_only | 2/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | verified 1/1 | verified 1/1 | awaiting_measurement 1/2 | 0 |
 | NFL | Carolina Panthers Total (Incl. Overtime) | standard | full_game | catalogue_only | 0/10 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_offered 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
@@ -256,7 +256,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NHL | 1st Period - Last Team to Score | standard | period_1 | offered_now | 0/10 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 1st Period - Odd/Even | standard | period_1 | offered_now | 1/10 | not_observed 0/8 | verified 8/8 | not_observed 0/8 | not_observed 0/8 | not_observed 0/8 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 1st Period - Total | standard | period_1 | offered_now | 9/10 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 8/8 | verified 52/52 | verified 52/52 | partial 52/53 | 0 |
-| NHL | 1x2 | standard | regulation | offered_now | 3/10 | partial 2/12 | verified 12/12 | partial 2/12 | partial 2/12 | partial 2/12 | verified 2/2 | verified 2/2 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NHL | 1x2 | standard | regulation | offered_now | 3/10 | partial 3/12 | verified 12/12 | partial 3/12 | partial 3/12 | partial 3/12 | verified 3/3 | verified 3/3 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 1x2 & Total | standard | regulation | offered_now | 1/10 | not_observed 0/24 | verified 24/24 | partial 16/24 | partial 16/24 | not_observed 0/24 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 2nd Period - 1st Goal | standard | period_2 | offered_now | 0/10 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/12 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NHL | 2nd Period - 1x2 | standard | period_2 | offered_now | 7/10 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | verified 12/12 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
