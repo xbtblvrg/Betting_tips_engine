@@ -62,10 +62,23 @@ def archived_json(fetcher,url,ttl):
 
 def college_league(sport,t):
     text=(str(t.get('name',''))+' '+str(t.get('slug',''))).lower()
+    if sport=='american-football':
+        # Postseason football containers (bowls/playoff) may use the compact
+        # 'ncaaf' token or a 'college football'/'cfb' label rather than a bare
+        # 'ncaa' token; dropping them silently empties NCAAF after the regular
+        # season. Whole-token matches only, so NFL/Pro Bowl rows stay unmapped.
+        if re.search(r'\bncaa[wmf]?\b|\bcollege[- ]football\b|\bcfb\b',text):return 'NCAAF'
+        return None
+    if sport=='basketball':
+        # Accept every compact college-basketball token ('ncaab', 'ncaamb',
+        # 'ncaawb', 'cbb', 'college basketball'), not only bare
+        # 'ncaa'/'ncaam'/'ncaaw'. The NCAAB form otherwise drops the men's
+        # container silently and leaves a full NCAAM slate with zero markets.
+        # Whole-token matches only, so NBA/WNBA/esports rows stay unmapped.
+        if not re.search(r'\bncaa(?:[mw]?b|[mw])?\b|\bcollege[- ]basketball\b|\b(?:cbb|wcbb|cwbb)\b',text):return None
+        return 'NCAAW' if re.search(r'\bwomen(?:s)?\b|\bwbb\b|\bwcbb\b|\bcwbb\b|\bncaawb?\b',text) else 'NCAAM'
     # Accept compact college tokens ('ncaaw', 'ncaam') used in some Stake slugs.
     if not re.search(r'\bncaa[wm]?\b',text):return None
-    if sport=='american-football':return 'NCAAF'
-    if sport=='basketball':return 'NCAAW' if re.search(r'\bwomen(?:s)?\b|\bwbb\b|\bwcbb\b|\bncaaw\b',text) else 'NCAAM'
     # Preserve every other observed college sport as inventory. This label does
     # not opt it into a different sport's probability or settlement model.
     return 'NCAA_'+sport.upper().replace('-','_')+('_WOMEN' if re.search(r'\bwomen(?:s)?\b',text) else '')
@@ -191,18 +204,33 @@ def tournaments(fetcher):
                                      'detail':str(e)[:300],'url':url})
             return sport,t_rows,refs,t_issues,t_fault
         if is_live and sport=='soccer':
-            t_rows=[]
-            for cat in ('usa','england','spain','germany','italy','international-clubs'):
+            # Each category feeds exactly one league (mirrors TOURNAMENT_CATEGORIES).
+            # A failed category is a surfaced source fault attributed to its own
+            # league, never a silent zero-tournament league reported available;
+            # one malformed row must not discard its valid neighbours.
+            t_rows=[];t_issues=[];t_fault=False
+            for cat,cat_league in (('usa','MLS'),('england','EPL'),('spain','LALIGA'),('germany','BUNDESLIGA'),('italy','SERIEA'),('international-clubs','UCL')):
                 url=f'{BASE}/sports/soccer/{cat}/tournaments'
                 try:
                     j,m=archived_json(fetcher,url,900)
-                    if isinstance(j.get('tournaments'),list):
-                        for row in j['tournaments']:
-                            t_rows.append({**row,'category':cat})
-                        refs.append(meta_ref(m))
-                except Exception:
-                    pass
-            return sport,t_rows,refs,[],False
+                    m_ref=meta_ref(m)
+                    refs.append(m_ref)
+                    if not isinstance(j,dict) or not isinstance(j.get('tournaments'),list):
+                        t_fault=True
+                        t_issues.append({'league':cat_league,'sport':sport,'reason':'stake_tournament_error',
+                                         'detail':'Tournament schema is missing','url':url,'source':m_ref})
+                        continue
+                    for idx,row in enumerate(j['tournaments']):
+                        if not isinstance(row,dict):
+                            t_issues.append({'league':cat_league,'sport':sport,'reason':'stake_tournament_error',
+                                             'detail':'Invalid tournament row','url':url,'row_index':idx,'source':m_ref})
+                            continue
+                        t_rows.append({**row,'category':cat})
+                except Exception as e:
+                    t_fault=True
+                    t_issues.append({'league':cat_league,'sport':sport,'reason':'stake_tournament_error',
+                                     'detail':str(e)[:300],'url':url})
+            return sport,t_rows,refs,t_issues,t_fault
 
         # Core USA endpoints are known. Other sports first need a verified USA
         # category; a network error must never be reported as no NCAA offering.
@@ -268,7 +296,12 @@ def tournaments(fetcher):
                 else:
                     valid_rows.append(t)
             all_issues=cat_issues+row_issues
-            return sport,valid_rows,refs,all_issues,bool(all_issues)
+            # Row-level schema faults stay surfaced as issues, but (as in the
+            # tennis/soccer branches) one malformed neighbour must not discard
+            # valid tournaments or withhold availability from every league that
+            # shares this sport feed. A feed with no valid rows at all remains
+            # a source fault, never a silent zero-tournament league.
+            return sport,valid_rows,refs,all_issues,bool(all_issues) and not valid_rows
         except Exception as e:
             err_issues=[{
                 'league':l,'sport':sport,'reason':'stake_tournament_error',
@@ -279,6 +312,11 @@ def tournaments(fetcher):
     for sport,rows,refs,fetch_issues,has_fault in ThreadPoolExecutor(4).map(fetch,sorted(sports)):
         sources.extend(refs)
         issues.extend(fetch_issues)
+        if has_fault and sport=='soccer':
+            # Soccer categories map one-to-one onto leagues: a failed category
+            # withholds availability only from its own league.
+            faulted={i.get('league') for i in fetch_issues if 'row_index' not in i}
+            available.update(l for l,s in SPORTS.items() if s==sport and l not in faulted)
         if has_fault and not rows:
             continue
         for t in rows:
