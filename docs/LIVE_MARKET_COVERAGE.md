@@ -1,12 +1,12 @@
 # Live Stake market coverage
 
-Checked: 2026-12-14T11:10:05.392363+00:00
+Checked: 2026-12-14T11:52:17.181579+00:00
 
 Observed feed titles; not proof of complete Stake website coverage. Funding support means a fresh guarded candidate passes current funding policy and minimum sizing before exposure/family allocation; eligible-now means an executable funded selection.
 
 | League | Observed titles | Activity unverified | Offered now | Complete 10/10 | Incomplete offered | Evaluated | Funding supported | Ready now | Issued today |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| NFL | 69 | 6 | 43 | 0 | 43 | 19 | 1 | 1 | 1 |
+| NFL | 69 | 6 | 43 | 0 | 43 | 19 | 1 | 0 | 1 |
 | NHL | 69 | 16 | 48 | 0 | 48 | 29 | 0 | 0 | 0 |
 | MLB | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
 | NBA | 198 | 40 | 145 | 0 | 145 | 73 | 0 | 0 | 0 |
@@ -189,7 +189,7 @@ Current stages require outcome-level evidence; original issuance, settlement and
 | NBA | fg attempted | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/278 | activity_unverified 0/278 | activity_unverified 0/278 | activity_unverified 0/278 | activity_unverified 0/278 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | fg made | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/126 | activity_unverified 0/126 | activity_unverified 0/126 | activity_unverified 0/126 | activity_unverified 0/126 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | first quarter assists | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/82 | activity_unverified 0/82 | activity_unverified 0/82 | activity_unverified 0/82 | activity_unverified 0/82 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
-| NBA | first quarter points | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/264 | activity_unverified 0/264 | activity_unverified 0/264 | activity_unverified 0/264 | activity_unverified 0/264 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
+| NBA | first quarter points | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/266 | activity_unverified 0/266 | activity_unverified 0/266 | activity_unverified 0/266 | activity_unverified 0/266 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | first quarter rebounds | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/98 | activity_unverified 0/98 | activity_unverified 0/98 | activity_unverified 0/98 | activity_unverified 0/98 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | first scorer | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/14 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
 | NBA | first scorer free throw made | swishMarkets.playerProps | regulation | observed_activity_unverified | 0/10 | activity_unverified 0/16 | activity_unverified 0/16 | activity_unverified 0/16 | activity_unverified 0/16 | activity_unverified 0/16 | activity_unverified 0/0 | activity_unverified 0/0 | not_observed 0/0 | not_observed 0/0 | awaiting_measurement 0/1 | 0 |
