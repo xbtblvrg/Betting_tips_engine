@@ -389,7 +389,13 @@ def recover_pending_tennis(
                                 continue
                             g_obj = games_lookup.get(gid_s)
                             if g_obj is not None:
-                                if g_obj.state in ('final', 'walkover'):
+                                g_ctx = getattr(g_obj, 'context', None) or {}
+                                # Only a walkover or a final carrying verified set scores is settleable for
+                                # set-scoped shadow markets. A bare schedule/feed 'final' must still be
+                                # recovered, otherwise its incubated wagers stay open until aged reconciliation.
+                                if g_obj.state == 'walkover' or g_ctx.get('is_walkover') or (
+                                    g_obj.state == 'final' and g_ctx.get('set_scores')
+                                ):
                                     continue
                                 inc_home, inc_away, inc_start, inc_src = g_obj.home, g_obj.away, g_obj.start, g_obj.source
                                 inc_league = str(lg_raw or g_obj.league)
