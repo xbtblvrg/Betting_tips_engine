@@ -78,7 +78,7 @@ class NHLPeriod1ExactScoreModel(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_nhl_period_1_1202_152239",
+        model_id: str = "codex_synth_nhl_period_1_1215_114300",
         version: str = "1.0.0",
         league: str = "NHL",
         scope: str = "period_1",
