@@ -82,7 +82,7 @@ class codex_synth_nba_quarter_1_1205_053159(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_nba_quarter_1_1205_053159",
+        model_id: str = "codex_synth_nba_quarter_1_1215_203912",
         version: str = "1.0.0",
         league: str = "NBA",
         scope: str = "quarter_1",
