@@ -1784,6 +1784,33 @@ class ShadowMarketIncubator:
                                 ctx,
                                 side=contract.side
                             )
+                        except ValueError as _lg_exc:
+                            # Tennis context validators hardcoded to league == 'ATP' reject Challenger fixtures even
+                            # though the tennis engine natively calibrates the CHALLENGER tour (same men's best-of-3
+                            # format). Retry once under the ATP context key while preserving the true tour for
+                            # tour-aware calibration. WTA is intentionally NOT aliased: its serve baselines differ
+                            # materially from ATP and aliasing would manufacture spurious EV.
+                            _tour_up = str(league or '').upper()
+                            if _tour_up == 'CHALLENGER' and 'Context league must be' in str(_lg_exc):
+                                ctx_tour = dict(ctx)
+                                ctx_tour['tour'] = _tour_up
+                                ctx_tour['tennis_tour'] = _tour_up
+                                ctx_tour['league'] = 'ATP'
+                                try:
+                                    cand_prob, cand_ev = cand.evaluate_market(
+                                        mkt_ident,
+                                        contract.selection or '',
+                                        contract.line,
+                                        odds,
+                                        ctx_tour,
+                                        side=contract.side
+                                    )
+                                except Exception as _sw_exc:
+                                    trace_swallowed('shadow_market_incubator', 'incubate_fixture_gap_markets:L1554', _sw_exc)
+                                    continue
+                            else:
+                                trace_swallowed('shadow_market_incubator', 'incubate_fixture_gap_markets:L1554', _lg_exc)
+                                continue
                         except Exception as _sw_exc:
                             trace_swallowed('shadow_market_incubator', 'incubate_fixture_gap_markets:L1554', _sw_exc)
                             continue
@@ -1941,6 +1968,10 @@ class ShadowMarketIncubator:
             else:
                 eligible = core_eligible + hp_eligible
 
+            # (league, model_id) pairs whose tournament model has no simulator for the league.
+            # Deterministic capability gap: skip for the rest of this call instead of re-raising per candidate.
+            unsupported_league_models: Set[Tuple[str, str]] = set()
+
             for c in eligible:
                 g_id = c.get('game_id')
                 league = c.get('league')
@@ -2053,6 +2084,9 @@ class ShadowMarketIncubator:
                     ctx['away'] = {'attack': HybridRating(a_m, goals=a_e), 'defense': HybridRating(2.0 - h_m, goals=h_e), 'attack_multiplier': round(a_m, 4), 'defense_multiplier': round(2.0 - h_m, 4)}
                     for cand in t_candidates:
                         mkt_ident = f"{family}:{sub_family}" if (sub_family and sub_family != family) else (sub_family or family or c.get('market', ''))
+                        ul_key = (str(league), str(getattr(cand, 'model_id', '')))
+                        if ul_key in unsupported_league_models:
+                            continue
                         try:
                             cand_prob, cand_ev = cand.evaluate_market(
                                 mkt_ident,
@@ -2062,6 +2096,16 @@ class ShadowMarketIncubator:
                                 ctx,
                                 side=str(side) if side else None
                             )
+                        except ValueError as _ul_exc:
+                            if 'unsupported league' in str(_ul_exc).lower():
+                                unsupported_league_models.add(ul_key)
+                                logging.getLogger(__name__).info(
+                                    'tournament model %s has no simulator for league %s; skipping its tournament evaluation this cycle',
+                                    ul_key[1], ul_key[0]
+                                )
+                            else:
+                                trace_swallowed('shadow_market_incubator', 'incubate_high_probability_candidates:L1831', _ul_exc)
+                            continue
                         except Exception as _sw_exc:
                             trace_swallowed('shadow_market_incubator', 'incubate_high_probability_candidates:L1831', _sw_exc)
                             continue
