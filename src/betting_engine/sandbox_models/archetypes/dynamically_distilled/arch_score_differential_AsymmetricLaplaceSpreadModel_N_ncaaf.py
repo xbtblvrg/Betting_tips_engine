@@ -9,7 +9,7 @@ class AsymmetricLaplaceSpreadModel_NFL_quarter_4_ot(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_ncaaf_half_1_1201_163306",
+        model_id: str = "codex_synth_ncaaf_half_1_1119_180033",
         version: str = "1.0.0",
         league: str = "NFL",
         scope: str = "quarter_4_ot",
