@@ -92,7 +92,7 @@ class NCAAFHalf1WinnerTotalModel(BaseCandidateModel):  # type: ignore[misc]
 
     def __init__(
         self,
-        model_id: str = "codex_synth_ncaaf_half_2_1213_135641",
+        model_id: str = "codex_synth_ncaaf_half_2_ot_1215_224256",
         version: str = "1.0.0",
         league: str = "NCAAF",
         scope: str = "half_1",
