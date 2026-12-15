@@ -59,7 +59,13 @@ def _receipt_reproduces(sizing,reproduced,stake,limit_bound=False):
     if any(sizing[key]!=reproduced[key] for key in sizing if key!='amount'):return False
     amount=sizing.get('amount');full=reproduced.get('amount')
     if not (_is_real_amount(amount) and _is_real_amount(full) and _is_real_amount(stake)):return False
-    return 0.5<=amount<=full and stake==amount
+    # Tolerate binary float noise only (cent rounding), never material drift.
+    eps=1e-9
+    if not (0.5-eps<=amount<=full+eps):return False
+    # The published stake may be reduced further after the receipt (portfolio
+    # budget, stake increments) but never above the receipt amount, never
+    # above the reproduced risk-sized amount and never below the minimum.
+    return 0.5-eps<=stake<=amount+eps
 
 
 def verify_publication(tip,now,active_settings=None,max_quote_age=MAX_QUOTE_AGE_SECONDS,_preverified_digest=None):

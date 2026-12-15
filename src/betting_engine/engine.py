@@ -73,6 +73,18 @@ def _incubator_espn_pending_tips(inc_db, games_by_id, already_open_gids, existin
             f"SELECT {key_expr}, UPPER(TRIM(league)), {scoped_expr} FROM incubated_wagers "
             f"WHERE status = 'open' AND {key_expr} IS NOT NULL GROUP BY 1, 2"
         ).fetchall()
+        # The fallback identity budget is capped per cycle. A fixed GROUP BY key order lets the same
+        # unresolvable fixtures monopolize it every cycle, starving every other off-schedule wager until
+        # aged reconciliation. Rotate deterministically per 15-minute bucket so the budget covers them all.
+        import hashlib as _rot_hashlib
+        try:
+            _rot_bucket = now.strftime('%Y%m%d%H') + str(int(now.minute) // 15)
+        except (AttributeError, TypeError, ValueError):
+            _rot_bucket = str(now)
+        rows = sorted(
+            rows,
+            key=lambda r: _rot_hashlib.sha256(f'{_rot_bucket}|{r[0] or ""}|{r[1] or ""}'.encode('utf-8')).hexdigest(),
+        )
         for gid_raw, lg_raw, scoped in rows:
             gid = str(gid_raw or '')
             league = canonical.get(str(lg_raw or ''))

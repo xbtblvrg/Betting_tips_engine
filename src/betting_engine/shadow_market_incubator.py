@@ -1538,19 +1538,44 @@ class ShadowMarketIncubator:
             ])
 
         # 2. Team totals aliasing (team_total -> home_total / away_total)
-        is_home = side_str in ('home', '1') or 'home' in sel_str or '1' in sel_str
-        is_away = side_str in ('away', '2') or 'away' in sel_str or '2' in sel_str
-        if fam == 'team_total' or sub in ('team_total', 'home_total', 'away_total') or 'team total' in raw.lower():
-            if is_home:
+        # An explicit home_total/away_total leaf is authoritative. Team-total selections carry the
+        # line (e.g. 'Over 21.5'), so side inference uses whole word tokens, never digit substrings
+        # ('1' in 'over 21.5' previously routed away contracts to home_total challengers).
+        _raw_lower = raw.lower()
+        _team_leaf_names = ('home_total', 'away_total')
+        _team_leaves: List[str] = [lf for lf in _leaf_candidates if lf in _team_leaf_names]
+        _raw_leaf = _leaf_token(_raw_lower)
+        if _raw_leaf in _team_leaf_names and _raw_leaf not in _team_leaves:
+            _team_leaves.append(_raw_leaf)
+        _side_tokens = _word_tokens(sel_str) | _word_tokens(_raw_lower)
+        is_home = side_str in ('home', '1') or sel_str == '1' or 'home' in _side_tokens
+        is_away = side_str in ('away', '2') or sel_str == '2' or 'away' in _side_tokens
+        _is_team_total_ctx = bool(
+            _team_leaves or fam == 'team_total' or sub == 'team_total'
+            or 'team total' in _raw_lower or _raw_leaf == 'team_total'
+        )
+        _team_leaf: Optional[str] = None
+        if len(_team_leaves) == 1:
+            _team_leaf = _team_leaves[0]
+        elif _is_team_total_ctx:
+            if is_home and not is_away:
+                _team_leaf = 'home_total'
+            elif is_away and not is_home:
+                _team_leaf = 'away_total'
+        if _team_leaf:
+            _alt_sc = 'regulation' if sc == 'full_game' else 'full_game'
+            for _tsc in (sc, _alt_sc):
                 candidate_keys.extend([
-                    f"{lg}|{sc}|home_total",
-                    f"{lg}|regulation|home_total" if sc == 'full_game' else f"{lg}|full_game|home_total"
+                    f'{lg}|{_tsc}|{_team_leaf}',
+                    f'{lg}|{_tsc}|{_team_leaf}:{_team_leaf}',
+                    f'{lg}|{_tsc}|team_total:{_team_leaf}',
+                    f'{lg}|{_tsc}|american_derivatives:{_team_leaf}',
                 ])
-            elif is_away:
-                candidate_keys.extend([
-                    f"{lg}|{sc}|away_total",
-                    f"{lg}|regulation|away_total" if sc == 'full_game' else f"{lg}|full_game|away_total"
-                ])
+            try:
+                from .contracts import canonical_segment_aliases as _team_aliases
+                candidate_keys.extend(sorted(_team_aliases(lg, sc, _team_leaf)))
+            except Exception as _sw_exc:
+                trace_swallowed('shadow_market_incubator', '_resolve_tournament_candidates:team_total_aliases', _sw_exc)
 
         # 3. Tennis sets aliasing (set_totals -> total_sets)
         if lg in ('ATP', 'WTA', 'CHALLENGER'):
