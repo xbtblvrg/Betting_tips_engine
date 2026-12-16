@@ -7,15 +7,15 @@ from betting_engine.sandbox_models.base import (
     build_universal_score_lattice,
 )
 
-class EvoShrinkageTailRegularized_NCAAM_half_2_ot(BaseCandidateModel):
+class EvoShrinkageTailRegularized_NCAAM_full_game(BaseCandidateModel):
     """Evolutionary Empirical-Bayes shrinkage model with disagreement-calibrated tail temperature scaling."""
 
     def __init__(
         self,
-        model_id: str = "codex_synth_ncaam_half_2_ot_1216_082109",
+        model_id: str = "codex_synth_ncaam_full_game_1214_102559",
         version: str = "2.0.0",
         league: str = "NCAAM",
-        scope: str = "half_2_ot",
+        scope: str = "full_game",
         family: str = "home_total",
         temperature: float = 1.2051,
         dispersion_alpha: float = 0.12,
@@ -35,10 +35,10 @@ class EvoShrinkageTailRegularized_NCAAM_half_2_ot(BaseCandidateModel):
         self.prior_weight = 0.22
 
     def predict_distribution(self, game_context: Dict[str, Any]) -> DiscreteDistribution:
-        h_raw = float(game_context.get('home_expected') or game_context.get('home_points') or 37.25)
-        a_raw = float(game_context.get('away_expected') or game_context.get('away_points') or 35.25)
-        h_shrunk = (1.0 - self.prior_weight) * h_raw + self.prior_weight * 37.25
-        a_shrunk = (1.0 - self.prior_weight) * a_raw + self.prior_weight * 35.25
+        h_raw = float(game_context.get('home_expected') or game_context.get('home_points') or 74.5)
+        a_raw = float(game_context.get('away_expected') or game_context.get('away_points') or 70.5)
+        h_shrunk = (1.0 - self.prior_weight) * h_raw + self.prior_weight * 74.5
+        a_shrunk = (1.0 - self.prior_weight) * a_raw + self.prior_weight * 70.5
         h_mu = max(0.15, h_shrunk * 1.0897)
         a_mu = max(0.15, a_shrunk * 1.0897)
         max_sc = 8 if max(h_mu, a_mu) < 12.0 else None
