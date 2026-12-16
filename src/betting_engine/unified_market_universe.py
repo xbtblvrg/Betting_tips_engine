@@ -34,6 +34,58 @@ from contextlib import closing
 from .verbose_logger import trace_swallowed
 
 
+# Wrapper container families never emit bets under their own terminal token; their live activity is booked
+# under concrete member sub-families. Dormancy for a wrapper must be judged across all of its members.
+_DORMANCY_WRAPPER_MEMBERS: Dict[str, Tuple[str, ...]] = {
+    'asian_lines': ('asian_handicap', 'spreads', 'handicap', 'asian_total', 'totals'),
+    'american_derivatives': ('spreads', 'moneyline', 'totals'),
+    'bivariate_derivatives': ('both_score', 'both_teams_score', 'both_teams_to_score', 'draw_no_bet', 'double_chance', 'three_way'),
+}
+
+_DORMANCY_SYNONYM_GROUPS: Tuple[Tuple[str, ...], ...] = (
+    ('both_score', 'both_teams_score', 'both_teams_to_score', 'btts'),
+    ('draw_no_bet', 'dnb'),
+    ('three_way', '1x2'),
+)
+
+
+def dormancy_activity_families(family: Any) -> Set[str]:
+    """Terminal family tokens whose open decisions count as live activity for ``family``.
+
+    Concrete families map to themselves plus synonyms; wrapper containers additionally map to
+    every member family (and the members' synonyms).
+    """
+    base = str(family or '').split(':')[-1].strip().lower()
+    if not base:
+        return set()
+    fams: Set[str] = {base}
+    fams.update(_DORMANCY_WRAPPER_MEMBERS.get(base, ()))
+    for grp in _DORMANCY_SYNONYM_GROUPS:
+        if fams.intersection(grp):
+            fams.update(grp)
+    return fams
+
+
+def dormancy_open_key_matches(open_key: Any, league: Any, scope: Any, families: Set[str], normalize_scope: Any = None) -> bool:
+    """Format-robust match of an open-decision segment key against league/scope/activity families."""
+    def _norm(sc: Any) -> str:
+        if normalize_scope is not None:
+            try:
+                return str(normalize_scope(sc))
+            except Exception:
+                pass
+        return str(sc or '').lower().strip()
+
+    parts = str(open_key or '').split('|')
+    if len(parts) < 3:
+        return False
+    if parts[0].upper().strip() != str(league or '').upper().strip():
+        return False
+    if _norm(parts[1]) != _norm(scope):
+        return False
+    return parts[-1].split(':')[-1].lower().strip() in families
+
+
 # Contract families that are the same wager under different spellings. Live activity booked under any
 # spelling (bare, scope-prefixed or wrapper-prefixed key) is activity for every member of the group.
 _DORMANCY_SYNONYM_FAMILY_GROUPS: Tuple[frozenset, ...] = (
@@ -1175,29 +1227,12 @@ class UnifiedMarketUniverse:
                         open_alias_keys.extend(_dormancy_synonym_open_keys(prof.league, prof.scope, base_fam_chk, list(open_decisions_ts_map.keys())))
                         # Format-robust synonym scan: same league (case-insensitive), same normalized scope, terminal family
                         # token in the same synonym group (e.g. both_teams_score <-> both_score), across any key prefix.
-                        _dorm_syn_groups = (
-                            ('both_score', 'both_teams_score', 'both_teams_to_score', 'btts'),
-                            ('draw_no_bet', 'dnb'),
-                            ('three_way', '1x2'),
-                        )
-                        _dorm_syn = {base_fam_chk}
-                        for _grp in _dorm_syn_groups:
-                            if base_fam_chk in _grp:
-                                _dorm_syn = set(_grp)
-                                break
-                        try:
-                            _dorm_scope = self.normalize_scope(prof.scope)
-                        except Exception:
-                            _dorm_scope = str(prof.scope or '').lower().strip()
+                        # Wrapper containers (e.g. american_derivatives) book activity under member families
+                        # (spreads/moneyline/totals); include those members so member activity stored under any
+                        # key spelling prevents a false Dormant Market Eviction of the wrapper.
+                        _dorm_syn = dormancy_activity_families(base_fam_chk)
                         for ok_k in list(open_decisions_ts_map.keys()):
-                            _parts = str(ok_k).split('|')
-                            if len(_parts) < 3 or _parts[0].upper().strip() != wrap_lg:
-                                continue
-                            try:
-                                _ok_scope = self.normalize_scope(_parts[1])
-                            except Exception:
-                                _ok_scope = _parts[1].lower().strip()
-                            if _ok_scope == _dorm_scope and _parts[-1].split(':')[-1].lower().strip() in _dorm_syn:
+                            if dormancy_open_key_matches(ok_k, wrap_lg, prof.scope, _dorm_syn, self.normalize_scope):
                                 open_alias_keys.append(ok_k)
 
                         def _dorm_ts_epoch(ts_v: Any) -> float:
