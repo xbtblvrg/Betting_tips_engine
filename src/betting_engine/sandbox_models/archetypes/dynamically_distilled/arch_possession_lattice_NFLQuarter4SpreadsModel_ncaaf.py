@@ -68,7 +68,7 @@ class NFLQuarter4SpreadsModel(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_ncaaf_quarter_4_1215_121959",
+        model_id: str = "codex_synth_ncaaf_quarter_3_1216_000817",
         version: str = "1.0.0",
         league: str = "NFL",
         scope: str = "quarter_4",
