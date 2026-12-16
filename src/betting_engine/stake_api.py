@@ -124,6 +124,17 @@ def soccer_league(sport, t):
     else:
         cat = str(raw_cat or '').strip().lower()
     combined = f'{name} {slug}'
+    # MLS crosses its season boundary into a postseason container ('MLS Cup',
+    # 'MLS Cup Playoffs', 'Major League Soccer - Playoffs'). The generic 'cup'
+    # exclusion below would otherwise drop it and leave a live MLS slate with
+    # zero Stake markets. Only exact MLS-owned slugs in the USA feed qualify;
+    # US Open Cup, Leagues Cup, MLS Next Pro and women's/youth rows stay excluded.
+    if (
+        cat in ('', 'usa')
+        and re.fullmatch(r'(?:major-league-soccer|mls)(?:-cup)?(?:-play-?offs?)?', slug)
+        and not re.search(r'\b(?:women|womens|youth|reserve|reserves|next|u1[7-9]|u2[0-3])\b', name)
+    ):
+        return 'MLS'
     # Strictly exclude women's, youth, reserve, cup, and lower-division competitions
     if re.search(
         r'\b(?:women|womens|femenina|femenil|frauen|femminile|wsl|primavera|youth|reserve|reserves|'
