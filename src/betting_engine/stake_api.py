@@ -68,6 +68,13 @@ def college_league(sport,t):
         # 'ncaa' token; dropping them silently empties NCAAF after the regular
         # season. Whole-token matches only, so NFL/Pro Bowl rows stay unmapped.
         if re.search(r'\bncaa[wmf]?\b|\bcollege[- ]football\b|\bcfb\b',text):return 'NCAAF'
+        # Bowl season: postseason containers may be labelled only with bowl /
+        # CFP / subdivision vocabulary ('Bowl Games', 'CFP', 'FBS Playoffs')
+        # and carry no ncaa/cfb token. Professional bowl containers (Pro Bowl,
+        # Super Bowl, anything NFL-labelled) are excluded first so they can
+        # never be relabelled as college football.
+        if re.search(r'\bnfl\b|\bpro[- ]?bowl\b|\bsuper[- ]?bowl\b',text):return None
+        if re.search(r'\bbowls?\b|\bcfp\b|\bfbs\b|\bfcs\b',text):return 'NCAAF'
         return None
     if sport=='basketball':
         # Accept every compact college-basketball token ('ncaab', 'ncaamb',
@@ -131,7 +138,12 @@ def soccer_league(sport, t):
     # US Open Cup, Leagues Cup, MLS Next Pro and women's/youth rows stay excluded.
     if (
         cat in ('', 'usa')
-        and re.fullmatch(r'(?:major-league-soccer|mls)(?:-cup)?(?:-play-?offs?)?', slug)
+        and re.fullmatch(
+            r'(?:major-league-soccer|mls)(?:-cup)?(?:-play-?offs?)?'
+            r'(?:-(?:finals?|knockout(?:-stage)?|conference-(?:semi-?finals?|finals?)|round-(?:one|1)))?'
+            r'(?:-\d{4}(?:-\d{2,4})?)?',
+            slug,
+        )
         and not re.search(r'\b(?:women|womens|youth|reserve|reserves|next|u1[7-9]|u2[0-3])\b', name)
     ):
         return 'MLS'

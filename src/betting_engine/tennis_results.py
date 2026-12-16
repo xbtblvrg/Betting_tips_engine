@@ -430,10 +430,15 @@ def recover_pending_tennis(
                                     continue
                                 if not (inc_home and inc_away and inc_start and inc_league) or inc_home.lower() == inc_away.lower():
                                     continue
+                            # Normalise non-string starts and isolate per-row parse failures: a single malformed
+                            # start must skip only its own row (fail closed), never abort the whole incubator
+                            # enumeration via the outer catch-all and strand every other tennis wager unsettled.
+                            if isinstance(inc_start, datetime):
+                                inc_start = inc_start.isoformat()
                             try:
                                 if parse_time(inc_start) >= now:
                                     continue
-                            except (TypeError, ValueError):
+                            except (TypeError, ValueError, AttributeError, OverflowError):
                                 continue
                             pending_games[gid_s] = {
                                 'game_id': gid_s,
