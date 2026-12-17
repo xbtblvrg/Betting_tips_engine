@@ -3,15 +3,15 @@ import math
 from typing import Any, Dict, Optional
 from betting_engine.sandbox_models.base import BaseCandidateModel, DiscreteDistribution, build_universal_score_lattice
 
-class EvoResidualLatticeCrossover_NCAAW_half_2(BaseCandidateModel):
+class EvoResidualLatticeCrossover_NCAAW_half_1(BaseCandidateModel):
     """Evolutionary crossover integrating empirical residual bias damping and situational rest/pace dynamics."""
 
     def __init__(
         self,
-        model_id: str = "codex_synth_ncaaw_half_2_1216_143334",
+        model_id: str = "codex_synth_ncaaw_half_1_1216_143429",
         version: str = "2.0.0",
         league: str = "NCAAW",
-        scope: str = "half_2",
+        scope: str = "half_1",
         family: str = "spreads",
         home_drift: float = 0.9764,
         away_drift: float = 0.9022,
