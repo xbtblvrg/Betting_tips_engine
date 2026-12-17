@@ -48,7 +48,7 @@ class codex_synth_ncaaw_full_game_1216_155303(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_nba_full_game_1217_060849",
+        model_id: str = "codex_synth_nba_full_game_1217_131436",
         version: str = "1.0.0",
         league: str = "NCAAW",
         scope: str = "full_game",
