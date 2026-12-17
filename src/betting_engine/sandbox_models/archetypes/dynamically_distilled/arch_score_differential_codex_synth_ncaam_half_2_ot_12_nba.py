@@ -69,7 +69,7 @@ class codex_synth_ncaam_half_2_ot_1213_141622(BaseCandidateModel):
 
     def __init__(
         self,
-        model_id: str = "codex_synth_nba_half_1_1215_031931",
+        model_id: str = "codex_synth_nba_half_2_1217_025958",
         version: str = "1.0.0",
         league: str = "NCAAM",
         scope: str = "half_2_ot",
